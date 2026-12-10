@@ -7,10 +7,9 @@ evidence, not a tutorial: the reproducible procedure lives in
 
 ## Host
 
-- Debian 13 (trixie) x86_64.
-- 2 vCPU, ~7 GB RAM, ~30 GB free at the start; no `/dev/kvm`.
-- clang 19.1.7, gcc 14.2.0, GNU make 4.4.1, meson 1.7.
-- No passwordless sudo. System packages cannot be installed by the agent.
+- Linux x86_64.
+- clang/LLVM 19 or newer, GNU make, meson, cmake, flex, bison, m4, perl.
+- QEMU with `qemu-system-x86_64` and `qemu-system-aarch64` for the smoke test.
 
 ## 2026-12-11 — Phase 0 and Phase 1 bootstrap
 
@@ -50,9 +49,9 @@ Result: all five apply in series to the pristine tag (21 files, +83/−33).
 
 ### 3. Host autotools without root
 
-The toolchain bootstrap requires `autoconf` and `automake`; this host has
-`m4` 1.4.19 and perl 5.40 but neither tool. `apt-get` needs root, so both were
-built from the GNU release tarballs into `.toolchain/host-tools`:
+The toolchain bootstrap requires `autoconf` and `automake`. When they are
+missing (a minimal Linux image often lacks them), both are built from the GNU
+release tarballs into `.toolchain/host-tools`, which needs no root:
 
 ```sh
 export XNU_GNU_MIRROR=https://mirrors.kernel.org/gnu   # ftp.gnu.org was unreachable
@@ -82,7 +81,7 @@ and builds into `.toolchain/xnu-linux`: MIG/MIGCOM, lzfse, unifdef, ninja,
 tcsh, libdispatch + BlocksRuntime, cctools-port `ld64`, the host-compat
 library and the shims.
 
-Result on this host: **complete**.
+Result: **complete**.
 
 ```
 migcom: bootstrap_cmds-138
@@ -176,7 +175,7 @@ make -j2 build \
     MAKEJOBS=-j2
 ```
 
-Result: **success** after ~10 minutes on 2 vCPU (cold build ~25 minutes).
+Result: **success**.
 
 ```
 build/xnu/obj/DEVELOPMENT_X86_64/kernel.development

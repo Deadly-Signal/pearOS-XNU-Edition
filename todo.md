@@ -43,7 +43,7 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Bootstrap [`xnu-linux-toolchain`](https://github.com/Allenwdk/xnu-linux-toolchain)
       into a project-local prefix: MIG, cctools-port ld64, libdispatch,
       BlocksRuntime, host compatibility library and shims.
-- [x] Verify clang cross-compiles a Mach-O x86_64 object from this host.
+- [x] Verify clang cross-compiles a Mach-O x86_64 object.
 - [x] Verify cctools ld64 links x86_64 with XNU's kernel base
       (`-image_base 0xffffff8000200000`, `__HIB` at `0xffffff8000100000`).
 - [x] Verify MIG processes the real xnu `.defs` files with the Linux build.
@@ -120,14 +120,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 
 ## Current blockers / notes
 
-- **Host resources:** this machine is Debian 13 x86_64, 2 vCPU, ~7 GB RAM,
-  30 GB free. A cold XNU build measured ~205 s on 32 cores upstream; expect
-  tens of minutes here and possible memory pressure. CI should do the heavy
-  kernel builds; local runs should use `JOBS=2`.
+- **Build resources:** the kernel build is CPU- and memory-bound. Use
+  `JOBS=$(nproc)` on a normal machine; CI should do the heavy builds.
 - **No Apple SDK:** the kernel path must use generated headers (`installhdrs`),
   a fakeroot, and the host-compat shims. No Xcode/KDK.
-- **No sudo on this host:** `scripts/install-deps-debian.sh` needs a user with
-  sudo; otherwise build missing tools into a local prefix.
+- **No root needed:** `scripts/install-deps-debian.sh` uses sudo when present;
+  the autotools fallback builds into `.toolchain/host-tools` without root.
 - **No fork yet:** the submodule points at Apple upstream until the pearOS fork
   exists. Do not commit kernel modifications directly to a detached upstream
   submodule; turn them into patches or move them to the fork.

@@ -2,17 +2,6 @@
 
 Researched on **11 December 2026** for the pearOS XNU Edition bootstrap.
 
-Host used for this research:
-
-| | |
-| --- | --- |
-| OS | Debian GNU/Linux 13 (trixie), x86_64 |
-| CPU / RAM | 2 vCPU, ~7.2 GB RAM |
-| Compiler | Debian clang 19.1.7 (LLVM) |
-| Build tools | meson 1.7.0, ninja 1.12.1, cmake, make |
-| Emulator | QEMU 10.0.13 (`qemu-system-x86_64` target; arm64 smoke test available) |
-| Kernel source | XNU `xnu-12377.121.6` (`ac9718f`) |
-
 ## TL;DR
 
 Apple's documented XNU build needs macOS, Xcode, a macOS SDK and (on Apple
@@ -37,7 +26,7 @@ handles arm64):
 6. Boot the result in QEMU from a GRUB ISO, with an x86_64 platform expert and
    firmware kexts.
 
-This host has produced a `DEVELOPMENT` x86_64 `mach_kernel`: see
+The build produces a `DEVELOPMENT` x86_64 `mach_kernel`: see
 [BUILD-LOG.md](BUILD-LOG.md) for the exact commands and result. Boot is the
 remaining Phase 2 work ([X86-64-BOOT.md](X86-64-BOOT.md)).
 
@@ -170,7 +159,7 @@ It is extremely useful for:
 - kernel-collection linking (`scripts/kclink`, `scripts/apple-kc/link.sh`);
 - a proven QEMU/VM boot flow and kext set (disk, framebuffer, input, network).
 
-It is **not** the primary path here because this host is x86_64 and cannot run
+It is **not** the primary path here because the build host is x86_64 and cannot run
 the result. We will use it as a cross-check and as a source of patches once the
 kernel builds.
 
@@ -516,10 +505,10 @@ builds with identical hashes.
 | Check | Status |
 | --- | --- |
 | XNU `12377.121.6` cloned and pinned | ✅ done |
-| Debian clang emits Mach-O x86_64 objects | ✅ verified on this host: `Mach-O 64-bit x86_64 object` |
+| clang emits Mach-O x86_64 objects | ✅ `Mach-O 64-bit x86_64 object` |
 | XNU make resolves tools from the environment | ✅ verified by reading `makedefs/MakeInc.cmd` |
 | Portability patches apply to the pinned tag | ✅ all five apply in series (two rebased) |
-| Linux toolchain bootstrap | ✅ done on this host (`.toolchain/xnu-linux`) |
+| Linux toolchain bootstrap | ✅ `.toolchain/xnu-linux` |
 | Full XNU kernel build on Linux | ✅ `DEVELOPMENT` x86_64 Mach-O, `BUILD_LTO=0` (see [BUILD-LOG.md](BUILD-LOG.md)) |
 | Kernel collection link | ⬜ not run |
 | XNU boot in QEMU | ⬜ not run |
@@ -530,7 +519,7 @@ is fixed. Boot is still the main technical risk of Phase 2.
 
 ## 7. CI plan
 
-The kernel build is too heavy for every push on this host. Proposed jobs:
+The kernel build is too heavy for every push. Proposed jobs:
 
 1. **`userspace`** (every push): meson build + tests, fast.
 2. **`qemu-smoke`** (every push): build the freestanding arm64 payload and boot

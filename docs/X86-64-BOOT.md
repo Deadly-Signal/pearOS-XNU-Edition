@@ -78,7 +78,7 @@ when `Version >= 2 && Revision >= 1 && KC_hdrs_vaddr != 0`; a non-slid
 
 ### A. GRUB's `xnu` loader — first attempt
 
-GRUB 2.12 ships an XNU loader on this host:
+GRUB 2.12 ships an XNU loader (`grub-core/loader/i386/xnu.c`):
 
 ```
 /usr/lib/grub/i386-pc/xnu.mod
@@ -167,8 +167,8 @@ qemu-system-x86_64 \
   the natural way to enter `pstart` in protected mode.
 - OVMF/EFI64 is the second configuration; GRUB's EFI loader is available, but
   the 32-bit relocator path still has to be validated.
-- This host has no `/dev/kvm`; QEMU runs under TCG. Boot tests must use serial
-  markers and generous timeouts, not wall-clock performance.
+- Without `/dev/kvm`, QEMU runs under TCG. Boot tests must use serial markers
+  and generous timeouts, not wall-clock performance.
 - Prefer a bootable **ISO** (`grub-mkrescue`) as the test artifact: it is easy
   to attach with `-cdrom` and to publish for manual testing.
 

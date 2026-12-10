@@ -4,7 +4,7 @@ This is the concrete companion to
 [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md). It describes the toolchain that
 lets XNU's makefiles run on Linux, not the full kernel build (Phase 1).
 
-> **Status:** bootstrapped on this Debian 13 host on 2026-12-11. The
+> **Status:** bootstrapped on 2026-12-11. The
 > project-local prefix provides `migcom` (`bootstrap_cmds-138`), cctools
 > `ld64-957.1`, the host-compat library and all shims. `ld64` was probed with
 > the x86_64 kernel link addresses; see [BUILD-LOG.md](BUILD-LOG.md).
@@ -85,16 +85,14 @@ Useful options:
 # choose a prefix (default: .toolchain/xnu-linux)
 ./scripts/bootstrap-xnu-toolchain.sh --prefix /opt/pearos-toolchain
 
-# limit parallelism (this host: 2 vCPU)
+# limit parallelism
 JOBS=2 ./scripts/bootstrap-xnu-toolchain.sh
 ```
 
 The script checks out the pinned commit, then runs the upstream `bootstrap.sh`.
 It first provisions `autoconf`/`automake` into `.toolchain/host-tools` when
-they are missing. Expect roughly 5–8 minutes on a 32-core machine; expect
-considerably longer on 2 vCPU. The upstream README reports cold builds of the
-kernel itself at ~205 s on 32 cores, so the kernel build will be the slow part
-on this host.
+they are missing. The bootstrap is CPU-bound; on a machine with few cores the
+kernel build is the slow part, not the toolchain.
 
 ## Using the toolchain
 

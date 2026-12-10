@@ -91,12 +91,11 @@ fallback is a small MIT loader; see [X86-64-BOOT.md](X86-64-BOOT.md).
 | std VGA / ramfb | Display; framebuffer first, acceleration later |
 | PS/2 keyboard/mouse | Input, before USB |
 
-### TCG on this host
+### TCG
 
-There is no `/dev/kvm` on this host, so x86_64 guests run under TCG too. It is
-same-architecture emulation, which is faster than arm64-on-x86_64 but still not
-a desktop. CI boot tests should use short timeouts and serial markers, not
-wall-clock performance assertions.
+Without `/dev/kvm`, guests run under TCG. x86_64-on-x86_64 is faster than
+arm64-on-x86_64 but still not a desktop. CI boot tests should use short
+timeouts and serial markers, not wall-clock performance assertions.
 
 ## Debugging
 

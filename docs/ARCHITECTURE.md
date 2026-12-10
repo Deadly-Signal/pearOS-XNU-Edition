@@ -150,16 +150,16 @@ system disk is an optional local enhancement, not a build dependency.
 ## Main risks
 
 1. **Toolchain drift.** The portability patches target specific clang/LLVM and
-   XNU versions. Debian 13 ships clang 19; the reference work used clang 23.
-   Expect to adapt patches (`-Werror`, Apple builtins, generated sources).
+   XNU versions. Distro clang may lag the reference work; expect to adapt
+   patches (`-Werror`, Apple builtins, generated sources).
 2. **Missing macOS SDK.** Header staging (`installhdrs`, libplatform,
    libdispatch, fakeroot) is the fragile part of the Linux build.
 3. **Userspace.** XNU without a Darwin userland is just a kernel. The project
    needs a working `dyld`/`libSystem` and a display stack; this is where most of
    the effort will go.
-4. **QEMU performance.** This host has no `/dev/kvm`, so x86_64 guests run under
-   TCG. Boot tests are fine; a desktop is not. The desktop milestone needs a
-   host with KVM or bare PC hardware.
+4. **QEMU performance.** Without `/dev/kvm`, x86_64 guests run under TCG. Boot
+   tests are fine; a desktop is not. The desktop milestone needs KVM or bare PC
+   hardware.
 5. **Licensing.** XNU modifications are APSL 2.0; imported pearOS code is
    BSD-2-Clause. Keep the boundary visible and record licenses per directory.
 
