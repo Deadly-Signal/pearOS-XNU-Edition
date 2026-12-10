@@ -160,7 +160,7 @@ implemented.
 
 | Symptom | Likely cause / fix |
 | --- | --- |
-| `patch does not apply` on `conf/Makefile` or `osfmk/conf/files` | Context drift against `12377.121.6`; rebase the hunk (see [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md#step-3--patch-xnu)). |
+| `patch does not apply` on `conf/Makefile` or `osfmk/conf/files` | The local series is rebased for `12377.121.6`; if upstream changed again, rebase the hunk (see [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md#step-3--patch-xnu)). |
 | `missing autoconf` | Install `autoconf`/`automake`; without sudo, build them into a local prefix. |
 | `ld64.lld: unknown argument: -image_base` | The wrong `ld` is on `PATH`; source `scripts/xnu-env.sh` and use cctools. |
 | `archive has no table of contents` / silently missing symbols | GNU `ar` produced the archive; cctools `ar`/`ranlib` must be used. |

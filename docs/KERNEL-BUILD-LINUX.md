@@ -227,23 +227,25 @@ and source its `env.sh`.
 
 ### Step 3 — patch XNU
 
-Apply the portability patch set in the order documented by the toolchain. Keep
-the submodule clean: either work on a branch in the fork or apply patches in a
-scratch clone used by the build.
-
-The five public patches at the pinned revision are:
+The portability patches are tracked in [`patches/xnu/`](../patches/xnu) as an
+ordered series. They were imported from `xnu-linux-toolchain` at
+`961412e84745aa1a4c9a8183b583cbb6c7c95ba5`; two were rebased for the context
+changes in `xnu-12377.121.6`. Keep the submodule clean: either work on a branch
+in the fork or apply the series in a scratch clone used by the build.
 
 | Patch | Purpose | Applies to `12377.121.6`? |
 | --- | --- | --- |
-| `linux-host-tools.patch` | `XCRUN`/`PAX`/`PLUTIL`/`HOST_CODESIGN` via `PATH`; host-compat flags; `tcsh` for `doconf`; remove hard-coded `/usr/sbin/sysctl`. | **No, needs rebase** — the `conf/Makefile` `doconf` command line gained `$(PLATFORM_FOR_CONFIG)`/`$(DOCONF_*)` arguments upstream. |
-| `portable-kalloc-type-builtins.patch` | Replaces Apple-clang-only `__builtin_xnu_type_*` with a conservative fallback. | ✅ yes |
-| `llvm-clang-arm64-crypto-asm.patch` | Chooses `qN` vs `vN.4s` assembler syntax by parser capability. | ✅ yes |
-| `iig-method-forwarders.patch` | Hand-written forwarders for methods the Python `iig` does not generate. | ✅ yes |
-| `linux-link-shims.patch` | PGO hooks, `__cxa_atexit`, and old VM test API names. | **No, needs rebase** — `osfmk/conf/files` has new VM sources (`vm_upl.c`, `vm_sanitize*`) around the insertion point; the new `vm_link_compat.c` file itself applies. |
+| `0001-linux-host-tools` | `XCRUN`/`PAX`/`PLUTIL`/`HOST_CODESIGN` via `PATH`; host-compat flags; `tcsh` for `doconf`; remove hard-coded `/usr/sbin/sysctl`. | ✅ yes, rebased |
+| `0002-portable-kalloc-type-builtins` | Replaces Apple-clang-only `__builtin_xnu_type_*` with a conservative fallback. | ✅ yes |
+| `0003-llvm-clang-arm64-crypto-asm` | Chooses `qN` vs `vN.4s` assembler syntax by parser capability. | ✅ yes |
+| `0004-iig-method-forwarders` | Hand-written forwarders for methods the Python `iig` does not generate. | ✅ yes |
+| `0005-linux-link-shims` | PGO hooks, `__cxa_atexit`, and old VM test API names. | ✅ yes, rebased |
 
-The applicability check was run with `git apply --check` against the pristine
-tag on 2026-12-11. The two failures are context drift, not missing design
-work; rebasing them is part of Phase 1.
+The rebased versions were verified with `git apply` in series against a clean
+checkout of the pinned tag on 2026-12-11. The context drift was mechanical:
+the `conf/Makefile` `doconf` command line gained
+`$(PLATFORM_FOR_CONFIG)`/`$(DOCONF_*)` arguments, and `osfmk/conf/files`
+gained new VM sources (`vm_upl.c`, `vm_sanitize*`) around the insertion point.
 
 The UniXNU tree carries additional device/platform patches (SDK-root
 redirection, platform experts, prelink). We will import only what the QEMU
@@ -457,7 +459,7 @@ builds with identical hashes.
 | XNU `12377.121.6` cloned and pinned | ✅ done |
 | Debian clang emits Mach-O arm64 objects | ✅ verified on this host: `Mach-O 64-bit arm64 object` |
 | XNU make resolves tools from the environment | ✅ verified by reading `makedefs/MakeInc.cmd` |
-| Portability patches apply to the pinned tag | ⚠️ 3 of 5 apply; `linux-host-tools` and `linux-link-shims` need a context rebase |
+| Portability patches apply to the pinned tag | ✅ all five apply in series (two rebased) |
 | Linux toolchain bootstrap | ⬜ not run on this host yet (missing `autoconf`/`automake`; no sudo) |
 | Full XNU kernel build on Linux | ⬜ not run (reported working upstream on Arch x86_64 with clang 23) |
 | Kernel collection link | ⬜ not run |
