@@ -51,6 +51,8 @@ pearOS/Darwin `init` and print a shell prompt over serial.
       (`linux-host-tools`, `portable-kalloc-type-builtins`,
       `llvm-clang-arm64-crypto-asm`, `iig-method-forwarders`,
       `linux-link-shims`).
+- [ ] Rebase `linux-host-tools` and `linux-link-shims` for
+      `xnu-12377.121.6` (the other three already apply cleanly).
 - [ ] Build `libfirehose_kernel` without `xcodebuild`.
 - [ ] Build a `DEVELOPMENT` ARM64 kernel as a Mach-O with `__TEXT` at
       `0xfffffff007004000`.
