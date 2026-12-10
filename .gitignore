@@ -1,0 +1,29 @@
+# Build output
+/build/
+/build-*/
+/out/
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dSYM/
+compile_commands.json
+
+# Project-local toolchain and caches
+/.toolchain/
+/.cache/
+
+# Meson
+meson-logs/
+meson-private/
+meson-info/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors / OS
+.DS_Store
+*.swp
+*~
