@@ -33,6 +33,14 @@ tests/qemu/          light bare-metal QEMU smoke test (separate meson project)
 todo.md              phased checklist
 ```
 
+Clone with the kernel:
+
+```sh
+git clone --recurse-submodules <this-repository>
+# or, in an existing checkout:
+git submodule update --init --depth 1
+```
+
 The kernel version is **`xnu-12377.121.6`** (the macOS 26 / Tahoe generation,
 matching the `xnu-12377` line required by the project). The submodule currently
 points at Apple's upstream repository; it will move to the pearOS fork in
