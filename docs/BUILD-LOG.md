@@ -1,0 +1,203 @@
+# Build log
+
+Chronological record of what was actually run on the development host. This is
+evidence, not a tutorial: the reproducible procedure lives in
+[KERNEL-TOOLCHAIN.md](KERNEL-TOOLCHAIN.md) and
+[KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md).
+
+## Host
+
+- Debian 13 (trixie) x86_64.
+- 2 vCPU, ~7 GB RAM, ~30 GB free at the start; no `/dev/kvm`.
+- clang 19.1.7, gcc 14.2.0, GNU make 4.4.1, meson 1.7.
+- No passwordless sudo. System packages cannot be installed by the agent.
+
+## 2026-12-11 — Phase 0 and Phase 1 bootstrap
+
+### 1. Userspace and QEMU smoke test
+
+```sh
+meson setup build --werror && meson compile -C build && meson test -C build
+meson setup build-qemu tests/qemu && meson compile -C build-qemu
+meson test -C build-qemu
+```
+
+Result: userspace tests pass; the arm64 `-M virt` smoke payload prints
+`pearOS QEMU smoke OK`. This validates clang, lld, QEMU and CI plumbing, not
+XNU.
+
+### 2. Kernel portability patch series
+
+Imported the five `xnu-linux-toolchain` patches at
+`961412e84745aa1a4c9a8183b583cbb6c7c95ba5` into `patches/xnu/`. Two were
+rebased against `xnu-12377.121.6`:
+
+- `0001-linux-host-tools`: the `conf/Makefile` `doconf` line gained
+  `$(PLATFORM_FOR_CONFIG)` and `$(DOCONF_*)`;
+- `0005-linux-link-shims`: `osfmk/conf/files` gained `vm_upl.c` and the
+  `vm_sanitize*` sources.
+
+Verification:
+
+```sh
+for p in "$PWD"/patches/xnu/0*.patch; do
+    git -C xnu apply "$p" || break
+done
+git -C xnu checkout -- . && git -C xnu clean -fdq
+```
+
+Result: all five apply in series to the pristine tag (21 files, +83/−33).
+
+### 3. Host autotools without root
+
+The toolchain bootstrap requires `autoconf` and `automake`; this host has
+`m4` 1.4.19 and perl 5.40 but neither tool. `apt-get` needs root, so both were
+built from the GNU release tarballs into `.toolchain/host-tools`:
+
+```sh
+export XNU_GNU_MIRROR=https://mirrors.kernel.org/gnu   # ftp.gnu.org was unreachable
+./scripts/bootstrap-host-tools.sh --prefix "$PWD/.toolchain/host-tools" --jobs 2
+```
+
+Pinned inputs:
+
+| Component | Version | SHA-256 |
+| --- | --- | --- |
+| autoconf | 2.72 | `ba885c1319578d6c94d46e9b0dceb4014caafe2490e437a0dbca3f270a223f5a` |
+| automake | 1.17 | `8920c1fc411e13b90bf704ef9db6f29d540e76d232cb3b2c9f4dc4cc599bd990` |
+
+Result: `autoconf (GNU Autoconf) 2.72` and `automake (GNU automake) 1.17`
+in the project prefix. `scripts/bootstrap-xnu-toolchain.sh` now invokes this
+automatically when needed.
+
+### 4. Linux XNU toolchain
+
+```sh
+JOBS=2 ./scripts/bootstrap-xnu-toolchain.sh \
+    > "${TMPDIR:-/tmp}/pearos-xnu-toolchain.log" 2>&1
+```
+
+The bootstrap clones the pinned toolchain into `.cache/xnu-linux-toolchain`
+and builds into `.toolchain/xnu-linux`: MIG/MIGCOM, lzfse, unifdef, ninja,
+tcsh, libdispatch + BlocksRuntime, cctools-port `ld64`, the host-compat
+library and the shims.
+
+Result on this host: **complete**.
+
+```
+migcom: bootstrap_cmds-138
+ld:     @(#)PROGRAM:ld  PROJECT:ld64-957.1
+```
+
+The upstream bootstrap builds cctools-port with clang; the resulting `ld64`
+supports the kernel layout options and links x86_64 Mach-O.
+
+### 5. x86_64 Mach-O link probe
+
+The project target is x86-64, so the toolchain was probed against XNU's
+x86_64 link addresses (`__HIB` at `0xffffff8000100000`, `__TEXT` at
+`0xffffff8000200000`):
+
+```sh
+source scripts/xnu-env.sh
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/pearos-ld-probe.XXXXXX")
+printf '.section __HIB,__text\n.globl _start\n_start: ret\n' > "$TMP/t.s"
+clang -target x86_64-apple-macos26.0 -c "$TMP/t.s" -o "$TMP/t.o"
+ld -arch x86_64 -static -e _start \
+   -image_base 0xffffff8000200000 \
+   -segaddr __HIB 0xffffff8000100000 \
+   -o "$TMP/t.out" "$TMP/t.o"
+file "$TMP/t.out"
+```
+
+Result:
+
+```
+Mach-O 64-bit x86_64 executable
+__TEXT vmaddr 0xffffff8000200000
+__HIB  vmaddr 0xffffff8000100000
+```
+
+Clang 19.1.7 also accepts `-target x86_64-apple-macos26.0` and emits a
+`Mach-O 64-bit x86_64 object`.
+
+### 6. Host-tools script
+
+`scripts/bootstrap-host-tools.sh --jobs 2` was run into
+`.toolchain/host-tools` to validate the no-root path used by the toolchain
+wrapper. It produced autoconf 2.72 and automake 1.17 and is idempotent.
+
+### 7. First x86_64 kernel build attempts
+
+Configuration: `ARCH_CONFIGS=X86_64`, `KERNEL_CONFIGS=DEVELOPMENT`,
+`MACHINE_CONFIGS=NONE`, `ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64`,
+`BUILD_WERROR=0`, `RC_DARWIN_KERNEL_VERSION=12377.121.6`, `OBJROOT=build/xnu/obj`,
+`SYMROOT=build/xnu/sym`, `DSTROOT=build/xnu/fakeroot`.
+
+The build compiles the tree in dependency order. Each failure below stopped the
+build and was fixed before the next run. All of them are macOS-SDK/KernelSupport
+headers or Linux host assumptions, not x86_64 kernel logic.
+
+| # | First failure | Cause | Fix |
+| --- | --- | --- | --- |
+| 1 | `make: /usr/bin/xcrun: No such file or directory` | `MakeInc.cmd` calls `xcrun` unconditionally | `patches/xnu/0001-linux-host-tools.patch` (already in series) |
+| 2 | `Could not determine xnu version from SDK or KDK!` | no `System.kext/Info.plist` in the fakeroot | pass `RC_DARWIN_KERNEL_VERSION=12377.121.6` |
+| 3 | `make: /usr/bin/xcrun: ...` while building `SETUP/config` | `HOST_CC` resolved through `xcrun` | `scripts/xnu-env.sh` exports `HOST_CC`; `HOST_FLEX`/`HOST_BISON`/`HOST_GM4` point at the Debian binaries |
+| 4 | `ld: -kernel must be used with -static` (link probe) | XNU's x86_64 line omits `-static` | `scripts/xnu-cc` adds `-Wl,-static` when it sees `-Wl,-kernel` |
+| 5 | `unable to locate .../availability.pl` | KDK tool, not in the tree | `scripts/stage-xnu-fakeroot.sh` builds and installs pinned AvailabilityVersions |
+| 6 | `'TrustCache/API.h' file not found` | header moved to the KDK; gone from 12377's tree | the five headers are vendored in `third_party/trustcache/` and staged |
+| 7 | `'CoreEntitlements/V2/API.h'`, `'CodeSignature/Entitlements.h'` | KDK-private headers with no open-source release | MIT compatibility shims in `third_party/xnu-sdk-shims/` |
+| 8 | `'os/firehose_buffer_private.h' file not found` | libdispatch header, not installed by the toolchain | vendored in `third_party/libdispatch/`, `unifdef`-resolved at staging |
+| 9 | `use of undeclared identifier 'TestDextRematch'` | Linux `iig` shim dropped the `@iig implementation` include block | toolchain patch `patches/xnu-linux-toolchain/0001-iig-forwarders.patch` |
+| 10 | `const_cast from 'int' to 'const char *'` (`IOUserServer.iig.cpp`) | the same shim read `const char reason[1024]` as a type, using the length constant as the argument | same shim patch: strip `[...]` before splitting a parameter |
+| 11 | `assigning to 'bool' from incompatible type 'void'` (`subr_log.c`) | a stale libdispatch `os/firehose_buffer_private.h` declared `__firehose_merge_updates` as `void`; 12377 expects `bool` | pinned Apple libdispatch (`libdispatch-1542.100.32`) vendored as `third_party/libdispatch/os/firehose_buffer_private.h` |
+| 12 | `library not found for -lfirehose_kernel` | `LD_KERNEL_ARCHIVES` links a KDK library | `scripts/build-libfirehose.sh` runs MIG on `firehose.defs`/`firehose_reply.defs`, compiles `firehose_buffer.c` and archives it |
+
+`scripts/stage-xnu-fakeroot.sh` is idempotent and is now the only fakeroot
+staging entry point. `scripts/bootstrap-xnu-toolchain.sh` applies the tracked
+toolchain patches after checking out the pinned revision.
+
+### 8. First successful x86_64 kernel build
+
+With the fakeroot staged and the patches applied:
+
+```sh
+cd xnu
+source ../scripts/xnu-env.sh
+export OBJROOT=$PWD/../build/xnu/obj \
+       SYMROOT=$PWD/../build/xnu/sym \
+       DSTROOT=$PWD/../build/xnu/fakeroot
+make -j2 build \
+    ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT \
+    MACHINE_CONFIGS=NONE \
+    ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64 \
+    BUILD_WERROR=0 BUILD_LTO=0 \
+    RC_DARWIN_KERNEL_VERSION=12377.121.6 \
+    MAKEJOBS=-j2
+```
+
+Result: **success** after ~10 minutes on 2 vCPU (cold build ~25 minutes).
+
+```
+build/xnu/obj/DEVELOPMENT_X86_64/kernel.development
+  Mach-O 64-bit x86_64 executable, flags:<NOUNDEFS|PIE>   24 MB
+  __TEXT vmaddr 0xffffff8000200000  vmsize 0x00c00000
+  __HIB  vmaddr 0xffffff8000100000  vmsize 0x000c4000
+  _pstart = 0xffffff8000101000 (in __HIB)
+  SHA-256 bd88dba92799132c22dc450420feb23066ca2674fa06cbc939671cead5ccc98e
+```
+
+Notes:
+
+- `kernel.development.unstripped.noctf` is the raw link output;
+  `kernel.development.unstripped` adds the (empty) CTF segment, and
+  `kernel.development` is the stripped Mach-O.
+- `kernel.development.dSYM` is generated by Debian's LLVM `dsymutil`.
+- The build is not byte-reproducible yet: the version string embeds the build
+  time and host user, and the CTF step is a stub. Two-build comparison is still
+  a Phase 1 item.
+
+## Next entries
+
+Record every kernel build attempt here with the exact make arguments, the
+resulting Mach-O architecture and the first failing file if it fails.

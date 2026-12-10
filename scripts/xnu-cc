@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#
+# Compiler driver for the x86_64 XNU build on Linux.
+#
+# XNU's makefiles invoke the compiler with -arch and (for PLATFORM=MacOSX)
+# -mmacosx-version-min, not with an explicit -target. Upstream clang on Linux
+# would then emit a host ELF object, and the toolchain's target-clang shim
+# assumes an iOS kernel. This wrapper pins the Darwin target, lets the
+# toolchain shims and cctools ld do their job, and keeps the warning list the
+# toolchain uses for XNU.
+#
+# Used by scripts/xnu-env.sh for CC and (through scripts/xnu-cxx) CXX.
+
+set -euo pipefail
+
+self=$(basename "$0")
+prefix=${XNU_LINUX_PREFIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.toolchain/xnu-linux" && pwd)}
+target=${XNU_TARGET_TRIPLE:-x86_64-apple-macos26.0}
+clang=${XNU_LINUX_CLANG:-clang}
+
+if [ "${1:-}" = "--cxx" ]; then
+    clang=clang++
+    shift
+fi
+
+have_target=0
+link=1
+kernel=0
+static=0
+for arg in "$@"; do
+    case "$arg" in
+        -target|-target=*) have_target=1 ;;
+        -c|-E|-S|-M|-MM|-fsyntax-only) link=0 ;;
+        -Wl,-kernel) kernel=1 ;;
+        -Wl,-static|-static) static=1 ;;
+    esac
+done
+
+# The shims install cctools' Apple ld64 under $prefix/bin/ld. clang's
+# --ld-path selects it without changing PATH or requiring -fuse-ld=lld.
+args=()
+if [ "$link" = 1 ]; then
+    args+=("--ld-path=$prefix/bin/ld")
+fi
+# XNU's x86_64 link line asks for -Wl,-kernel but (unlike the arm64 line) does
+# not pass -static. cctools ld64 rejects -kernel without it.
+if [ "$kernel" = 1 ] && [ "$static" = 0 ]; then
+    args+=(-Wl,-static)
+fi
+if [ "$have_target" = 0 ]; then
+    args+=(-target "$target")
+fi
+
+# Diagnostics that newer upstream clang raises on XNU sources written for
+# Apple clang. Keep these in sync with toolchain/target-clang.
+wno=(
+    -Wno-missing-designated-field-initializers
+    -Wno-unused-but-set-global
+    -Wno-unused-but-set-variable
+    -Wno-unused-variable
+    -Wno-unused-private-field
+    -Wno-unsafe-buffer-usage
+    -Wno-deprecated-declarations
+    -Wno-cast-function-type-mismatch
+    -Wno-suggest-override
+    -Wno-suggest-destructor-override
+    -Wno-unnecessary-virtual-specifier
+    -Wno-unknown-warning-option
+)
+
+exec "$clang" "${args[@]}" "$@" "${wno[@]}"

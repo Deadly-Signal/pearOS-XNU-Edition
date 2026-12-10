@@ -49,7 +49,7 @@ jobs:
         run: meson test -C build-qemu --print-errorlogs
 
   cross-check:
-    name: arm64 Mach-O cross-compile check
+    name: x86_64 Mach-O cross-compile check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,12 +58,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang file
-      - name: Compile a Mach-O arm64 object
+      - name: Compile a Mach-O x86_64 object
         run: |
           printf 'int pear_probe(void) { return 42; }\n' > probe.c
-          clang -target arm64-apple-ios17.0 -c -nostdinc probe.c -o probe.o
+          clang -target x86_64-apple-macos26.0 -c -nostdinc probe.c -o probe.o
           file probe.o
-          file probe.o | grep -q 'Mach-O 64-bit arm64'
+          file probe.o | grep -q 'Mach-O 64-bit x86_64'
 
   host-check:
     name: Host check script

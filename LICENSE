@@ -10,7 +10,8 @@ pearOS XNU Edition is dual-licensed by component.
    alone; it does not apply to the MIT-licensed parts of this project.
 
 3. Third-party components keep their own licenses. In particular, code imported
-   from the pearOS BSD project is BSD-2-Clause. See `docs/LICENSING.md`.
+   from the pearOS BSD project is BSD-2-Clause, and the XNU `TrustCache` headers
+   in `third_party/trustcache/` are APSL 2.0. See `docs/LICENSING.md`.
 
 ---
 

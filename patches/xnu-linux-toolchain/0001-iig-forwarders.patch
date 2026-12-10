@@ -1,0 +1,86 @@
+diff --git a/toolchain/iig b/toolchain/iig
+index a947b3b..bc61535 100755
+--- a/toolchain/iig
++++ b/toolchain/iig
+@@ -355,11 +355,16 @@ def _strip_top_const(t):
+     return re.sub(r'\s+const$', '', t.strip()).strip()
+ 
+ 
++# An array declarator (`const char name[64]`) is not a type: the name is the
++# identifier before the brackets, and the parameter decays to a pointer.
++_ARRAY_SUFFIX = re.compile(r'\s*\[[^\]]*\]\s*$')
++
++
+ def _param_types(params):
+     """The declared type of each parameter (everything but the name)."""
+     types = []
+     for part in params.split(','):
+-        part = part.strip()
++        part = _ARRAY_SUFFIX.sub('', part.strip())
+         if not part or part == 'void':
+             continue
+         ident = re.findall(r'[A-Za-z_][A-Za-z0-9_]*', part)
+@@ -371,7 +376,7 @@ def _arg_names(params):
+     """The parameter names of a comma-separated C++ parameter list."""
+     names = []
+     for part in params.split(','):
+-        part = part.strip()
++        part = _ARRAY_SUFFIX.sub('', part.strip())
+         if not part or part == 'void':
+             continue
+         ident = re.findall(r'[A-Za-z_][A-Za-z0-9_]*', part)
+@@ -379,6 +384,25 @@ def _arg_names(params):
+     return names
+ 
+ 
++def implementation_includes(lines):
++    """Lines inside a `@iig implementation` block.
++
++    Apple's iig copies that block into the generated implementation so the
++    kernel-side class declaration (`FooKernel.h`) is visible to the forwarders.
++    """
++    out = []
++    i = 0
++    while i < len(lines):
++        if re.search(r'@iig\s+implementation', lines[i]):
++            i += 1
++            while i < len(lines) and not re.search(r'@iig\s+end', lines[i]):
++                out.append(lines[i])
++                i += 1
++        i += 1
++    # drop the comment terminator that trails the block
++    return [l for l in out if l.strip() not in ('*/', '')]
++
++
+ def emit_forwarders(definition, order, merged, impl_defs, method_defs,
+                     lookup_annots=None, base_of=None, native=None):
+     """The .iig.cpp: DriverKit-facing forwarders and the RPC Dispatch stubs.
+@@ -390,16 +414,22 @@ def emit_forwarders(definition, order, merged, impl_defs, method_defs,
+     """
+     src = Path(definition).parent.parent  # .../iokit
+     stem = Path(definition).stem
++    # The `@iig implementation` block names the headers that declare the
++    # kernel-side class. Apple's iig emits them into the generated file; the
++    # TestServices definitions rely on it for their `FooKernel.h`.
++    impl_includes = implementation_includes(
++        Path(definition).read_text().splitlines(keepends=True))
+     # the kernel's own header is what defines the class; the generated
+     # DriverKit header only augments it
+     kernel_hdr = Path(definition).parent.parent / 'IOKit' / f'{stem}.h'
+-    primary = (f'<IOKit/{stem}.h>' if kernel_hdr.is_file()
+-               else f'<DriverKit/{stem}.h>')
++    primary = (f'#include <IOKit/{stem}.h>\n' if kernel_hdr.is_file()
++               else '')
+     out = [f'/* generated from {Path(definition).name} by the Linux iig shim */\n',
+-           f'#include <DriverKit/{stem}.h>\n',
+-           f'#include {primary}\n',
+-           '#include <IOKit/IORPC.h>\n'
+-           '#include <IOKit/IOReturn.h>\n\n']
++           f'#include "{stem}.h"\n']
++    out.extend(impl_includes)
++    out.extend([primary,
++                '#include <IOKit/IORPC.h>\n'
++                '#include <IOKit/IOReturn.h>\n\n'])
+     for cls in order:
+         out.extend(_class_forwarders(cls, merged[cls], impl_defs, method_defs,
+                                   lookup_annots(cls) if lookup_annots else None,

@@ -12,6 +12,8 @@ components under their own terms.
 | `patches/xnu/*` | **APSL 2.0** | Derivatives of XNU. Keep Apple's notices. |
 | Code imported from pearOS BSD | **BSD-2-Clause** | MIT-compatible; keep the original copyright notice. |
 | External toolchain, cctools, MIG, libdispatch, lzfse | their own licenses | Do not vendor without recording the license. |
+| `third_party/trustcache/` | **APSL 2.0** | XNU's `EXTERNAL_HEADERS/TrustCache` from Apple, needed by the kernel build. |
+| `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces with no open-source release. |
 
 The rule from the project brief is: **dual license, with APSL 2.0 for XNU
 alone**. MIT covers this project's original work; APSL covers Apple's kernel and

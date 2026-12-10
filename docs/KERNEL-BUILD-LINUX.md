@@ -10,30 +10,36 @@ Host used for this research:
 | CPU / RAM | 2 vCPU, ~7.2 GB RAM |
 | Compiler | Debian clang 19.1.7 (LLVM) |
 | Build tools | meson 1.7.0, ninja 1.12.1, cmake, make |
-| Emulator | QEMU 10.0.13 (`qemu-system-aarch64`) |
+| Emulator | QEMU 10.0.13 (`qemu-system-x86_64` target; arm64 smoke test available) |
 | Kernel source | XNU `xnu-12377.121.6` (`ac9718f`) |
 
 ## TL;DR
 
 Apple's documented XNU build needs macOS, Xcode, a macOS SDK and (on Apple
 Silicon) a KDK. It cannot run as-is on Linux. It is nevertheless possible to
-build an **arm64 Mach-O XNU kernel on x86_64 Linux**:
+build an **x86_64 Mach-O XNU kernel on x86_64 Linux** (the same toolchain also
+handles arm64):
 
 1. Use [`Allenwdk/xnu-linux-toolchain`](https://github.com/Allenwdk/xnu-linux-toolchain)
    to bootstrap a non-Apple toolchain: cross-platform **MIG**, **cctools-port
    `ld64`**, cctools `ar`/`strip`/`libtool`, libdispatch + BlocksRuntime,
    host-compat headers, and shims for `xcrun`, `plutil`, `codesign`, `ditto`.
 2. Apply its Linux portability patches to XNU (Apple clang builtins, arm64
-   crypto assembly, host tools, iig, link shims).
-3. Stage a **fakeroot** from XNU's own `installhdrs` plus libplatform /
+   crypto assembly, host tools, iig, link shims), plus this project's `iig`
+   fix and KDK header shims.
+3. Stage a **fakeroot** from XNU's own `installhdrs`, the TrustCache and
    libdispatch headers, and build `libfirehose_kernel` without `xcodebuild`.
 4. Drive XNU's normal `make` with the tool paths injected through environment
    variables. No makefile fork is required for the tool mapping.
 5. Link with **cctools-port's Apple `ld64`**. This is not optional: LLVM's
-   `ld64.lld` lacks seven options used by the arm64 kernel link, including
+   `ld64.lld` lacks seven options used by the kernel link, including
    `-image_base` and `-segaddr`.
-6. Boot the result in QEMU with an arm64 virtual platform expert and a UEFI
-   payload (UniXNU `ArmVirtPlatform` + `DarwinBoot` or equivalent).
+6. Boot the result in QEMU from a GRUB ISO, with an x86_64 platform expert and
+   firmware kexts.
+
+This host has produced a `DEVELOPMENT` x86_64 `mach_kernel`: see
+[BUILD-LOG.md](BUILD-LOG.md) for the exact commands and result. Boot is the
+remaining Phase 2 work ([X86-64-BOOT.md](X86-64-BOOT.md)).
 
 A second, independent reference exists: [`AFK-surf/xnulinux`](https://github.com/AFK-surf/xnulinux)
 builds **the same `xnu-12377.121.6`** on arm64 Linux and runs it as a Linux
@@ -90,7 +96,7 @@ the symbolset scripts are shell, both portable.
 
 | XNU variable | macOS source | Linux replacement |
 | --- | --- | --- |
-| `CC`, `CXX` | `xcrun -find clang` | host clang / clang++ with an `arm64-apple-*` target |
+| `CC`, `CXX` | `xcrun -find clang` | `scripts/xnu-cc`, `scripts/xnu-cxx` around host clang, targeting `x86_64-apple-macos26.0` |
 | `MIG` | Xcode `mig` | `bootstrap_cmds/migcom.tproj/mig.sh` |
 | `MIGCOM` | Xcode `migcom` | `bootstrap_cmds` `migcom` |
 | `MIGCC` | `CC` | clang |
@@ -258,7 +264,39 @@ with libplatform and libdispatch headers into a fakeroot. `libfirehose_kernel`
 is built directly with MIG + clang + `libtool`, removing `xcodebuild` from the
 kernel path.
 
-The fakeroot is more than XNU headers. The reference UniXNU build stages:
+The x86_64 path starts with XNU's own headers only:
+
+```sh
+cd xnu
+make -j2 installhdrs \
+    ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT \
+    MACHINE_CONFIGS=NONE \
+    ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64 \
+    BUILD_WERROR=0 RC_DARWIN_KERNEL_VERSION=12377.121.6
+```
+
+with `OBJROOT`, `SYMROOT` and `DSTROOT` exported by the caller. `scripts/xnu-env.sh`
+points `SDKROOT_RESOLVED`/`HOST_SDKROOT_RESOLVED` at the same directory.
+
+The kernel also needs two things the macOS KDK normally provides:
+
+- **AvailabilityVersions** → `usr/local/libexec/availability.pl`, used to
+  generate `_posix_availability.h`. Apple's open-source
+  `AvailabilityVersions` is pinned and built (self-preprocessed) into the
+  fakeroot.
+- **TrustCache headers** → `usr/local/include/TrustCache/`. `xnu-12377`
+  includes `<TrustCache/API.h>` from `osfmk/vm/pmap_cs.h`,
+  `bsd/sys/trust_caches.h` and `libkern/amfi/amfi.h`. The five headers are
+  carried in `third_party/trustcache/` and installed verbatim.
+
+`scripts/stage-xnu-fakeroot.sh` performs both steps, runs `installhdrs` and
+adds the `usr/local/include/kernel -> .` symlink (the tree's `INCFLAGS_SDK`
+points one level deeper than `installhdrs` writes). It is idempotent and takes
+`--jobs N`. Re-run it after any change to the header lists. It also generates
+the `sys/_pthread/_pthread_*.h` typedef headers the SDK normally provides and
+builds `libfirehose_kernel.a` with `scripts/build-libfirehose.sh`.
+
+The reference UniXNU arm64 build also stages:
 
 - **AvailabilityVersions** → `usr/local/libexec/availability.pl`;
 - **libplatform** → `usr/local/include` and the Kernel.framework private
@@ -293,9 +331,30 @@ Budget for adapting or borrowing these in Phase 1. They are small but real.
 
 ### Step 5 — drive make
 
-The exact target configuration is a Phase 1 decision. UniXNU's 4K baseline
-gives a concrete, working reference invocation (from
-`scripts/build-xnu-4k-baseline.sh`):
+The x86_64 configuration uses the generic PC machine (`NONE`), the static
+kernel base from `MakeInc.def`, no machine-specific KDK, and **no LTO**:
+
+```sh
+make -C xnu build \
+    ARCH_CONFIGS=X86_64 MACHINE_CONFIGS=NONE \
+    ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64 \
+    KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 BUILD_LTO=0 \
+    RC_DARWIN_KERNEL_VERSION=12377.121.6 \
+    MAKEJOBS=-j"$JOBS"
+```
+
+`MACHINE_CONFIGS=NONE` is what `SUPPORTED_X86_64_MACHINE_CONFIGS` declares.
+`KERNEL_TEXT_BASE` resolves to `0xffffff8000200000` with `SLIDE=0x00`.
+
+`BUILD_LTO=0` is required with the Linux toolchain. `DEVELOPMENT` normally
+enables LTO (`LTO_ENABLED_DEVELOPMENT = 1`), and the final pre-LTO link leaves
+`ld64` with bitcode symbols it cannot assign addresses to:
+`ld: reference to symbol (which has not been assigned an address) _strnlen`.
+The upstream UniXNU 4K baseline also builds with `BUILD_LTO=0`.
+
+The arm64 reference below remains useful when the same series is used for the
+arm64 smoke/kernel experiments. UniXNU's 4K baseline gives a concrete, working
+invocation (from `scripts/build-xnu-4k-baseline.sh`):
 
 ```sh
 make -C xnu build \
@@ -457,18 +516,17 @@ builds with identical hashes.
 | Check | Status |
 | --- | --- |
 | XNU `12377.121.6` cloned and pinned | ✅ done |
-| Debian clang emits Mach-O arm64 objects | ✅ verified on this host: `Mach-O 64-bit arm64 object` |
+| Debian clang emits Mach-O x86_64 objects | ✅ verified on this host: `Mach-O 64-bit x86_64 object` |
 | XNU make resolves tools from the environment | ✅ verified by reading `makedefs/MakeInc.cmd` |
 | Portability patches apply to the pinned tag | ✅ all five apply in series (two rebased) |
-| Linux toolchain bootstrap | ⬜ not run on this host yet (missing `autoconf`/`automake`; no sudo) |
-| Full XNU kernel build on Linux | ⬜ not run (reported working upstream on Arch x86_64 with clang 23) |
+| Linux toolchain bootstrap | ✅ done on this host (`.toolchain/xnu-linux`) |
+| Full XNU kernel build on Linux | ✅ `DEVELOPMENT` x86_64 Mach-O, `BUILD_LTO=0` (see [BUILD-LOG.md](BUILD-LOG.md)) |
 | Kernel collection link | ⬜ not run |
 | XNU boot in QEMU | ⬜ not run |
 
-Upstream's reported success is real but was achieved with **clang 23** and a
-specific UniXNU device configuration. Debian 13's clang 19 and our target
-configuration may need additional patches. That is the main technical risk of
-Phase 1.
+The kernel links with `_pstart` at `0xffffff8000101000` and `__TEXT` at
+`0xffffff8000200000`. LTO has to stay off until the cctools `ld64` pre-LTO link
+is fixed. Boot is still the main technical risk of Phase 2.
 
 ## 7. CI plan
 

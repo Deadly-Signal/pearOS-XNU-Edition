@@ -21,7 +21,7 @@ upstream submodule. Rebase the fork when a newer `12377.x` appears.
 
 ## ADR-0002 — arm64 first
 
-**Date:** 2026-12-11 · **Status:** accepted
+**Date:** 2026-12-11 · **Status:** superseded by ADR-0010
 
 Target arm64 (Mach-O) first. XNU still contains x86_64 code, but current Apple
 development, the QEMU `virt` work and the available platform experts are arm64.
@@ -30,16 +30,21 @@ The host is x86_64; that only means the cross-compiler targets arm64.
 **Rejected:** x86_64 first (less upstream activity, no tested virtual platform
 path for this project).
 
+**Why superseded:** the project objective is pearOS x86-64. XNU 12377 still has
+a complete generic-PC x86_64 platform, and the toolchain now links x86_64
+Mach-O at the correct kernel base. No arm64 platform expert is needed for the
+first boot.
+
 ---
 
 ## ADR-0003 — Linux cross toolchain: clang + cctools-port ld64
 
 **Date:** 2026-12-11 · **Status:** accepted
 
-Build the kernel with host LLVM clang targeting `arm64-apple-*`, and link with
-cctools-port's Apple `ld64`. Drive XNU's own makefiles through environment
-variables. Use Linux MIG, cctools `ar`/`strip`/`libtool`, host-compat shims, and
-disable CTF.
+Build the kernel with host LLVM clang targeting `x86_64-apple-macos26.0` (or
+the matching deployment target), and link with cctools-port's Apple `ld64`.
+Drive XNU's own makefiles through environment variables. Use Linux MIG, cctools
+`ar`/`strip`/`libtool`, host-compat shims, and disable CTF.
 
 **Rejected:** `ld64.lld` — it lacks `-image_base`, `-segaddr`,
 `-segment_order`, `-alias_list`, `-version_load_command`, `-new_linker` and
@@ -66,7 +71,7 @@ userspace entry point. The kernel gets a dedicated script in Phase 1.
 
 ## ADR-0005 — QEMU `virt` is the first boot target
 
-**Date:** 2026-12-11 · **Status:** accepted
+**Date:** 2026-12-11 · **Status:** superseded by ADR-0011
 
 Bring XNU up on `qemu-system-aarch64 -M virt` before hardware. QEMU is free,
 scriptable and usable in CI. The first milestone is serial console output; the
@@ -75,6 +80,10 @@ desktop milestone needs an arm64 host.
 **Consequences:** a virtual platform expert and virtio drivers are required.
 UniXNU `ArmVirtPlatform` is the leading candidate. TCG on this x86_64 host is
 too slow for desktop use.
+
+**Why superseded:** the project target is x86-64. `qemu-system-x86_64` can boot
+XNU's native x86 platform with a standard PC firmware and GRUB, and the host is
+already x86_64. The arm64 smoke payload remains only a generic toolchain test.
 
 ---
 
@@ -106,17 +115,18 @@ minimal compositor instead.
 
 ---
 
-## ADR-0008 — 4K pages for the first QEMU boot
+## ADR-0008 — 4K pages
 
-**Date:** 2026-12-11 · **Status:** proposed
+**Date:** 2026-12-11 · **Status:** accepted
 
-Use a 4K-page XNU configuration for the first QEMU boot. The available
-non-Apple platform/kext work (`xnulinux`, macOS-DroidVM) targets 4K. macOS-style
-16K pages can be revisited after the boot path works.
+Use 4K pages. The x86_64 kernel is compiled with `PAGE_SIZE_FIXED` and 4K
+pages; this is also what the available non-Apple platform/kext work targets.
+The earlier arm64 plan needed a deliberate 4K-vs-16K choice; on x86_64 there is
+no 16K option.
 
 **Consequences:** some macOS binaries/kexts assume 16K and will not run; that is
-acceptable for the kernel milestone. The final pearOS configuration may need
-16K for macOS compatibility.
+acceptable for the kernel milestone. The Darwin userspace compatibility plan
+must account for 4K pages (the pearOS BSD userland is 4K-native on x86).
 
 ---
 
@@ -131,3 +141,46 @@ the fork branch once it exists.
 
 **Consequences:** `git clone --recurse-submodules` is required. Never commit
 inside the submodule on a detached HEAD without a branch/fork.
+
+---
+
+## ADR-0010 — x86_64 is the product architecture
+
+**Date:** 2026-12-11 · **Status:** accepted
+
+Build and boot pearOS on x86_64. This supersedes ADR-0002.
+
+**Reasons:** the project objective is x86-64; XNU 12377 still carries the
+generic-PC platform (`osfmk/x86_64`, `osfmk/i386`, `pexpert/i386`) with
+`MACHINE_CONFIGS=NONE`; the host is x86_64; and the verified toolchain links
+x86_64 Mach-O with `__TEXT` at `0xffffff8000200000`.
+
+**Consequences:** the kernel build uses `ARCH_CONFIGS=X86_64`, not `ARM64`.
+The arm64 QEMU payload stays as an independent toolchain smoke test. x86_64
+boot work is tracked in [X86-64-BOOT.md](X86-64-BOOT.md). Do not claim an arm64
+product target.
+
+---
+
+## ADR-0011 — Boot x86_64 XNU from a GRUB ISO in QEMU
+
+**Date:** 2026-12-11 · **Status:** proposed
+
+First boot target: `qemu-system-x86_64 -M q35` with SeaBIOS and a GRUB ISO that
+loads the XNU Mach-O through GRUB's `xnu` module. This supersedes ADR-0005.
+
+**Reasons:** GRUB already loads Mach-O XNU, builds the v2 boot-args block,
+device tree and EFI memory map, and enters 32-bit protected mode with `%eax` =
+boot args — the `pstart` contract. No custom platform expert is needed before
+the first serial byte. The artifact is an ISO, which is easy to attach with
+`-cdrom`, archive and publish.
+
+**Open risks:** GRUB writes `Revision = 0` and may not accept every modern
+Mach-O/kext layout. If the load test fails, fall back to a small MIT
+`pearBoot` loader (ADR text in [X86-64-BOOT.md](X86-64-BOOT.md)). GRUB is
+GPLv3 and remains a separate boot component; it is not linked into the
+APSL-2.0 kernel.
+
+**Consequences:** the first Phase 2 deliverable is a bootable ISO and a serial
+log, not a kernel collection. Kernel collections/kexts remain on the roadmap
+once the bare kernel reaches `bsd_init`.

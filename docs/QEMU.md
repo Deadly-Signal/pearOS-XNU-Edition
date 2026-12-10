@@ -6,8 +6,10 @@ Two levels are planned:
 1. **Toolchain smoke test** (implemented): a freestanding arm64 payload boots on
    `qemu-system-aarch64 -M virt` and prints over the PL011 UART. It proves the
    cross-compiler, linker, QEMU and CI runner all work before XNU is involved.
-2. **XNU boot test** (Phase 2): boot a real kernel collection with a virtual
-   platform expert and a UEFI payload, then scan the serial log for markers.
+   This remains a generic environment check; it is not the product target.
+2. **XNU x86_64 boot test** (Phase 2): boot a real XNU `mach_kernel` from a
+   GRUB ISO on `qemu-system-x86_64 -M q35`, then scan the serial log for
+   markers. The boot path is documented in [X86-64-BOOT.md](X86-64-BOOT.md).
 
 ## Current smoke test
 
@@ -47,100 +49,70 @@ The payload writes `pearOS QEMU smoke OK` to the PL011 UART at `0x09000000`.
 `run-smoke.sh` uses `timeout` because a bare-metal payload has no poweroff;
 success is the marker in the captured serial output.
 
-Why this is useful even though it is not XNU:
+## x86_64 XNU boot target
 
-- it validates `clang -target aarch64-none-elf` and `ld.lld` on the host;
-- it validates QEMU and the CI runner's ability to run arm64 guests;
-- it gives the boot test a place to grow without waiting for the kernel.
+### Machine and firmware
 
-## Plan for booting XNU
+```
+qemu-system-x86_64 -M q35 -m 2G -smp 1 -nographic -monitor none \
+                   -serial mon:stdio -cdrom pearOS-xnu.iso
+```
 
-### Platform
-
-QEMU `virt` is not a Mac. XNU needs a **platform expert** that understands:
-
-- the device tree passed by QEMU;
-- the arm64 generic timer and GIC;
-- PSCI CPU startup;
-- the QEMU memory map;
-- virtio devices (block, network, input, GPU).
-
-Candidates:
-
-- [UniXNU `ArmVirtPlatform`](https://github.com/UniXNU/ArmVirtPlatform) — a
-  platform expert explicitly for QEMU `virt`, used by UniXNU's offline kernel
-  and GPU instruments;
-- the macOS-DroidVM / `xnulinux` platform code and virtio kexts;
-- a minimal custom platform expert written for this project.
-
-The first two are the pragmatic choices; the third is a fallback if both carry
-too much device-specific baggage.
+- `-M q35` is the modern Intel chipset (PCIe, AHCI, IOAPIC).
+- SeaBIOS is the default and keeps the GRUB path in 16/32-bit BIOS mode, which
+  is the natural environment for XNU's `pstart` 32-bit entry.
+- OVMF (`/usr/share/OVMF/OVMF_CODE_4M.fd`) is the second configuration, for
+  GRUB's EFI64 loader.
+- Prefer an **ISO** built with `grub-mkrescue`; attach it with `-cdrom`.
 
 ### Boot chain
 
 ```
-QEMU virt
-  └─ UEFI (edk2 QEMU_EFI.fd) or direct -kernel
-       └─ DarwinBoot / UEFI payload
-            └─ kernel collection (kernel + kexts, prelinked)
-                 └─ launchd / pearOS init
-                      └─ WindowServer / shell
+QEMU q35 + SeaBIOS
+  └─ GRUB ISO
+       └─ xnu_kernel /mach_kernel (+ xnu_kext …)
+            └─ pstart (32-bit) → vstart (64-bit) → PE_init_platform
+                 └─ IOKit → bsd_init → init / ramdisk
 ```
 
-Modern XNU boots a **kernel collection**, not a bare `mach_kernel`. Linking one
-is part of Phase 2. The `xnulinux` project's `scripts/kclink` and
-`scripts/apple-kc/link.sh` are useful references, as is UniXNU's prelink
-tooling.
+GRUB's `xnu` module loads the Mach-O, builds the v2 boot-args block, EFI memory
+map and device tree, and jumps to `pstart` with `%eax` set to the boot args.
+This is the first attempt. If GRUB cannot handle the current image, the
+fallback is a small MIT loader; see [X86-64-BOOT.md](X86-64-BOOT.md).
 
-### QEMU device choices
+### Devices
 
 | Device | Why |
 | --- | --- |
-| PL011 UART | Serial console; already used by the smoke test |
-| GICv2/v3 + generic timer | Interrupts and timebase |
-| virtio-blk | Root disk image |
-| virtio-net | Networking |
-| virtio-keyboard / virtio-tablet | Input (with the right kexts) |
-| virtio-gpu / ramfb | Display; framebuffer first, acceleration later |
-
-### Page size
-
-QEMU `virt` supports 4K and 16K guest pages. macOS uses 16K; iOS and the
-`xnulinux` stack use 4K. For the first boot, **4K is the lower-risk choice**
-because the available platform/kext code targets it. The decision is recorded
-in [DECISIONS.md](DECISIONS.md) and can be revisited for a macOS-like
-configuration.
+| 16550 UART (`-serial`) | Serial console |
+| LAPIC / IOAPIC | Interrupts and timebase |
+| AHCI + raw disk, or virtio-blk | Root disk image |
+| e1000 or virtio-net | Networking |
+| std VGA / ramfb | Display; framebuffer first, acceleration later |
+| PS/2 keyboard/mouse | Input, before USB |
 
 ### TCG on this host
 
-This host is x86_64, so arm64 guests run under TCG (no KVM). That is adequate
-for boot-to-console tests but not for a desktop. The desktop milestone needs:
-
-- an arm64 Linux host with KVM, or
-- Apple Silicon with KVM (e.g. `krunkit`), or
-- bare-metal arm64 hardware.
-
-CI boot tests should use short timeouts and serial markers, not wall-clock
-performance assertions.
+There is no `/dev/kvm` on this host, so x86_64 guests run under TCG too. It is
+same-architecture emulation, which is faster than arm64-on-x86_64 but still not
+a desktop. CI boot tests should use short timeouts and serial markers, not
+wall-clock performance assertions.
 
 ## Debugging
 
-Useful QEMU flags once XNU runs:
-
 ```sh
-qemu-system-aarch64 \
-    -M virt -cpu cortex-a72 -m 4G -smp 4 \
-    -nographic -monitor none \
-    -serial mon:stdio \
-    -kernel kernel.elf \
+qemu-system-x86_64 \
+    -M q35 -cpu max -m 2G -smp 1 \
+    -nographic -monitor none -serial mon:stdio \
+    -cdrom pearOS-xnu.iso \
     -d int,cpu_reset,guest_errors -D qemu.log
 ```
 
 For GDB:
 
 ```sh
-qemu-system-aarch64 ... -s -S
-gdb-multiarch -ex 'target remote :1234' ...
+qemu-system-x86_64 ... -s -S
+gdb -ex 'target remote :1234' -ex 'set architecture i386:x86-64'
 ```
 
 Serial output is the source of truth. The test harness should:
@@ -156,13 +128,14 @@ Serial output is the source of truth. The test harness should:
 Current CI jobs:
 
 - `userspace` — meson build/test on `ubuntu-latest`;
-- `qemu-smoke` — build the payload, boot it, check the marker;
-- `cross-check` — assert clang emits Mach-O arm64.
+- `qemu-smoke` — build the arm64 payload, boot it, check the marker;
+- `cross-check` — assert clang emits Mach-O x86_64;
+- `host-check` — run `scripts/check-host.sh`.
 
 Later:
 
-- `kernel` — nightly/manual kernel build with a cached toolchain;
-- `boot` — boot the kernel collection under QEMU and scan the serial log.
+- `kernel` — nightly/manual x86_64 kernel build with a cached toolchain;
+- `boot` — build the GRUB ISO, boot it under QEMU and scan the serial log.
 
 The smoke test is intentionally independent of the kernel build so a toolchain
 or kernel failure cannot hide a broken QEMU/CI environment.

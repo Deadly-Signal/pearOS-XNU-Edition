@@ -1,0 +1,125 @@
+# Building
+
+End-to-end build on a Linux x86_64 host, from an empty checkout to an x86_64
+Mach-O kernel. The rationale and references are in
+[KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md); the evidence for each step is in
+[BUILD-LOG.md](BUILD-LOG.md).
+
+Everything is built under `build/`, `.cache/` and `.toolchain/`, all
+git-ignored. No Apple SDK or KDK is used.
+
+## 0. Host packages
+
+```sh
+./scripts/install-deps-debian.sh     # needs sudo
+# or, without root:
+./scripts/check-host.sh --kernel
+```
+
+`clang`, `git`, `make`, `cmake`, `flex`, `bison`, `pkg-config`, `perl`, `m4`,
+`curl` and `tar` are enough for the kernel path. `autoconf`/`automake` are
+built into `.toolchain/host-tools` if missing.
+
+## 1. Toolchain
+
+```sh
+./scripts/bootstrap-xnu-toolchain.sh --jobs 2
+```
+
+This clones the pinned `xnu-linux-toolchain` into `.cache/xnu-linux-toolchain`,
+applies `patches/xnu-linux-toolchain/*.patch`, and installs MIG, cctools `ld64`,
+libdispatch, host-compat headers and the shims into `.toolchain/xnu-linux`.
+
+Check it:
+
+```sh
+source scripts/xnu-env.sh
+migcom -version
+ld -v
+```
+
+## 2. Kernel patches
+
+The submodule is pinned to Apple's `xnu-12377.121.6`. Apply the tracked series
+to the submodule working tree:
+
+```sh
+for p in "$PWD"/patches/xnu/0*.patch; do
+    git -C xnu apply "$p" || break
+done
+```
+
+All five apply cleanly in order.
+
+## 3. Fakeroot and libfirehose
+
+```sh
+./scripts/stage-xnu-fakeroot.sh --jobs 2
+```
+
+This builds Apple's pinned `AvailabilityVersions`, stages the TrustCache and
+KDK-shim headers, generates the pthread typedef headers, builds
+`libfirehose_kernel.a` and runs `make installhdrs`. It is idempotent; re-run it
+after changing header lists.
+
+Resulting layout:
+
+```
+build/xnu/fakeroot/
+├── usr/local/include/                                    XNU public headers
+│   ├── TrustCache/                                       from third_party/trustcache
+│   ├── CoreEntitlements/V2/                              shims
+│   ├── CodeSignature/                                    shims
+│   └── os/                                               libdispatch + shims
+├── usr/local/libexec/availability.pl
+├── usr/local/lib/kernel/libfirehose_kernel.a
+└── System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/
+```
+
+## 4. Kernel
+
+```sh
+./scripts/build-xnu.sh --jobs 2
+```
+
+which is equivalent to:
+
+```sh
+cd xnu
+source ../scripts/xnu-env.sh
+export OBJROOT=$PWD/../build/xnu/obj \
+       SYMROOT=$PWD/../build/xnu/sym \
+       DSTROOT=$PWD/../build/xnu/fakeroot
+make -j2 build \
+    ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT \
+    MACHINE_CONFIGS=NONE \
+    ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64 \
+    BUILD_WERROR=0 BUILD_LTO=0 \
+    RC_DARWIN_KERNEL_VERSION=12377.121.6 \
+    MAKEJOBS=-j2
+```
+
+`BUILD_LTO=0` is required: the cctools-port `ld64` pre-LTO link cannot assign
+addresses to bitcode symbols. `MACHINE_CONFIGS=NONE` is the generic PC
+configuration. `scripts/build-xnu.sh --release` selects `RELEASE`.
+
+The link output is `build/xnu/obj/DEVELOPMENT_X86_64/kernel.development`
+(after strip), with the unstripped Mach-O next to it.
+
+## 5. Verify
+
+```sh
+file build/xnu/obj/DEVELOPMENT_X86_64/kernel.development*
+otool -l build/xnu/obj/DEVELOPMENT_X86_64/kernel.development | grep -A2 'segname __TEXT'
+```
+
+Expect `Mach-O 64-bit x86_64` and `__TEXT vmaddr 0xffffff8000200000`.
+
+## Clean rebuild
+
+```sh
+rm -rf build/xnu
+```
+
+Then repeat from step 3. Step 1 only needs to be repeated if the toolchain or
+its patches change.

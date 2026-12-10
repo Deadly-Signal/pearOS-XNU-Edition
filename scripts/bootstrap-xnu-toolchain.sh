@@ -9,6 +9,9 @@
 # headers, and the shims needed to drive XNU's makefiles on Linux. It does NOT
 # build the kernel; that is Phase 1 of todo.md.
 #
+# If autoconf/automake are missing, they are built into
+# .toolchain/host-tools first (no root required).
+#
 # Usage:
 #   scripts/bootstrap-xnu-toolchain.sh [--fetch-only] [--prefix DIR] [--jobs N]
 #
@@ -29,6 +32,7 @@ XNU_LINUX_TOOLCHAIN_URL=${XNU_LINUX_TOOLCHAIN_URL:-https://github.com/Allenwdk/x
 XNU_LINUX_TOOLCHAIN_REF=${XNU_LINUX_TOOLCHAIN_REF:-961412e84745aa1a4c9a8183b583cbb6c7c95ba5}
 XNU_LINUX_TOOLCHAIN_SRC=${XNU_LINUX_TOOLCHAIN_SRC:-$ROOT/.cache/xnu-linux-toolchain}
 XNU_LINUX_PREFIX=${XNU_LINUX_PREFIX:-$ROOT/.toolchain/xnu-linux}
+XNU_HOST_TOOLS_PREFIX=${XNU_HOST_TOOLS_PREFIX:-$ROOT/.toolchain/host-tools}
 JOBS=${JOBS:-$(nproc)}
 
 PASSTHROUGH=()
@@ -65,6 +69,15 @@ need() {
 }
 
 echo "==> checking host dependencies"
+# autoconf/automake are the only bootstrap prerequisites that a minimal
+# Debian image commonly lacks. Provide them locally instead of asking for
+# root; the upstream bootstrap builds tcsh, unifdef, lzfse and ninja itself.
+if ! command -v autoconf >/dev/null 2>&1 || ! command -v automake >/dev/null 2>&1; then
+    echo "==> autoconf/automake missing; building them into $XNU_HOST_TOOLS_PREFIX"
+    "$ROOT/scripts/bootstrap-host-tools.sh" --prefix "$XNU_HOST_TOOLS_PREFIX" --jobs "$JOBS"
+    export PATH="$XNU_HOST_TOOLS_PREFIX/bin:$PATH"
+fi
+
 need git "install git"
 need cmake "install cmake"
 need make "install make"
@@ -88,6 +101,16 @@ if ! git -C "$XNU_LINUX_TOOLCHAIN_SRC" cat-file -e "$XNU_LINUX_TOOLCHAIN_REF^{co
     git -C "$XNU_LINUX_TOOLCHAIN_SRC" fetch --depth 1 origin "$XNU_LINUX_TOOLCHAIN_REF"
 fi
 git -C "$XNU_LINUX_TOOLCHAIN_SRC" checkout --detach "$XNU_LINUX_TOOLCHAIN_REF"
+
+# Project fixes to the toolchain's shims. Applied idempotently so re-running
+# this script does not fail on an already-patched checkout.
+for p in "$ROOT"/patches/xnu-linux-toolchain/*.patch; do
+    [ -e "$p" ] || continue
+    if ! git -C "$XNU_LINUX_TOOLCHAIN_SRC" apply --reverse --check "$p" 2>/dev/null; then
+        echo "==> applying $(basename "$p")"
+        git -C "$XNU_LINUX_TOOLCHAIN_SRC" apply "$p"
+    fi
+done
 
 echo "==> bootstrapping toolchain into $XNU_LINUX_PREFIX"
 # shellcheck disable=SC2086

@@ -26,14 +26,15 @@ required+=(
 )
 
 optional+=(
+    "qemu-system-x86_64:QEMU x86_64 XNU target"
     "qemu-system-aarch64:QEMU arm64 smoke test"
     "file:Mach-O artifact inspection"
     "llvm-objdump:Mach-O artifact inspection"
     "cmake:kernel toolchain bootstrap"
     "flex:MIG / kernel toolchain"
     "bison:MIG / kernel toolchain"
-    "autoconf:MIG / kernel toolchain"
-    "automake:MIG / kernel toolchain"
+    "autoconf:MIG / kernel toolchain (or .toolchain/host-tools)"
+    "automake:MIG / kernel toolchain (or .toolchain/host-tools)"
     "pkg-config:kernel toolchain"
 )
 
@@ -42,10 +43,12 @@ if [ "$MODE" = "--kernel" ]; then
         "cmake:kernel toolchain bootstrap"
         "flex:MIG / kernel toolchain"
         "bison:MIG / kernel toolchain"
-        "autoconf:MIG / kernel toolchain"
-        "automake:MIG / kernel toolchain"
         "pkg-config:kernel toolchain"
         "make:kernel build"
+        "m4:autoconf bootstrap"
+        "perl:automake bootstrap"
+        "curl:host-tools download"
+        "tar:host-tools unpack"
     )
 fi
 
@@ -77,18 +80,18 @@ for entry in "${optional[@]}"; do
 done
 
 echo
-echo "Cross-compiler probe (arm64 Mach-O object):"
+echo "Cross-compiler probe (x86_64 Mach-O object):"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pearos-check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 printf 'int pear_probe(void) { return 42; }\n' > "$tmp/probe.c"
-if clang -target arm64-apple-ios17.0 -c -nostdinc "$tmp/probe.c" -o "$tmp/probe.o" 2>"$tmp/err"; then
-    if command -v file >/dev/null 2>&1 && file "$tmp/probe.o" | grep -q 'Mach-O 64-bit arm64'; then
-        echo "  [ok]   clang emits Mach-O arm64 (arm64-apple-ios17.0)"
+if clang -target x86_64-apple-macos26.0 -c -nostdinc "$tmp/probe.c" -o "$tmp/probe.o" 2>"$tmp/err"; then
+    if command -v file >/dev/null 2>&1 && file "$tmp/probe.o" | grep -q 'Mach-O 64-bit x86_64'; then
+        echo "  [ok]   clang emits Mach-O x86_64 (x86_64-apple-macos26.0)"
     else
-        echo "  [warn] clang produced an object but 'file' did not recognise Mach-O arm64"
+        echo "  [warn] clang produced an object but 'file' did not recognise Mach-O x86_64"
     fi
 else
-    echo "  [FAIL] clang cannot cross-compile to arm64-apple-ios17.0"
+    echo "  [FAIL] clang cannot cross-compile to x86_64-apple-macos26.0"
     sed 's/^/         /' "$tmp/err"
     missing=1
 fi

@@ -4,8 +4,8 @@ Status: **Phase 0 (bootstrap)**. `[x]` = done and present in this repository,
 `[ ]` = not done. Keep this file honest: only tick an item when the result is
 committed and reproducible.
 
-Target for **v0.1**: XNU boots in QEMU (arm64, `-M virt`) far enough to start a
-pearOS/Darwin `init` and print a shell prompt over serial.
+Target for **v0.1**: XNU boots in QEMU (x86_64, `-M q35`) far enough to start
+a pearOS/Darwin `init` and print a shell prompt over serial.
 
 ---
 
@@ -37,44 +37,50 @@ pearOS/Darwin `init` and print a shell prompt over serial.
 
 ## Phase 1 — Linux cross toolchain and kernel build
 
-- [ ] Install the missing Debian 13 host packages (`autoconf`, `automake`,
-      `unifdef`, `tcsh`, `lzfse`/`liblzfse-dev`, `libdispatch`/BlocksRuntime
-      sources as needed). The current host has no passwordless sudo.
-- [ ] Bootstrap [`xnu-linux-toolchain`](https://github.com/Allenwdk/xnu-linux-toolchain)
+- [x] Provision the missing host build tools without root: autoconf 2.72 and
+      automake 1.17 into `.toolchain/host-tools`; the toolchain bootstrap
+      builds tcsh, unifdef and lzfse itself.
+- [x] Bootstrap [`xnu-linux-toolchain`](https://github.com/Allenwdk/xnu-linux-toolchain)
       into a project-local prefix: MIG, cctools-port ld64, libdispatch,
       BlocksRuntime, host compatibility library and shims.
-- [ ] Verify clang cross-compiles a Mach-O arm64 object from this x86_64 host.
-- [ ] Verify cctools ld64 links with the full XNU arm64 kernel option set
-      (`-image_base`, `-segaddr`, `-segment_order`, `-alias_list`, …).
-- [ ] Verify MIG processes the real xnu `.defs` files with the Linux build.
-- [ ] Apply and upstream the Linux portability patches
+- [x] Verify clang cross-compiles a Mach-O x86_64 object from this host.
+- [x] Verify cctools ld64 links x86_64 with XNU's kernel base
+      (`-image_base 0xffffff8000200000`, `__HIB` at `0xffffff8000100000`).
+- [x] Verify MIG processes the real xnu `.defs` files with the Linux build.
+- [x] Apply and upstream the Linux portability patches
       (`linux-host-tools`, `portable-kalloc-type-builtins`,
       `llvm-clang-arm64-crypto-asm`, `iig-method-forwarders`,
       `linux-link-shims`).
 - [x] Rebase `linux-host-tools` and `linux-link-shims` for
       `xnu-12377.121.6`; all five patches now apply in series.
-- [ ] Build `libfirehose_kernel` without `xcodebuild`.
-- [ ] Build a `DEVELOPMENT` ARM64 kernel as a Mach-O with `__TEXT` at
-      `0xfffffff007004000`.
-- [ ] Build a `RELEASE` ARM64 kernel and the required kexts.
+- [x] Build `libfirehose_kernel` without `xcodebuild`
+      (`scripts/build-libfirehose.sh`).
+- [x] Build a `DEVELOPMENT` `X86_64` kernel as a Mach-O with `__TEXT` at
+      `0xffffff8000200000` (`_pstart` in `__HIB`, `BUILD_LTO=0`).
+- [ ] Build a `RELEASE` x86_64 kernel and the required kexts.
 - [ ] Confirm the build is deterministic (two clean builds, same SHA-256).
 - [ ] Add a GitHub Actions job that builds the kernel on `ubuntu-latest`.
-- [ ] Decide 4K vs 16K page size for the target (macOS-like 16K vs iOS/QEMU
-      friendly 4K); record the decision in `docs/DECISIONS.md`.
+- [x] Decide 4K vs 16K page size: x86_64 is 4K (`PAGE_SIZE_FIXED`); recorded
+      in `docs/DECISIONS.md` (ADR-0008).
 
-## Phase 2 — Kernel boot in QEMU
+## Phase 2 — Kernel boot in QEMU (x86_64)
 
-- [ ] Choose and integrate the arm64 virtual platform expert
-      ([UniXNU `ArmVirtPlatform`](https://github.com/UniXNU/ArmVirtPlatform) or
-      the macOS-DroidVM equivalent).
-- [ ] Generate the QEMU `virt` device tree and teach the kernel to consume it.
-- [ ] Add a UEFI payload/bootloader (UniXNU `DarwinBoot` or an equivalent).
-- [ ] Link a bootable kernel collection (kernel + kexts) on Linux.
-- [ ] Boot XNU to its console in `qemu-system-aarch64 -M virt -nographic`.
-- [ ] Add virtio-blk root disk, virtio-net and serial console plumbing.
-- [ ] Replace the bare-metal smoke payload with an automated XNU boot test
-      (timeout + serial log markers) once the kernel boots.
+- [ ] Build a bootable GRUB ISO (`grub-mkrescue`) that loads the x86_64
+      `mach_kernel` through GRUB's `xnu` module.
+- [ ] Verify GRUB's loader accepts the `12377` Mach-O and v2 boot args; patch
+      the loader or add a small shim if the offsets or `Revision` field fail.
+- [ ] Boot XNU to its console in
+      `qemu-system-x86_64 -M q35 -nographic -cdrom pearOS-xnu.iso`.
+- [ ] Add the minimal platform stack: `AppleI386GenericPlatform`,
+      `IOACPIFamily`, `AppleAPIC`, plus an `AppleACPIPlatform` replacement or
+      the historical public source.
+- [ ] Add a ramdisk or HFS+ root disk and the serial console plumbing.
+- [ ] Add virtio-blk, virtio-net and a framebuffer (std VGA/ramfb first).
+- [ ] Keep the arm64 smoke payload as an environment check; add the automated
+      x86_64 XNU boot test (timeout + serial log markers).
 - [ ] Collect panic and fault logs from the QEMU serial console in CI.
+- [ ] Link a bootable kernel collection once the bare kernel reaches
+      `bsd_init`.
 
 ## Phase 3 — Darwin userspace
 
@@ -125,6 +131,14 @@ pearOS/Darwin `init` and print a shell prompt over serial.
 - **No fork yet:** the submodule points at Apple upstream until the pearOS fork
   exists. Do not commit kernel modifications directly to a detached upstream
   submodule; turn them into patches or move them to the fork.
+- **LTO:** `ld64` from cctools-port aborts on the pre-LTO link
+  (`reference to symbol (which has not been assigned an address) _strnlen`).
+  Build with `BUILD_LTO=0` until the LTO path is fixed or the kernel is linked
+  without the `PRE_LTO` step.
+- **Firehose:** `libfirehose_kernel.a` is built from libdispatch sources by
+  `scripts/build-libfirehose.sh`. `-lcc_kext` is still resolved from the
+  compiler's own runtime (profile instrumentation); it links only when LTO is
+  enabled.
 - **QEMU on x86_64:** TCG emulation only (no KVM for arm64 guests). Fine for
   boot smoke tests, not for a usable desktop; desktop tests need an arm64 host
   or Apple Silicon.

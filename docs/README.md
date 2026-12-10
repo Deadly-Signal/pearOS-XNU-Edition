@@ -5,7 +5,10 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | What the system is made of, how it boots, where the userspace comes from, and the main risks. |
 | [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md) | Why XNU cannot be built the Apple way on Linux, what replaces each macOS tool, and the recommended build pipeline. **Read this first.** |
 | [KERNEL-TOOLCHAIN.md](KERNEL-TOOLCHAIN.md) | Concrete bootstrap steps, prefix layout, environment variables and troubleshooting for the Linux kernel toolchain. |
-| [QEMU.md](QEMU.md) | The current smoke test and the plan to boot XNU in QEMU (`-M virt`). |
+| [BUILD-LOG.md](BUILD-LOG.md) | Chronological evidence of what was actually built on the development host, with commands and results. |
+| [BUILDING.md](BUILDING.md) | Step-by-step: toolchain bootstrap, fakeroot staging, kernel build, artifacts. |
+| [QEMU.md](QEMU.md) | The current smoke test and the plan to boot XNU in QEMU (x86_64 `-M q35`; the arm64 smoke payload remains a toolchain check). |
+| [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: GRUB's `xnu` loader, `pstart`, `boot_args` v2, firmware and platform kexts. |
 | [LICENSING.md](LICENSING.md) | MIT/APSL 2.0 split, third-party licenses, DCO sign-off and the "no Apple binaries" rule. |
 | [DECISIONS.md](DECISIONS.md) | Short architecture decision records (ADR-0001 …). |
 

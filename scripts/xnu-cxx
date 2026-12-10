@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#
+# C++ entry point for scripts/xnu-cc. XNU's link rule is
+# `LD = $(CXX) -nostdlib`, so this must be a separate executable name rather
+# than a flag embedded in CXX.
+
+set -euo pipefail
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/xnu-cc" --cxx "$@"

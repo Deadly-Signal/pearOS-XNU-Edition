@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#
+# Host compiler for XNU's SETUP tools (kextsymboltool, setsegname, config...).
+#
+# Those tools are ordinary ELF programs on Linux. The toolchain puts cctools'
+# Mach-O ld64 first in PATH, and a Linux clang link would hand its
+# --hash-style=gnu to that ld, which rejects it. The rest of the Darwin flags
+# are stripped by the toolchain's host-clang; this wrapper only pins the link
+# step to the system binutils linker.
+
+set -euo pipefail
+
+prefix=${XNU_LINUX_PREFIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.toolchain/xnu-linux" && pwd)}
+host_clang=${XNU_HOST_CLANG:-$prefix/bin/host-clang}
+host_ld=${HOST_LD:-/usr/bin/ld}
+
+exec "$host_clang" --ld-path="$host_ld" "$@"

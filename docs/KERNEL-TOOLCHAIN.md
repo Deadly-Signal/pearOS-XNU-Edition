@@ -4,10 +4,10 @@ This is the concrete companion to
 [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md). It describes the toolchain that
 lets XNU's makefiles run on Linux, not the full kernel build (Phase 1).
 
-> **Status:** the scripts below are committed, but the bootstrap has **not been
-> run on this Debian 13 host yet**. `autoconf`/`automake` are missing and the
-> session has no passwordless sudo. The procedure is the one documented and
-> exercised upstream on x86_64 Linux.
+> **Status:** bootstrapped on this Debian 13 host on 2026-12-11. The
+> project-local prefix provides `migcom` (`bootstrap_cmds-138`), cctools
+> `ld64-957.1`, the host-compat library and all shims. `ld64` was probed with
+> the x86_64 kernel link addresses; see [BUILD-LOG.md](BUILD-LOG.md).
 
 ## What gets built
 
@@ -54,6 +54,16 @@ sudo apt-get install build-essential clang lld llvm cmake ninja-build meson \
 libdispatch and BlocksRuntime are built from source by the bootstrap, so
 distro packages are not required.
 
+On a host without root, `autoconf`/`automake` do not have to be installed
+system-wide. `scripts/bootstrap-xnu-toolchain.sh` detects them and calls
+[`scripts/bootstrap-host-tools.sh`](../scripts/bootstrap-host-tools.sh),
+which builds pinned GNU releases into `.toolchain/host-tools` (verified by
+SHA-256). To run that step on its own:
+
+```sh
+./scripts/bootstrap-host-tools.sh --jobs 2
+```
+
 Check the host:
 
 ```sh
@@ -80,9 +90,11 @@ JOBS=2 ./scripts/bootstrap-xnu-toolchain.sh
 ```
 
 The script checks out the pinned commit, then runs the upstream `bootstrap.sh`.
-Expect roughly 5–8 minutes on a 32-core machine; expect considerably longer on
-2 vCPU. The upstream README reports cold builds of the kernel itself at ~205 s
-on 32 cores, so the kernel build will be the slow part on this host.
+It first provisions `autoconf`/`automake` into `.toolchain/host-tools` when
+they are missing. Expect roughly 5–8 minutes on a 32-core machine; expect
+considerably longer on 2 vCPU. The upstream README reports cold builds of the
+kernel itself at ~205 s on 32 cores, so the kernel build will be the slow part
+on this host.
 
 ## Using the toolchain
 
@@ -93,13 +105,64 @@ source scripts/xnu-env.sh
 This sources the prefix's `env.sh` and adds the shims to `PATH`. It also
 exports:
 
-- `TARGET_ARCH=arm64`
-- `XNU_TARGET_TRIPLE=arm64-apple-ios17.0`
-- `SDKROOT_RESOLVED` / `HOST_SDKROOT_RESOLVED` when `FAKEROOT` is set.
+- `TARGET_ARCH=x86_64`
+- `XNU_TARGET_TRIPLE=x86_64-apple-macos26.0`
+- `XNU_FAKEROOT=build/xnu/fakeroot` (override with `FAKEROOT`)
+- `SDKROOT_RESOLVED` / `HOST_SDKROOT_RESOLVED` pointing at `XNU_FAKEROOT`
+- `SDKROOT=macosx`, `SDKVERSION=26.0`, `PLATFORM=MacOSX`
+- `CC=scripts/xnu-cc` and `CXX=scripts/xnu-cxx`
+- `HOST_CC` / `HOST_CXX`, which are the toolchain's host compilers
+- `DSYMUTIL` when Debian's `dsymutil` is present (the `xcrun` shim reports the
+  macOS `/usr/sbin/dsymutil`)
 
-The prefix's `env.sh` exports the XNU tool variables (`MIG`, `MIGCOM`, `CC`,
+Override `XNU_TARGET_TRIPLE`, `XNU_SDK_VERSION` or `FAKEROOT` before sourcing
+the file to change the target or staging root. The QEMU smoke test does not
+source this file; it uses a freestanding `aarch64-none-elf` toolchain.
+
+`scripts/xnu-cc` is a thin wrapper around clang:
+
+- it adds `-target x86_64-apple-macos26.0` because XNU passes `-arch` and
+  `-mmacosx-version-min`, not `-target`, and a Linux clang would otherwise emit
+  ELF;
+- it routes link steps to cctools `ld64` with `--ld-path`;
+- it adds `-Wl,-static` when the command contains `-Wl,-kernel`. XNU's x86_64
+  link line omits it even though cctools `ld64` requires it (the arm64 line
+  passes it);
+- it demotes the same upstream-clang diagnostics as the toolchain's own
+  `target-clang` shim.
+
+`HOST_CC` is exported explicitly because the toolchain's `target-clang` shim
+treats every `-mmacosx-version-min` command as a host-tool build. That heuristic
+is correct for an iOS kernel and wrong for a macOS-target x86_64 kernel.
+
+The prefix's `env.sh` exports the remaining XNU tool variables (`MIG`, `MIGCOM`,
 `HOST_COMPAT_CFLAGS`, `CCC_OVERRIDE_OPTIONS`, …) and puts the cctools wrappers
 on `PATH`. Do not override `ld` with the system linker.
+
+`scripts/xnu-host-cc` wraps the toolchain's `host-clang` for XNU's SETUP tools.
+The only difference is `--ld-path=/usr/bin/ld`: those tools are ordinary ELF
+programs, and cctools' Mach-O `ld64` is first in `PATH`, so clang's default
+`--hash-style=gnu` would be rejected. `HOST_CXX` still uses the toolchain's
+`host-clang++` because no SETUP tool is C++ yet.
+
+## Fakeroot headers
+
+`scripts/stage-xnu-fakeroot.sh` prepares the build SDK. It stages what a macOS
+KDK provides, builds libfirehose_kernel, then runs `make installhdrs`:
+
+| Header / library | Source | License |
+| --- | --- | --- |
+| `AvailabilityVersions` (`availability.pl`) | Apple open source, pinned commit | APSL 2.0 |
+| `TrustCache/*.h` | Apple `xnu-8796.101.5` `EXTERNAL_HEADERS` | APSL 2.0 |
+| `CoreEntitlements/V2/*.h`, `CodeSignature/Entitlements.h`, `os/internal/atomic.h` | this project | MIT |
+| `os/firehose_buffer_private.h` | Apple `libdispatch-1542.100.32` | Apache-2.0 |
+| pthread typedef headers (`sys/_pthread/*.h`) | generated by the staging script | APSL 2.0 (XNU header) |
+| `usr/local/lib/kernel/libfirehose_kernel.a` | libdispatch `firehose_buffer.c` | Apache-2.0 |
+
+The TrustCache headers are unchanged in 12377, but Apple moved them out of the
+kernel tree into the KDK. The CoreEntitlements V2 and CodeSignature headers are
+KDK-private; the shims declare only the opaque types and public entitlement
+strings XNU uses. See `third_party/xnu-sdk-shims/README.md`.
 
 ## Quick validation
 
@@ -114,10 +177,10 @@ migcom -version
 # 2. Apple ld64 is the cctools port
 ld -v
 
-# 3. clang emits Mach-O arm64
+# 3. clang emits Mach-O x86_64 for the kernel target
 printf 'int f(void){return 1;}\n' > /tmp/probe.c
-clang -target arm64-apple-ios17.0 -c -nostdinc /tmp/probe.c -o /tmp/probe.o
-file /tmp/probe.o        # Mach-O 64-bit arm64 object
+clang -target x86_64-apple-macos26.0 -c -nostdinc /tmp/probe.c -o /tmp/probe.o
+file /tmp/probe.o        # Mach-O 64-bit x86_64 object
 
 # 4. ld64 accepts XNU's kernel layout options
 #    (see docs/KERNEL-BUILD-LINUX.md for the full option set)
@@ -143,25 +206,45 @@ HEAD. The long-term home is the pearOS XNU fork (see
 ## Fakeroot
 
 XNU's `installhdrs` plus libplatform/libdispatch headers form the "SDK" used by
-the Linux build. The expected shape is:
+the Linux build. The default is `build/xnu/fakeroot`; `scripts/xnu-env.sh`
+exports it as `FAKEROOT`, `SDKROOT_RESOLVED`, `HOST_SDKROOT_RESOLVED` and
+`UNIXNU_SDKROOT`. The expected shape is:
 
 ```
 $FAKEROOT/
-├── usr/include/            XNU + libplatform + libdispatch headers
-└── usr/local/libexec/      AvailabilityVersions output (if needed)
+├── usr/local/include/                                    XNU public headers
+├── usr/local/libexec/                                    availability.pl
+└── System/Library/Frameworks/Kernel.framework/Versions/A/
+    ├── Headers/                                          XNU public headers
+    └── PrivateHeaders/                                   XNU private headers
 ```
 
-Set `FAKEROOT=$PWD/.cache/fakeroot` before sourcing `scripts/xnu-env.sh`, or
-export it afterwards. The exact staging steps belong to the Phase 1 build
-script; this document deliberately does not pretend they are already
-implemented.
+The first staging step is `make installhdrs`, which writes into `DSTROOT`:
+
+```sh
+cd xnu
+make -j2 installhdrs \
+    ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT \
+    MACHINE_CONFIGS=NONE \
+    ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64 \
+    BUILD_WERROR=0
+```
+
+libplatform and libdispatch headers are added on top when a target file needs
+them; the bare kernel build reads its own headers first. `LD_KERNEL_LIBS` and
+`LD_KERNEL_ARCHIVES` default to `-lcc_kext` and `-lfirehose_kernel`, which are
+built by separate steps (Phase 1 remaining work).
+
+`scripts/stage-xnu-fakeroot.sh` automates this: it pins and builds
+AvailabilityVersions, installs `availability.pl`, runs `installhdrs`, and adds
+the `usr/local/include/kernel -> .` symlink that `INCFLAGS_SDK` expects.
 
 ## Common failures
 
 | Symptom | Likely cause / fix |
 | --- | --- |
 | `patch does not apply` on `conf/Makefile` or `osfmk/conf/files` | The local series is rebased for `12377.121.6`; if upstream changed again, rebase the hunk (see [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md#step-3--patch-xnu)). |
-| `missing autoconf` | Install `autoconf`/`automake`; without sudo, build them into a local prefix. |
+| `missing autoconf` | Run `scripts/bootstrap-host-tools.sh` (no root needed), or let `bootstrap-xnu-toolchain.sh` do it automatically. |
 | `ld64.lld: unknown argument: -image_base` | The wrong `ld` is on `PATH`; source `scripts/xnu-env.sh` and use cctools. |
 | `archive has no table of contents` / silently missing symbols | GNU `ar` produced the archive; cctools `ar`/`ranlib` must be used. |
 | `mig: fatal: no SubSystem declaration` | Wrong MIG branch; use `bootstrap_cmds` `cross_platform`. |
