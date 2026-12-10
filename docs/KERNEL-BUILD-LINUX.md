@@ -256,6 +256,18 @@ with libplatform and libdispatch headers into a fakeroot. `libfirehose_kernel`
 is built directly with MIG + clang + `libtool`, removing `xcodebuild` from the
 kernel path.
 
+The fakeroot is more than XNU headers. The reference UniXNU build stages:
+
+- **AvailabilityVersions** → `usr/local/libexec/availability.pl`;
+- **libplatform** → `usr/local/include` and the Kernel.framework private
+  headers;
+- **libdispatch** → `usr/include/os/*.h`, preprocessed with
+  `unifdef -DKERNEL=1 -DOS_FIREHOSE_SPI=1 …`;
+- `TargetConditionals.h` (normally supplied by the iPhoneOS SDK);
+- **`libcc_kext.a`** → `usr/local/lib/kernel/libcc_kext.a`, built from
+  compiler-rt's InstrProfiling sources with `-mkernel -DKERNEL_USE`, because
+  XNU links `-lcc_kext`.
+
 The toolchain's `docs/LINUX-BUILD.md` notes two sharp edges:
 
 - `installhdrs` output is cleaned during tree assembly; it must be staged
@@ -265,23 +277,62 @@ The toolchain's `docs/LINUX-BUILD.md` notes two sharp edges:
   headers must be staged (the public xnu tree has some of them under
   `libkern/firehose/`).
 
+UniXNU's `scripts/linux/prepare-xnu.py` also applies three source rewrites that
+are not in the five public patches:
+
+- `bsd/kern/makesyscalls.sh`: remove the bogus `\(sy_call_t *\)` escapes that
+  Debian's default `mawk` preserves, which breaks `init_sysent.c`;
+- `osfmk/arm64/corecrypto/arm64_isa_compatibility.h`: treat upstream clang like
+  new Apple clang (standard vector syntax);
+- `SETUP/kextsymboltool/kextsymboltool.c`: Linux `lseek()` on `/dev/null`
+  returns 0, which the tool misreads as a full disk during export checks.
+
+Budget for adapting or borrowing these in Phase 1. They are small but real.
+
 ### Step 5 — drive make
 
-The exact target configuration is a Phase 1 decision. The shape is:
+The exact target configuration is a Phase 1 decision. UniXNU's 4K baseline
+gives a concrete, working reference invocation (from
+`scripts/build-xnu-4k-baseline.sh`):
 
 ```sh
-source .toolchain/xnu-linux/env.sh
-
-export SDKROOT_RESOLVED="$FAKEROOT"
-export HOST_SDKROOT_RESOLVED="$FAKEROOT"
-export SDKVERSION=...
-export PLATFORM=...
-export ARCH_CONFIGS=ARM64
-export KERNEL_CONFIGS=DEVELOPMENT
-export TARGET_CONFIGS="DEVELOPMENT ARM64 ..."
-
-make -C xnu -j"$JOBS"
+make -C xnu build \
+    SDKROOT=iphoneos ARCH_CONFIGS=ARM64 MACHINE_CONFIGS=BCM2837 \
+    KERNEL_CONFIGS=DEVELOPMENT \
+    ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64 \
+    LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY \
+    ARM64_LINK_ADDR=0xfffffff007004000 \
+    ARM64_PLKSEG_ADDR=0xfffffff004004000 \
+    DEPLOYMENT_TARGET_FLAGS="-miphoneos-version-min=17.0 -DXNU_TARGET_OS_IOS" \
+    DEPLOYMENT_LINKER_FLAGS="-Wl,-ios_version_min,17.0" \
+    RC_DARWIN_KERNEL_VERSION=... RC_ProjectSourceVersion=... \
+    BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR=0 MAKEJOBS=-j"$JOBS" \
+    CFLAGS_EXTRA="..." \
+    TIGHTBEAMC=tightbeamc-not-supported BUILD_DSYM=0 \
+    MEMORY_SIZE="$(getconf _PHYS_PAGES) * $(getconf PAGE_SIZE)" \
+    SYSCTL_HW_PHYSICALCPU="$(nproc)" SYSCTL_HW_LOGICALCPU="$(nproc)" \
+    LD_KERNEL_LIBS="$FAKEROOT/usr/local/lib/kernel/libcc_kext.a" \
+    OBJROOT=... SYMROOT=... DSTROOT=...
 ```
+
+Notes:
+
+- `BCM2837` is UniXNU's 4K-page baseline machine config (Raspberry Pi 3
+  derived), not QEMU `virt`. It is a known-working arm64 kernel configuration;
+  the QEMU platform expert (`ArmVirtPlatform`) is added as an extra archive and
+  a device tree later.
+- `MEMORY_SIZE` is passed as a make expression in the reference script; compute
+  it in the wrapper instead of pasting shell arithmetic into make.
+- `PLATFORM=iPhoneOS`, `HOST_CC=<host-cc wrapper>` and `MIGCOM=<migcom>` are
+  exported by the Linux environment on the reference build.
+- The UniXNU source also has an `ios`/`macosx` target switch
+  (`XNU_TARGET_OS_IOS` vs `XNU_TARGET_OS_OSX`). The macOS target gives IOKit
+  the padded vtables and alignment macOS kexts expect; the iOS target is the
+  proven boot baseline. For pearOS we should start with the proven target and
+  evaluate the macOS one when userspace compatibility demands it.
+- The `xnu-12377` line adds its own patches and machine configs in the
+  `UniXNU-uke` device repository (`patches/xnu-12377/`). Do not assume the
+  `xnu-10063` reference arguments apply unchanged.
 
 Do **not** use `TARGET_CONFIGS` blindly: Apple Silicon platform names pull in
 KDK headers and board-specific code. The QEMU/virtual platform configuration
