@@ -2,27 +2,36 @@
 A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwin/XNU kernel
 
 # Rules
-- Temp files go out the repository
+- Temp files go out the repository.
 - Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere.
+- Never guess at bugs, always reproduce whenever possible.
 - Use meson build (and cargo for rust subprojects).
-- There are no time constraints
-- README should be short and concise
-- Preserve kexts, kernel source, 3rd party files, patch fixes tracked
+- All risky implementations are accepted.
+- There are no time constraints.
+- **Always aim for the best long term fix, no quick hacks/workarounds**
+- Always add helpful comments in the code.
+- You might not need very long command timeouts, use mark detection whenever possible.
+- Always be systematic.
+- README should be short and concise.
+- Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
 - Always keep `docs/` updated.
+- Use subagents (max 5) when needed for audit/implementations (general subagent). Using different worktrees is recommended if subagents are touching the same file.
 - Never include/commit or push this host-specific environment details, internal caveats, current machine limitations, credentials, local paths, or operational notes to this repo.
 - Always redirect logs to a log file in `/tmp` for long running commands.
 - git commit must always use `-s` argument
 - Always update build setup step by step in `docs` with good details.
 - Use Edit tool, not scripted Python/`sed` commands to edit source code.
-- Its good to also have automated build scripts (auto download, setup, etc)
-- Always use websearch when unsure
-- We need to crosscompile the kernel here
-- Always document important things you find in `docs/`
+- Its good to also have automated build scripts (auto download, setup, etc).
+- Always use websearch when unsure or to look up a solution for a problem you are facing.
+- We need to crosscompile the kernel here.
+- Always document important things you find in `docs/`.
 - Never commit with another git identity, use local repo identity.
+- Never commit closed source Apple's binaries/KDK/Sdk files.
 - Setup light QEMU tests and GitHub CI.
-- Fork and keep XNU version `xnu-12377` (with modifications)
-- Properly use the open source licenses, dual license here with MIT (APSL 2.0 for XNU alone)
+- Fork and keep XNU version `xnu-12377` (with modifications).
+- Properly use the open source licenses, dual license here with MIT (APSL 2.0 for XNU alone).
 - Prefer .iso.
+- Always prefer Rust first for implementations, C/C++ as a fallback when Rust is not possible.
 - Extra careful usage of `unsafe` blocks when using Rust.
 - Use proper directory layout:
 ```
@@ -33,4 +42,5 @@ README.md
 LICENSE
 ...
 ```
-- Research sources: https://github.com/pearOS-bsd
+- Research sources: https://github.com/pearOS-bsd, https://github.com/PureDarwin/PureDarwin
+

@@ -12,6 +12,8 @@
 use core::fmt::Write;
 
 pub const PROP_NAME_LEN: usize = 32;
+/// `kDTMaxEntryNameLength` (63) plus the NUL terminator.
+pub const MAX_NODE_NAME_LEN: usize = 64;
 
 /// ACPI 2.0 RSDP GUID (`GRUB_EFI_ACPI_20_TABLE_GUID`).
 pub const ACPI_20_GUID: [u8; 16] = [
@@ -34,6 +36,7 @@ pub struct ConfigTable {
 pub enum Error {
     BufferTooSmall,
     PropNameTooLong,
+    NodeNameTooLong,
     EmptyPropName,
 }
 
@@ -78,10 +81,20 @@ impl<'a> Builder<'a> {
 
     /// Open a node with the final property and child counts. The `name`
     /// property is written here and counts toward `n_properties`.
+    ///
+    /// The value is stored NUL-terminated *including* the terminator in the
+    /// property length: XNU's `FindChild()` compares it with `strcmp`, and a
+    /// four-byte-aligned name (like `platform`) would otherwise run into the
+    /// following property header.
     pub fn begin_node(&mut self, name: &str, n_properties: u32, n_children: u32) -> Result<()> {
+        if name.len() >= MAX_NODE_NAME_LEN {
+            return Err(Error::NodeNameTooLong);
+        }
         self.write_u32(n_properties)?;
         self.write_u32(n_children)?;
-        self.prop("name", name.as_bytes())?;
+        let mut buf = [0u8; MAX_NODE_NAME_LEN];
+        buf[..name.len()].copy_from_slice(name.as_bytes());
+        self.prop("name", &buf[..name.len() + 1])?;
         Ok(())
     }
 
@@ -217,7 +230,9 @@ pub fn build(
         b.prop("guid", &table.guid)?;
         b.prop_u64("table", table.table)?;
         if let Some(alias) = Builder::table_alias(&table.guid) {
-            b.prop("alias", alias.as_bytes())?;
+            let mut value = [0u8; 16];
+            value[..alias.len()].copy_from_slice(alias.as_bytes());
+            b.prop("alias", &value[..alias.len() + 1])?;
         }
     }
 

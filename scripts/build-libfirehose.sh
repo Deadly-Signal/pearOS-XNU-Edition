@@ -59,11 +59,12 @@ mkdir -p "$OUT" "$FAKEROOT/usr/local/lib/kernel"
 
 MIGFLAGS=(-novouchers -DOS_FIREHOSE_SPI=1 -DKERNEL=1 -D__MACH30__)
 INC=(-I"$SRC" -I"$SRC/src" -I"$SRC/src/firehose" -I"$SRC/os" -I"$OUT"
-     -I"$FAKEROOT/usr/local/include" -I"$FAKEROOT/usr/local/include/os" -I"$FAKEROOT/usr/include"
+     -I"$FAKEROOT/usr/local/include" -I"$FAKEROOT/usr/local/include/os"
      -I"$FAKEROOT/usr/local/include/firehose"
-     -I"$XNU_LINUX_PREFIX/include/compat"
      -I"$FAKEROOT/System/Library/Frameworks/Kernel.framework/Versions/A/Headers"
      -I"$FAKEROOT/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders"
+     -I"$FAKEROOT/usr/include"
+     -I"$XNU_LINUX_PREFIX/include/compat"
      -I"$XNU/EXTERNAL_HEADERS")
 
 run_mig() {

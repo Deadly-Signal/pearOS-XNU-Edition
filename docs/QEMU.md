@@ -68,6 +68,30 @@ qemu-system-x86_64 -M q35 -m 2G -smp 1 -nographic -monitor none \
 - GRUB is no longer in the boot path; it cannot load this K64 kernel (see
   ADR-0012).
 
+## Booting the loader
+
+`scripts/run-pearboot-qemu.sh` builds an ESP from `build/pearboot/pearboot.efi`,
+boots it with OVMF and prints the serial log:
+
+```sh
+scripts/build-pearboot.sh
+scripts/run-pearboot-qemu.sh --timeout 30 --log /tmp/pearboot-serial.log
+```
+
+Notes:
+
+- The CPU model matters. XNU only accepts known Intel families, so `-cpu max`
+  panics with `Unsupported CPU`. The script defaults to `Haswell`, which is in
+  `cpuid_set_cpufamily()` and uses the `FSBFrequency` device-tree property.
+- QEMU/TCG does not implement `MSR_PLATFORM_INFO`'s bus ratio, so a kernel patch
+  (`patches/xnu/...-tsc-granularity`) falls back to a granularity of 1 when it
+  reads zero.
+- pearBoot boots with `serial=1`; without it XNU switches its console to a
+  graphical console after `PE_init_printf` and the remaining boot log (including
+  panics) is lost on a headless machine.
+- Spacebar/Ansi escapes in the log come from OVMF's text console; the script
+  strips them.
+
 ### Boot chain
 
 ```
@@ -79,8 +103,10 @@ QEMU q35 + OVMF
 
 pearBoot copies each Mach-O segment to its masked physical address, builds the
 v2 `boot_args` block, EFI memory map and minimal device tree, exits boot
-services and jumps to `pstart` with `%eax` set to the boot args. See
-[PEARBOOT.md](PEARBOOT.md). No boot has been attempted yet.
+services and jumps to `pstart` with `%eax` set to the boot args. OVMF keeps
+boot-services data and ACPI NVS inside the low physical range the kernel is
+linked against, so the loader reserves only its structures tail up front and
+copies the segments after `ExitBootServices`. See [PEARBOOT.md](PEARBOOT.md).
 
 ### Devices
 

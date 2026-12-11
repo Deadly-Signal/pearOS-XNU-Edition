@@ -3,11 +3,12 @@
 pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
 desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64**.
 
-> **Status: kernel and loader build.** XNU is pinned, the Linux cross-toolchain
+> **Status: kernel boots under QEMU.** XNU is pinned, the Linux cross-toolchain
 > and fakeroot are built, and a `DEVELOPMENT` x86_64 Mach-O kernel links
-> (`__TEXT` at `0xffffff8000200000`). The MIT `pearBoot` UEFI loader builds with
-> the kernel embedded, but the kernel has not been booted yet. See
-> [todo.md](todo.md) and [docs/](docs/README.md).
+> (`__TEXT` at `0xffffff8000200000`). The MIT `pearBoot` UEFI loader boots that
+> kernel through `pstart`, `vstart`, ACPI discovery and BSD init. Desktop, apps
+> and a bootable ISO are still ahead; see [todo.md](todo.md) and
+> [docs/](docs/README.md).
 
 ## Layout
 
@@ -75,7 +76,8 @@ expects, builds `boot_args` v2 and a minimal device tree, and hands off in
 ./scripts/build-pearboot.sh     # build/pearboot/pearboot.efi
 ```
 
-See [docs/PEARBOOT.md](docs/PEARBOOT.md). No QEMU boot is attempted yet.
+See [docs/PEARBOOT.md](docs/PEARBOOT.md). Boot it under OVMF with
+`scripts/run-pearboot-qemu.sh`; see [docs/QEMU.md](docs/QEMU.md).
 
 ## Documentation
 

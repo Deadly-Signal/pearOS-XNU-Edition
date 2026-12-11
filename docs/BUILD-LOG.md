@@ -218,3 +218,24 @@ real kernel embedded.
 
 No QEMU boot is attempted in this pass. The 64-bit to 32-bit hand-off stub is
 emitted and disassembles as expected but is unverified on hardware/firmware.
+
+## 2026-12-11 — First QEMU boot of the x86_64 kernel
+
+`scripts/run-pearboot-qemu.sh` (q35, 2 GiB, `-cpu Haswell`, OVMF 4M) boots
+`pearboot.efi` with the kernel embedded. Problems found and fixed:
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `AllocateAddress` at `0x100000` fails | OVMF keeps boot-services data and ACPI NVS inside the kernel's linked physical range | reserve only the structures tail before EBS, copy segments after EBS |
+| `Unsupported CPU` panic | `-cpu max` is not in `cpuid_set_cpufamily()` | boot with a known Intel family (`Haswell`) |
+| divide error in `tsc_init` | TCG reports a zero `MSR_PLATFORM_INFO` bus ratio | `patches/xnu/0006-tsc-granularity.patch` falls back to 1 |
+| `Assertion c_idx == p_idx` in kalloc | a bare kernel is `KCFormatDynamic`; the portable builtins mark every view data-only | `patches/xnu/0007-bare-mach-kernel-kalloc.patch` |
+| panic at `thread_tid(current_thread())`, CR2 near 0 | `libfirehose_kernel.a` was compiled against the 32-bit user `mach_types.h` | put the Kernel.framework headers before `usr/include` in `scripts/build-libfirehose.sh` and rebuild the archive |
+| no panic/BDS output after `PE_init_printf` | kernel console switched to graphics | add `serial=1` to the boot-args command line |
+| `max_cpus_from_firmware not yet initialized` | ACPI RSDP lookup failed: EFI tables above 1 GiB and not physmap-covered | pin system/runtime/config tables in low conventional memory, fix CRC32, pack runtime VAs below `physfree` |
+
+Result: the kernel runs `pstart`, `vstart`, `PE_init_platform`, `Idle_PTs_init`,
+`i386_vm_init`, zone bootstrap, the startup subsystems and `bsd_init`
+(`Darwin Kernel Version 12377.121.6`, `Kernel text base
+0xffffff8000200000`). It then panics in the boot thread; the serial log now
+shows the panic text with `serial=1`.

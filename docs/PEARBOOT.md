@@ -7,9 +7,10 @@ computing the entry point, but `do_load()` writes each segment to
 `ctx->offset + hdr->vmaddr` with the **unmasked** `0xffffff8000…` address. The
 copy lands in unmapped memory and faults inside the loader before `pstart`.
 
-> **Status:** the loader builds and its pure core is unit-tested against the
-> real `xnu-12377.121.6` Mach-O. **No QEMU boot has been attempted yet.** The
-> hand-off stub is written but unverified.
+> **Status:** the loader boots the real kernel into BSD init. `pstart` runs in
+> 32-bit protected mode, `vstart` parses `boot_args`, ACPI is found through the
+> pinned EFI tables, and the kernel reaches the zone allocator and the kext
+> subsystem. See [BUILD-LOG.md](BUILD-LOG.md) for the current serial log.
 
 ## What it does
 
@@ -22,8 +23,11 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
    `0x0fffffff`, matching the boot page tables `pstart` builds. For the current
    kernel that is `__HIB` at `0x00100000` (`pstart` at `0x00101000`), `__TEXT`
    at `0x00200000`, segments ending at `0x018dc000`.
-4. Reserves one contiguous `EfiLoaderData` run at that base, copies the
-   segments and zero-fills BSS.
+4. Reserves the structures after the segments, copies the segments and
+   zero-fills BSS. OVMF keeps boot-services data and ACPI NVS inside the low
+   physical range the kernel is linked against, so `AllocateAddress` cannot
+   take the whole run; in that case pearBoot reserves only the structures tail
+   and copies the segments after `ExitBootServices`.
 5. Builds the 4096-byte `boot_args` v2 block (`src/bootargs.rs`) with
    `Revision = 0`, `Version = 2`, `efiMode = 64`, the command line, the EFI
    memory map, `kaddr`/`ksize`, the device tree, FSB frequency and physical
@@ -31,10 +35,18 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
 6. Builds the minimal flattened device tree (`src/devtree.rs`): `/model`,
    `/compatible`, `/chosen/random-seed`, `/efi/platform/FSBFrequency`,
    `/efi/configuration-table/<GUID>` with `alias = ACPI_20`, and
-   `/efi/runtime-services/table`.
-7. Relocates the EFI runtime map the way GRUB does, exits boot services and
-   performs `SetVirtualAddressMap`.
-8. Leaves long mode into 32-bit protected mode with a flat GDT, clears
+   `/efi/runtime-services/table`. String values include their NUL terminator:
+   XNU compares node names with `strcmp`.
+7. Copies the EFI system table, runtime services and configuration table into
+   one pinned low page, points `RuntimeServices` at a kernel physmap VA and
+   recomputes the system-table CRC32. OVMF keeps the originals above 1 GiB in
+   runtime-services pages that XNU cannot reach through its physmap.
+8. Packs every runtime descriptor into a contiguous **kernel VA** window just
+   above pearBoot's run and extends `ksize` so the window stays below
+   `physfree`, where XNU keeps bootstrap page tables and can `pmap_map_bd`
+   the runtime pages. It exits boot services, calls `SetVirtualAddressMap`,
+   then copies the converted runtime table back into the pinned page.
+9. Leaves long mode into 32-bit protected mode with a flat GDT, clears
    `CR0.PG`, `EFER.LME` and `CR4.PAE`, sets `%eax` = `boot_args`, `%esp`, and
    jumps to `pstart` (`src/arch.rs`).
 

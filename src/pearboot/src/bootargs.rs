@@ -32,6 +32,7 @@ const OFF_KADDR: usize = 1080;
 const OFF_KSIZE: usize = 1084;
 const OFF_EFI_RUNTIME_PAGE_START: usize = 1088;
 const OFF_EFI_RUNTIME_PAGE_COUNT: usize = 1092;
+const OFF_EFI_RUNTIME_VIRTUAL_PAGE_START: usize = 1096;
 const OFF_EFI_SYSTEM_TABLE: usize = 1104;
 const OFF_KSLIDE: usize = 1108;
 const OFF_PHYSICAL_MEMORY_SIZE: usize = 1144;
@@ -112,6 +113,15 @@ impl BootArgs {
     pub fn set_efi_runtime_pages(&mut self, first_page: u32, page_count: u32) {
         put_u32(&mut self.bytes, OFF_EFI_RUNTIME_PAGE_START, first_page);
         put_u32(&mut self.bytes, OFF_EFI_RUNTIME_PAGE_COUNT, page_count);
+    }
+
+    /// Virtual page number of the first defragmented runtime page.
+    pub fn set_efi_runtime_virtual_page(&mut self, first_page: u64) {
+        put_u64(
+            &mut self.bytes,
+            OFF_EFI_RUNTIME_VIRTUAL_PAGE_START,
+            first_page,
+        );
     }
 
     pub fn set_efi_system_table(&mut self, addr: u32) {
@@ -203,7 +213,8 @@ const _: () = assert!(OFF_DEVICE_TREE_LENGTH + 4 == OFF_KADDR);
 const _: () = assert!(OFF_KADDR + 4 == OFF_KSIZE);
 const _: () = assert!(OFF_KSIZE + 4 == OFF_EFI_RUNTIME_PAGE_START);
 const _: () = assert!(OFF_EFI_RUNTIME_PAGE_START + 4 == OFF_EFI_RUNTIME_PAGE_COUNT);
-const _: () = assert!(OFF_EFI_RUNTIME_PAGE_COUNT + 4 == 1096); // efiRuntimeServicesVirtualPageStart
+const _: () = assert!(OFF_EFI_RUNTIME_PAGE_COUNT + 4 == OFF_EFI_RUNTIME_VIRTUAL_PAGE_START);
+const _: () = assert!(OFF_EFI_RUNTIME_VIRTUAL_PAGE_START + 8 == OFF_EFI_SYSTEM_TABLE);
 const _: () = assert!(OFF_EFI_SYSTEM_TABLE + 4 == OFF_KSLIDE);
 const _: () = assert!(OFF_PHYSICAL_MEMORY_SIZE + 8 == OFF_FSB_FREQUENCY);
 const _: () = assert!(OFF_KC_HDRS_VADDR + 8 == 1264); // arvRootHashStart

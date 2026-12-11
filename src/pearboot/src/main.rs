@@ -27,10 +27,16 @@ use pearboot_core::plan;
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_kernel.bin"));
 
 const FSB_FREQUENCY: u64 = 100_000_000;
-const CMDLINE: &[u8] = b"-v keepsyms=1 debug=0x144";
+const CMDLINE: &[u8] = b"-v keepsyms=1 serial=1 startup_debug=1";
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
 const MAP_BUFFER_BYTES: u64 = plan::MAP_MAX_BYTES;
+const KERNEL_BASE: u64 = 0xffff_ff80_0000_0000;
+
+/// Offsets inside the pinned EFI-tables page.
+const EFI_TABLES_ST_OFFSET: u64 = 0x000;
+const EFI_TABLES_RT_OFFSET: u64 = 0x200;
+const EFI_TABLES_CFG_OFFSET: u64 = 0x400;
 
 // ---------------------------------------------------------------------------
 // Logging (no allocation)
@@ -62,13 +68,31 @@ fn serial_write(s: &str) {
     }
 }
 
+/// Detect a 16550 on COM1 via its scratch register. When present, prefer it
+/// over ConOut: OVMF's ConOut also targets COM1, which would duplicate every
+/// line character-interleaved.
+fn serial_present() -> bool {
+    unsafe {
+        outb(0x3f8 + 7, 0xaa);
+        if inb(0x3f8 + 7) != 0xaa {
+            return false;
+        }
+        outb(0x3f8 + 7, 0x55);
+        inb(0x3f8 + 7) == 0x55
+    }
+}
+
 struct Console {
     out: *mut simple_text_output::Protocol,
+    serial: bool,
 }
 
 impl Console {
     fn puts(&self, s: &str) {
-        serial_write(s);
+        if self.serial {
+            serial_write(s);
+            return;
+        }
         if self.out.is_null() {
             return;
         }
@@ -89,7 +113,7 @@ impl Console {
         }
     }
 
-    fn hex(&self, label: &str, value: u64) {
+    fn hex_inline(&self, label: &str, value: u64) {
         self.puts(label);
         self.puts("0x");
         let mut buf = [0u8; 16];
@@ -105,6 +129,10 @@ impl Console {
         }
         // SAFETY: the buffer only contains ASCII digits.
         self.puts(core::str::from_utf8(&buf[n..]).unwrap_or("?"));
+    }
+
+    fn hex(&self, label: &str, value: u64) {
+        self.hex_inline(label, value);
         self.puts("\n");
     }
 }
@@ -182,6 +210,65 @@ fn memory_total(bs: &mut efi::BootServices, buffer: *mut u8, size: usize, desc_s
         off += desc_size;
     }
     total
+}
+
+fn mem_type_name(t: efi::MemoryType) -> &'static str {
+    match t {
+        efi::RESERVED_MEMORY_TYPE => "reserved",
+        efi::LOADER_CODE => "loader-code",
+        efi::LOADER_DATA => "loader-data",
+        efi::BOOT_SERVICES_CODE => "bs-code",
+        efi::BOOT_SERVICES_DATA => "bs-data",
+        efi::RUNTIME_SERVICES_CODE => "rt-code",
+        efi::RUNTIME_SERVICES_DATA => "rt-data",
+        efi::CONVENTIONAL_MEMORY => "conventional",
+        efi::UNUSABLE_MEMORY => "unusable",
+        efi::ACPI_RECLAIM_MEMORY => "acpi-reclaim",
+        efi::ACPI_MEMORY_NVS => "acpi-nvs",
+        efi::MEMORY_MAPPED_IO => "mmio",
+        efi::MEMORY_MAPPED_IO_PORT_SPACE => "mmio-port",
+        efi::PAL_CODE => "pal-code",
+        efi::PERSISTENT_MEMORY => "persistent",
+        _ => "other",
+    }
+}
+
+/// Print every memory descriptor overlapping `[base, base+len)`.
+fn dump_conflicts(console: &Console, bs: &mut efi::BootServices, base: u64, len: u64) {
+    let mut buf = [0u8; 16 * 1024];
+    let mut size = buf.len();
+    let mut key = 0usize;
+    let mut desc_size = 0usize;
+    let mut desc_version = 0u32;
+    // SAFETY: `buf` is writable for `size` bytes and the rest are out-params.
+    let status = (bs.get_memory_map)(
+        &mut size,
+        buf.as_mut_ptr() as *mut efi::MemoryDescriptor,
+        &mut key,
+        &mut desc_size,
+        &mut desc_version,
+    );
+    if is_error(status) || desc_size == 0 {
+        console.hex("pearboot: memory map query failed, size ", size as u64);
+        return;
+    }
+    let end = base.saturating_add(len);
+    let mut off = 0usize;
+    while off + desc_size <= size {
+        // SAFETY: descriptors of `desc_size` bytes were written by firmware.
+        let desc = unsafe { &*(buf.as_ptr().add(off) as *const efi::MemoryDescriptor) };
+        let start = desc.physical_start;
+        let top = start + desc.number_of_pages * pearboot_core::PAGE_SIZE;
+        if start < end && top > base {
+            console.puts("pearboot:   ");
+            console.hex("    start ", start);
+            console.hex("    end ", top);
+            console.puts("    type ");
+            console.puts(mem_type_name(desc.r#type));
+            console.puts("\n");
+        }
+        off += desc_size;
+    }
 }
 
 fn collect_config_tables(st: *mut efi::SystemTable) -> ([ConfigTable; MAX_CONFIG_TABLES], usize) {
@@ -275,6 +362,7 @@ fn try_load(
     let firmware_revision = unsafe { (*st).firmware_revision };
     let mut vendor_buf = [0u8; 128];
     let vendor = firmware_vendor(st, &mut vendor_buf);
+    console.hex("pearboot: runtime services ", runtime_services);
     let devtree_len = devtree::build(
         &mut scratch,
         vendor,
@@ -296,52 +384,56 @@ fn try_load(
         || !arch::fits_u32(layout.stack_top)
         || !arch::fits_u32(layout.devtree)
         || !arch::fits_u32(layout.memory_map)
+        || !arch::fits_u32(layout.efi_tables)
         || !arch::fits_u32(layout.stub)
     {
         console.puts("pearboot: image does not fit in 32-bit physical space\n");
         return Err(efi::Status::LOAD_ERROR);
     }
     let pages = layout.total_size / pearboot_core::PAGE_SIZE;
+    let run_end = layout.base + layout.total_size;
     // The run holds the kernel's `__TEXT` and the hand-off stub, both executed
     // before XNU installs its own page tables, so request executable pages.
+    //
+    // Firmware often keeps boot-services data and ACPI NVS inside the low
+    // physical range XNU is linked against (`AllocateAddress` only accepts
+    // EfiConventionalMemory). Those pages are dead after ExitBootServices, so
+    // fall back to reserving just the structures tail now and copy the
+    // segments once boot services are gone.
+    let mut tail_only = false;
     match alloc_pages_at(bs, layout.base, pages, efi::LOADER_CODE) {
         Ok(addr) if addr == layout.base => {}
-        Ok(addr) => {
-            console.hex("pearboot: firmware moved image to ", addr);
-            return Err(efi::Status::LOAD_ERROR);
-        }
-        Err(_) => {
-            console.hex("pearboot: cannot reserve physical image at ", layout.base);
-            console.hex("pearboot: pages ", pages);
-            return Err(efi::Status::OUT_OF_RESOURCES);
+        _ => {
+            let tail_pages = (run_end - layout.kernel_end) / pearboot_core::PAGE_SIZE;
+            match alloc_pages_at(bs, layout.kernel_end, tail_pages, efi::LOADER_CODE) {
+                Ok(addr) if addr == layout.kernel_end => {
+                    tail_only = true;
+                    console.hex("pearboot: reserving structures tail at ", layout.kernel_end);
+                }
+                Ok(addr) => {
+                    console.hex("pearboot: firmware moved image to ", addr);
+                    return Err(efi::Status::LOAD_ERROR);
+                }
+                Err(_) => {
+                    console.hex("pearboot: cannot reserve physical image at ", layout.base);
+                    console.hex("pearboot: pages ", pages);
+                    dump_conflicts(console, bs, layout.base, layout.total_size);
+                    return Err(efi::Status::OUT_OF_RESOURCES);
+                }
+            }
         }
     }
     console.hex("pearboot: image base ", layout.base);
     console.hex("pearboot: image size ", layout.total_size);
 
-    // Copy the segments. The kernel is *not* copied contiguously from file
-    // offset 0: each segment lands at its own masked physical address.
-    for p in layout.placements() {
-        if p.source_offset.saturating_add(p.source_len) > KERNEL.len() as u64 {
-            console.puts("pearboot: segment exceeds kernel file\n");
-            return Err(efi::Status::LOAD_ERROR);
-        }
-        let src = unsafe { KERNEL.as_ptr().add(p.source_offset as usize) };
-        let dst = p.dst_phys as *mut u8;
-        // SAFETY: the run [base, base+total_size) was allocated above and each
-        // destination was validated by `plan`; the source range was checked.
-        unsafe {
-            core::ptr::copy_nonoverlapping(src, dst, p.source_len as usize);
-            if p.mem_size > p.source_len {
-                core::ptr::write_bytes(
-                    dst.add(p.source_len as usize),
-                    0,
-                    (p.mem_size - p.source_len) as usize,
-                );
-            }
-        }
+    if !tail_only {
+        copy_segments(console, &layout)?;
     }
-    console.puts("pearboot: segments copied\n");
+
+    // Pin the EFI tables in low conventional memory before the final device
+    // tree records the runtime-services table address.
+    prepare_efi_tables(console, bs, st, &layout)?;
+    let pinned_runtime_services = layout.efi_tables + EFI_TABLES_RT_OFFSET;
 
     // Write the final device tree at its planned physical address.
     let dt = devtree::build(
@@ -351,7 +443,7 @@ fn try_load(
         firmware_revision,
         FSB_FREQUENCY,
         &tables[..ntables],
-        runtime_services,
+        pinned_runtime_services,
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     if dt != devtree_len {
@@ -383,7 +475,6 @@ fn try_load(
     let mut args = BootArgs::new();
     args.command_line(CMDLINE)
         .map_err(|_| efi::Status::LOAD_ERROR)?;
-    args.set_kernel_range(layout.base as u32, layout.total_size as u32);
     args.set_device_tree(layout.devtree as u32, devtree_len as u32);
     args.set_memory_map(
         map_ptr as u32,
@@ -394,19 +485,20 @@ fn try_load(
     args.set_fsb_frequency(FSB_FREQUENCY);
     args.set_physical_memory_size(total_ram);
 
-    // Runtime-services virtual mapping, as GRUB does: normal descriptors stay
-    // identity mapped; runtime code/data move just past pearBoot's image.
-    let st_phys = st as u64;
-    let mut sys_table_virt = st_phys;
-    patch_runtime_map(
-        map_ptr,
-        map_size,
-        desc_size,
-        st_phys,
-        &mut sys_table_virt,
-        layout.base + layout.total_size,
-        &mut args,
-    );
+    // Runtime services are packed just above pearBoot's reserved run. XNU only
+    // keeps identity mappings below physfree, so extend `ksize` to cover this
+    // window; the pages hold nothing of ours because efi_init remaps them to
+    // the real firmware runtime pages.
+    let rt_va_base = align_up(layout.stack_top, 0x0020_0000);
+    let rmap = apply_runtime_map(map_ptr, map_size, desc_size, rt_va_base);
+    let mut ksize = plan::page_align_up(rmap.va_end - layout.base);
+    args.set_kernel_range(layout.base as u32, ksize as u32);
+    args.set_efi_system_table(layout.efi_tables as u32);
+    args.set_efi_runtime_pages(rmap.phys_start_pg, rmap.phys_count);
+    args.set_efi_runtime_virtual_page(rmap.virt_pg);
+    console.hex("pearboot: runtime VA base ", rmap.va_base);
+    console.hex("pearboot: runtime VA end ", rmap.va_end);
+    console.hex("pearboot: kernel size ", ksize);
 
     // The boot_args block itself.
     let args_dst = layout.bootargs as *mut u8;
@@ -442,15 +534,11 @@ fn try_load(
         }
         map_size = new_size;
         map_key = new_key;
-        patch_runtime_map(
-            map_ptr,
-            map_size,
-            desc_size,
-            st_phys,
-            &mut sys_table_virt,
-            layout.base + layout.total_size,
-            &mut args,
-        );
+        let rmap = apply_runtime_map(map_ptr, map_size, desc_size, rt_va_base);
+        ksize = ksize.max(plan::page_align_up(rmap.va_end - layout.base));
+        args.set_kernel_range(layout.base as u32, ksize as u32);
+        args.set_efi_runtime_pages(rmap.phys_start_pg, rmap.phys_count);
+        args.set_efi_runtime_virtual_page(rmap.virt_pg);
         args.set_memory_map(
             map_ptr as u32,
             map_size as u32,
@@ -487,6 +575,27 @@ fn try_load(
         console.puts("pearboot: SetVirtualAddressMap failed\n");
     }
 
+    // Firmware converted its runtime entry points to the packed virtual window.
+    // Our pinned copy still holds the physical pointers, so refresh it before
+    // XNU maps and calls the runtime services.
+    let rt_copy = (layout.efi_tables + EFI_TABLES_RT_OFFSET) as *mut efi::RuntimeServices;
+    // SAFETY: `rs` is the firmware runtime table (still identity mapped) and
+    // the destination is the pinned page inside our reserved run.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            rs as *const u8,
+            rt_copy as *mut u8,
+            core::mem::size_of::<efi::RuntimeServices>(),
+        );
+    }
+    console.puts("pearboot: runtime table refreshed\n");
+
+    // Deferred copy: the segment range overlapped firmware boot-services
+    // memory, which is no longer in use at this point.
+    if tail_only {
+        copy_segments(console, &layout)?;
+    }
+
     console.hex("pearboot: entering pstart at ", layout.entry_phys);
     console.puts("pearboot: handoff to XNU\n");
 
@@ -502,44 +611,179 @@ fn try_load(
     }
 }
 
-fn patch_runtime_map(
+/// Copy every Mach-O segment to its masked physical destination.
+///
+/// The kernel is *not* copied contiguously from file offset 0: each segment
+/// lands at its own masked physical address. Safe to call after
+/// ExitBootServices as long as the source image (this UEFI application) does
+/// not overlap the destination run.
+fn copy_segments(console: &Console, layout: &plan::Layout) -> Result<(), efi::Status> {
+    for p in layout.placements() {
+        if p.source_offset.saturating_add(p.source_len) > KERNEL.len() as u64 {
+            console.puts("pearboot: segment exceeds kernel file\n");
+            return Err(efi::Status::LOAD_ERROR);
+        }
+        let src = unsafe { KERNEL.as_ptr().add(p.source_offset as usize) };
+        let dst = p.dst_phys as *mut u8;
+        // SAFETY: each destination was validated by `plan` and the source
+        // range was checked above. In the deferred path the destination is
+        // firmware boot-services memory that is dead after ExitBootServices.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, dst, p.source_len as usize);
+            if p.mem_size > p.source_len {
+                core::ptr::write_bytes(
+                    dst.add(p.source_len as usize),
+                    0,
+                    (p.mem_size - p.source_len) as usize,
+                );
+            }
+        }
+    }
+    console.puts("pearboot: segments copied\n");
+    Ok(())
+}
+
+/// Copy the EFI system table, runtime services and configuration table array
+/// into the pinned low page. OVMF keeps the originals above 1 GiB inside
+/// runtime-services pages that XNU's physmap and its `& 0x3fffffff` efiboot
+/// conversion cannot reach.
+fn prepare_efi_tables(
+    console: &Console,
+    bs: &mut efi::BootServices,
+    st: *mut efi::SystemTable,
+    layout: &plan::Layout,
+) -> Result<(), efi::Status> {
+    let page = layout.efi_tables as *mut u8;
+    let st_copy = page as *mut efi::SystemTable;
+    // SAFETY: the sources are firmware tables valid until ExitBootServices;
+    // the destination is the reserved structure page.
+    unsafe {
+        let st_size = core::mem::size_of::<efi::SystemTable>();
+        let rt_size = core::mem::size_of::<efi::RuntimeServices>();
+        if st_size > EFI_TABLES_RT_OFFSET as usize
+            || rt_size > (EFI_TABLES_CFG_OFFSET - EFI_TABLES_RT_OFFSET) as usize
+            || MAX_CONFIG_TABLES * core::mem::size_of::<efi::ConfigurationTable>()
+                > (pearboot_core::PAGE_SIZE - EFI_TABLES_CFG_OFFSET) as usize
+        {
+            console.puts("pearboot: EFI table copy does not fit one page\n");
+            return Err(efi::Status::LOAD_ERROR);
+        }
+        core::ptr::copy_nonoverlapping(
+            st as *const u8,
+            page.add(EFI_TABLES_ST_OFFSET as usize),
+            st_size,
+        );
+        let rt = (*st).runtime_services;
+        if rt.is_null() {
+            console.puts("pearboot: no EFI runtime services table\n");
+            return Err(efi::Status::LOAD_ERROR);
+        }
+        core::ptr::copy_nonoverlapping(
+            rt as *const u8,
+            page.add(EFI_TABLES_RT_OFFSET as usize),
+            rt_size,
+        );
+
+        let count = (*st).number_of_table_entries.min(MAX_CONFIG_TABLES);
+        if count > 0 {
+            let cfg = (*st).configuration_table;
+            if cfg.is_null() {
+                console.puts("pearboot: EFI configuration table is null\n");
+                return Err(efi::Status::LOAD_ERROR);
+            }
+            core::ptr::copy_nonoverlapping(
+                cfg as *const u8,
+                page.add(EFI_TABLES_CFG_OFFSET as usize),
+                count * core::mem::size_of::<efi::ConfigurationTable>(),
+            );
+        }
+
+        // XNU dereferences SystemTable->RuntimeServices directly, so it must be
+        // a kernel VA. The pinned page is below physfree, hence identity-mapped.
+        let rt_phys = layout.efi_tables + EFI_TABLES_RT_OFFSET;
+        (*st_copy).runtime_services = (KERNEL_BASE | rt_phys) as *mut efi::RuntimeServices;
+        (*st_copy).configuration_table =
+            (layout.efi_tables + EFI_TABLES_CFG_OFFSET) as *mut efi::ConfigurationTable;
+        (*st_copy).number_of_table_entries = count;
+
+        // XNU verifies the system-table checksum; editing the pointers
+        // invalidated the firmware's value.
+        (*st_copy).hdr.crc32 = 0;
+        let mut crc = 0u32;
+        let status = (bs.calculate_crc32)(
+            st_copy as *mut core::ffi::c_void,
+            (*st_copy).hdr.header_size as usize,
+            &mut crc,
+        );
+        if is_error(status) {
+            console.puts("pearboot: CalculateCrc32 failed\n");
+            return Err(status);
+        }
+        (*st_copy).hdr.crc32 = crc;
+        console.hex("pearboot: EFI tables at ", layout.efi_tables);
+        console.hex("pearboot: EFI config entries ", count as u64);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct RuntimeMap {
+    va_base: u64,
+    va_end: u64,
+    virt_pg: u64,
+    phys_start_pg: u32,
+    phys_count: u32,
+}
+
+/// Give every runtime descriptor a packed kernel VA just above pearBoot's run
+/// and report the physical range XNU needs for `bootloader_valid_page`.
+fn apply_runtime_map(
     map_ptr: *mut u8,
     map_size: usize,
     desc_size: usize,
-    st_phys: u64,
-    sys_table_virt: &mut u64,
-    image_end: u64,
-    args: &mut BootArgs,
-) {
-    let first_runtime_page = image_end.div_ceil(pearboot_core::PAGE_SIZE) + 20;
-    let mut cur = first_runtime_page;
+    va_base: u64,
+) -> RuntimeMap {
+    let mut cursor = va_base;
+    let mut min_phys = u32::MAX;
+    let mut max_phys = 0u32;
     let mut off = 0usize;
-    *sys_table_virt = st_phys;
     while off + desc_size <= map_size {
         // SAFETY: GetMemoryMap wrote descriptors of `desc_size` bytes each.
         let desc = unsafe { &mut *(map_ptr.add(off) as *mut efi::MemoryDescriptor) };
         desc.virtual_start = desc.physical_start;
-        if desc.r#type == efi::RUNTIME_SERVICES_CODE || desc.r#type == efi::RUNTIME_SERVICES_DATA {
-            desc.virtual_start = cur * pearboot_core::PAGE_SIZE;
-            let start = desc.physical_start;
-            let end = start.saturating_add(
+        if (desc.attribute & efi::MEMORY_RUNTIME) != 0 {
+            desc.virtual_start = KERNEL_BASE | cursor;
+            cursor = cursor.saturating_add(
                 desc.number_of_pages
                     .saturating_mul(pearboot_core::PAGE_SIZE),
             );
-            if start <= st_phys && st_phys < end {
-                *sys_table_virt = st_phys - start + desc.virtual_start;
-            }
-            cur += desc.number_of_pages;
-            desc.virtual_start |= 0xffff_ff80_0000_0000;
+            let start_pg = (desc.physical_start / pearboot_core::PAGE_SIZE) as u32;
+            let end_pg = start_pg.saturating_add(desc.number_of_pages as u32);
+            min_phys = min_phys.min(start_pg);
+            max_phys = max_phys.max(end_pg);
         }
         off += desc_size;
     }
-    let last_runtime_page = cur;
-    args.set_efi_runtime_pages(
-        first_runtime_page as u32,
-        (last_runtime_page - first_runtime_page) as u32,
-    );
-    args.set_efi_system_table(*sys_table_virt as u32);
+    let (virt_pg, phys_start_pg, phys_count) = if min_phys == u32::MAX {
+        (0, 0, 0)
+    } else {
+        (
+            (va_base | KERNEL_BASE) / pearboot_core::PAGE_SIZE,
+            min_phys,
+            max_phys - min_phys,
+        )
+    };
+    RuntimeMap {
+        va_base,
+        va_end: cursor,
+        virt_pg,
+        phys_start_pg,
+        phys_count,
+    }
+}
+
+fn align_up(v: u64, align: u64) -> u64 {
+    (v + align - 1) & !(align - 1)
 }
 
 #[no_mangle]
@@ -550,6 +794,7 @@ pub extern "efiapi" fn efi_main(image: efi::Handle, st: *mut efi::SystemTable) -
     let console = Console {
         // SAFETY: `st` is the valid UEFI system table.
         out: unsafe { (*st).con_out },
+        serial: serial_present(),
     };
     console.puts("\npearBoot: starting\n");
     load(&console, image, st)

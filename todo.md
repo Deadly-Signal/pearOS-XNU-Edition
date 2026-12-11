@@ -72,10 +72,19 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Write the project's MIT Rust UEFI loader (`src/pearboot`): Mach-O
       parsing, masked physical run, `boot_args` v2, minimal device tree and a
       32-bit hand-off stub; host-tested against the real kernel.
+- [x] Boot the embedded kernel under OVMF in QEMU with
+      `scripts/run-pearboot-qemu.sh`: `pstart`, `vstart`, ACPI discovery,
+      `pmap`, zones and BSD init all run (serial=1).
+- [x] Pin the EFI system/runtime/configuration tables in low conventional
+      memory, recompute the system-table CRC32, and extend `ksize` to cover the
+      packed runtime VA window (OVMF keeps the originals above 1 GiB).
+- [x] Fix the x86 bare-kernel boot: `KCFormatDynamic` kalloc parsing, the
+      data-only kalloc fallback, the TSC bus-ratio fallback, and the libdispatch
+      firehose build picking up the 32-bit user `mach_types.h`.
+- [ ] Replace the temporary panic-to-serial diagnostic in `debug.c` with a
+      proper early-panic path (or drop it once panics are visible).
 - [ ] Build a bootable ISO containing `pearboot.efi` and the embedded kernel
-      and boot it under OVMF in QEMU.
-- [ ] Boot XNU to its console in
-      `qemu-system-x86_64 -M q35 -nographic -cdrom pearOS-xnu.iso`.
+      and attach it with `-cdrom`.
 - [ ] Add the minimal platform stack: `AppleI386GenericPlatform`,
       `IOACPIFamily`, `AppleAPIC`, plus an `AppleACPIPlatform` replacement or
       the historical public source.

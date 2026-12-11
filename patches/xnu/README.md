@@ -1,7 +1,25 @@
 # XNU patches
 
-This directory is for kernel changes that are not yet committed to the pearOS
-XNU fork.
+This directory holds kernel changes that are **not** part of the fork yet.
+The pearOS kernel modifications now live on the `pearos` branch of
+[`Deadly-Signal/xnu`](https://github.com/Deadly-Signal/xnu), and the `xnu`
+submodule points there. The patches here are the Linux-portability series that
+the build still applies, plus experiments.
+
+## Kernel fork
+
+| Item | Value |
+| --- | --- |
+| Fork | `git@github.com:Deadly-Signal/xnu.git` |
+| Branch | `pearos`, based on tag `xnu-12377.121.6` (`ac9718fb`) |
+| Submodule | `.gitmodules` points `xnu` at the fork (`branch = pearos`) |
+
+The first pearOS commit on the branch, `pearos: boot a bare mach_kernel without
+kexts or a kernel collection`, carries the platform expert, CPU bring-up, the
+no-corecrypto crypto fallbacks, the in-kernel pthread provider, the
+provider-less code-signing configuration and `CONFIG_KXLD`. Read its message and
+`docs/` for the rationale. Add new kernel changes as further commits on the
+branch; keep this directory for what is not on the branch.
 
 ## Current state
 
@@ -23,15 +41,33 @@ The two rebases are context-only changes: `conf/Makefile` gained
 gained `vm_upl.c` and the `vm_sanitize*` sources. The design of each patch is
 unchanged.
 
+Kernel changes that used to live here as patches `0006`-`0010` (TSC bus ratio
+guard, kalloc type parsing for a bare kernel, the built-in crypto RNG
+fallbacks, the PRNG ordering fix, `PearPlatformExpert`, `PearCPU`, the
+in-kernel pthread provider, the provider-less code-signing configuration and
+`CONFIG_KXLD`) are now **committed on the fork's `pearos` branch**. Their
+rationale is in the commit message and in `docs/`:
+
+| Topic | Document |
+| --- | --- |
+| Platform expert and CPU bring-up | `docs/X86-CPU-BRINGUP.md` |
+| pthread provider | `docs/PTHREAD-PROVIDER.md` |
+| Code signing without AMFI/Image4 | `docs/CODE-SIGNING-NO-KEXT.md` |
+| Kext support | `docs/KEXT-SUPPORT.md` |
+
 ## Long-term workflow
 
-1. Create/fork `apple-oss-distributions/xnu` under the pearOS organisation.
-2. Create a `pearos` branch from tag `xnu-12377.121.6`.
+1. ~~Create/fork `apple-oss-distributions/xnu` under the pearOS organisation.~~
+   Done: `Deadly-Signal/xnu`, branch `pearos`.
+2. ~~Create a `pearos` branch from tag `xnu-12377.121.6`.~~ Done.
 3. Commit kernel modifications there, one logical change per commit, each
-   signed off (`git commit -s`).
-4. Point the `xnu` submodule at the fork and pin the branch commit.
+   signed off (`git commit -s`). The first bring-up commit is already there.
+4. ~~Point the `xnu` submodule at the fork and pin the branch commit.~~ Done:
+   `.gitmodules` names the fork and the gitlink is the branch head.
 5. Keep this directory only for patches that are not yet upstreamed to the
-   fork, or for experiments.
+   fork, or for experiments. The Linux-portability patches (`0001`-`0005`)
+   stay because the build applies them at build time rather than committing
+   them to the branch.
 
 ## Patch rules
 

@@ -57,6 +57,8 @@ pub struct Layout {
     pub devtree: u64,
     /// Where the UEFI memory-map copy goes (page aligned).
     pub memory_map: u64,
+    /// Where the copied EFI system/runtime/configuration tables go.
+    pub efi_tables: u64,
     /// Where the self-contained 32-bit hand-off stub is copied (page aligned).
     pub stub: u64,
     /// Top of the 32-bit stack handed to `pstart` (page aligned).
@@ -121,7 +123,8 @@ pub fn plan(macho: &MachO<'_>, devtree_size: u64, memory_map_size: u64) -> Resul
     let bootargs = kernel_end;
     let devtree = bootargs + page_align_up(devtree_size.max(1));
     let memory_map = devtree + page_align_up(memory_map_size.max(MAP_MAX_BYTES).max(1));
-    let stub = memory_map + page_align_up(MAP_MAX_BYTES.max(1));
+    let efi_tables = memory_map + page_align_up(MAP_MAX_BYTES.max(1));
+    let stub = efi_tables + PAGE_SIZE;
     let stack_top = stub + BOOT_STRUCT_PAGES * PAGE_SIZE;
     let total_size = stack_top - start;
 
@@ -151,6 +154,7 @@ pub fn plan(macho: &MachO<'_>, devtree_size: u64, memory_map_size: u64) -> Resul
         bootargs,
         devtree,
         memory_map,
+        efi_tables,
         stub,
         stack_top,
         total_size,

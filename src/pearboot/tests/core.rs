@@ -194,6 +194,110 @@ fn devtree_contains_required_properties() {
 }
 
 #[test]
+fn devtree_names_are_nul_terminated_and_lookup_works() {
+    let tables = [ConfigTable {
+        guid: ACPI_20_GUID,
+        table: 0x7f00_0000,
+    }];
+    let mut buf = [0u8; 16384];
+    let len = devtree::build(
+        &mut buf,
+        b"O\0V\0M\0F\0\0\0",
+        0x10000,
+        100_000_000,
+        &tables,
+        0x7f00_2000,
+    )
+    .expect("build");
+    let tree = &buf[..len];
+
+    // `FindChild()` in xnu/pexpert/gen/device_tree.c compares the `name`
+    // property with strcmp, so every name value must include its terminator.
+    let mut nodes = Vec::new();
+    walk_names(tree, 0, &mut nodes);
+    assert!(nodes.len() >= 5);
+
+    // `/efi/platform`: same traversal order as SecureDTLookupEntry().
+    let efi = find_child(tree, 0, "efi").expect("/efi");
+    let platform = find_child(tree, efi, "platform").expect("/efi/platform");
+    assert_eq!(
+        property_value(tree, platform, "FSBFrequency").unwrap(),
+        &100_000_000u64.to_le_bytes()
+    );
+}
+
+fn walk_names(tree: &[u8], node: usize, out: &mut Vec<usize>) {
+    let (_, children) = node_header(tree, node);
+    out.push(node);
+    let value = property_value(tree, node, "name").expect("name property");
+    assert_eq!(
+        value.last(),
+        Some(&0),
+        "name at {node:#x} is not NUL terminated"
+    );
+    let mut child = after_properties(tree, node);
+    for _ in 0..children {
+        walk_names(tree, child, out);
+        child = skip_tree(tree, child);
+    }
+}
+
+fn node_header(tree: &[u8], node: usize) -> (u32, u32) {
+    (
+        u32::from_le_bytes(tree[node..node + 4].try_into().unwrap()),
+        u32::from_le_bytes(tree[node + 4..node + 8].try_into().unwrap()),
+    )
+}
+
+fn property_value<'a>(tree: &'a [u8], node: usize, name: &str) -> Option<&'a [u8]> {
+    let (props, _) = node_header(tree, node);
+    let mut off = node + 8;
+    for _ in 0..props {
+        let prop_name = &tree[off..off + 32];
+        let prop_name = &prop_name[..prop_name.iter().position(|&b| b == 0).unwrap_or(32)];
+        let len = u32::from_le_bytes(tree[off + 32..off + 36].try_into().unwrap()) as usize;
+        let value = &tree[off + 36..off + 36 + len];
+        if prop_name == name.as_bytes() {
+            return Some(value);
+        }
+        off += 36 + len.div_ceil(4) * 4;
+    }
+    None
+}
+
+fn after_properties(tree: &[u8], node: usize) -> usize {
+    let (props, _) = node_header(tree, node);
+    let mut off = node + 8;
+    for _ in 0..props {
+        let len = u32::from_le_bytes(tree[off + 32..off + 36].try_into().unwrap()) as usize;
+        off += 36 + len.div_ceil(4) * 4;
+    }
+    off
+}
+
+fn skip_tree(tree: &[u8], node: usize) -> usize {
+    let (_, children) = node_header(tree, node);
+    let mut off = after_properties(tree, node);
+    for _ in 0..children {
+        off = skip_tree(tree, off);
+    }
+    off
+}
+
+fn find_child(tree: &[u8], node: usize, name: &str) -> Option<usize> {
+    let (_, children) = node_header(tree, node);
+    let mut child = after_properties(tree, node);
+    for _ in 0..children {
+        let value = property_value(tree, child, "name")?;
+        if value.split(|&b| b == 0).next() == Some(name.as_bytes()) {
+            return Some(child);
+        }
+        child = skip_tree(tree, child);
+    }
+    None
+}
+
+#[test]
 fn devtree_buffer_too_small_is_error() {
     let mut buf = [0u8; 16];
     assert!(devtree::build(&mut buf, b"x\0", 0, 0, &[], 0).is_err());

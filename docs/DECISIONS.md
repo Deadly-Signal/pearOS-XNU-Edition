@@ -210,3 +210,23 @@ owns the exact `pstart` contract.
 GRUB remains research evidence only and is not vendored or linked. The GRUB
 `xnu` loader may be used later to compare behaviour, but never for the product
 path.
+
+---
+
+## ADR-0013 — Boot a bare `mach_kernel` on xnu-12377 x86
+
+**Date:** 2026-12-11 · **Status:** accepted
+
+xnu-12377 wants a kernel collection (MH_FILESET) on x86, but the project has no
+Apple `kcgen` toolchain on Linux. A bare K64 `mach_kernel` still links and runs;
+two portability patches keep it bootable:
+
+- `KCFormatDynamic` (what a bare Mach-O reports) is parsed like
+  `KCFormatStatic` in `kalloc_type_view_parse()`, instead of panicking;
+- when the portable compiler builtins mark every kalloc view data-only, the
+  empty signature lists are skipped (their zones are assigned during parsing);
+- a zero TSC bus ratio from virtualized firmware falls back to 1.
+
+**Consequences:** the boot path is a bare kernel, not a signed collection.
+These changes live in `patches/xnu/` until a pearOS fork carries them. Kernel
+collections, kexts and signing remain later roadmap items.
