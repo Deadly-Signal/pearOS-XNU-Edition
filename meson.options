@@ -1,0 +1,13 @@
+option(
+    'pearboot',
+    type: 'boolean',
+    value: false,
+    description: 'Build the pearBoot UEFI loader (requires cargo and a kernel artifact)',
+)
+
+option(
+    'pearboot_kernel',
+    type: 'string',
+    value: '',
+    description: 'Path to the XNU Mach-O embedded by pearBoot (required for pearboot=true)',
+)

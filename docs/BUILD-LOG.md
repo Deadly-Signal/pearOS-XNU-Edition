@@ -200,3 +200,21 @@ Notes:
 
 Record every kernel build attempt here with the exact make arguments, the
 resulting Mach-O architecture and the first failing file if it fails.
+
+## 2026-12-11 — pearBoot UEFI loader (build only, no boot test)
+
+Added `src/pearboot`, the MIT Rust UEFI loader, and verified it links with the
+real kernel embedded.
+
+- `cargo test --target x86_64-unknown-linux-gnu`: 7 tests pass (synthetic
+  Mach-O parsing, `boot_args` offsets, device tree, buffer bounds, and the
+  real-kernel plan).
+- Real-kernel plan: 13 segments, entry `0x00101000`, base `0x00100000`, segment
+  end `0x018dc000`, reserved run `0x01810000` bytes.
+- `cargo build --target x86_64-unknown-uefi --features efi --release`:
+  `pearboot.efi`, PE32+ x86-64, 24 MB (kernel embedded).
+- Meson integration is opt-in (`-Dpearboot=true -Dpearboot_kernel=<path>`);
+  the default userspace build does not require Rust.
+
+No QEMU boot is attempted in this pass. The 64-bit to 32-bit hand-off stub is
+emitted and disassembles as expected but is unverified on hardware/firmware.

@@ -4,10 +4,12 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 # Rules
 - Temp files go out the repository
 - Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere.
-- Use meson build.
+- Use meson build (and cargo for rust subprojects).
+- There are no time constraints
 - README should be short and concise
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked
 - Always keep `docs/` updated.
+- Never include/commit or push this host-specific environment details, internal caveats, current machine limitations, credentials, local paths, or operational notes to this repo.
 - Always redirect logs to a log file in `/tmp` for long running commands.
 - git commit must always use `-s` argument
 - Always update build setup step by step in `docs` with good details.
@@ -21,6 +23,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Fork and keep XNU version `xnu-12377` (with modifications)
 - Properly use the open source licenses, dual license here with MIT (APSL 2.0 for XNU alone)
 - Prefer .iso.
+- Extra careful usage of `unsafe` blocks when using Rust.
 - Use proper directory layout:
 ```
 xnu/ <- the modified xnu kernel source

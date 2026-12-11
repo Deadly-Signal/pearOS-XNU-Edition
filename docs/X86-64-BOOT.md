@@ -5,8 +5,9 @@ replaces the earlier arm64-first assumption: the project target is x86-64, and
 XNU's native Intel platform code is a better fit than a custom arm64 platform
 expert.
 
-> **Status:** research + toolchain verification. No x86_64 kernel has been
-> built or booted yet. The first build attempt is the next Phase 1 step.
+> **Status:** the kernel builds and the MIT `pearBoot` UEFI loader builds with
+> the kernel embedded. No x86_64 kernel has been booted yet; the loader's
+> 32-bit hand-off is unverified. See [PEARBOOT.md](PEARBOOT.md).
 
 ## Why x86_64
 
@@ -76,7 +77,13 @@ when `Version >= 2 && Revision >= 1 && KC_hdrs_vaddr != 0`; a non-slid
 
 ## Boot chain candidates
 
-### A. GRUB's `xnu` loader — first attempt
+### A. GRUB's `xnu` loader — evaluated and rejected
+
+> **Outcome (ADR-0012):** GRUB cannot load this kernel. Its K64 path masks
+> `startcode`/`endcode` for sizing but `do_load()` writes each segment to the
+> unmasked `0xffffff8000…` address and faults inside GRUB. The BIOS/efiemu path
+> additionally fails on an undefined `memset`. The product loader is
+> [pearBoot](PEARBOOT.md); this section is retained as research evidence.
 
 GRUB 2.12 ships an XNU loader (`grub-core/loader/i386/xnu.c`):
 
@@ -134,7 +141,10 @@ GRUB is GPLv3. It stays a **separate boot component** in the boot image; it is
 not linked into XNU, whose APSL 2.0 license is unaffected. The boot ISO must
 carry the GPL source offer.
 
-### B. A project loader (`pearBoot`) — fallback / long-term
+### B. A project loader (`pearBoot`) — implemented
+
+> **Outcome:** implemented in `src/pearboot`; see [PEARBOOT.md](PEARBOOT.md).
+> The design notes below describe the contract it implements.
 
 If GRUB's loader cannot handle the modern image, write an MIT-licensed loader:
 

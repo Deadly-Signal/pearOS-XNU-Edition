@@ -115,6 +115,47 @@ otool -l build/xnu/obj/DEVELOPMENT_X86_64/kernel.development | grep -A2 'segname
 
 Expect `Mach-O 64-bit x86_64` and `__TEXT vmaddr 0xffffff8000200000`.
 
+## 6. pearBoot UEFI loader
+
+The loader is a cargo subproject under `src/pearboot`; see
+[PEARBOOT.md](PEARBOOT.md) for the design. It embeds the kernel Mach-O, so build
+the kernel first.
+
+Install the UEFI Rust target once:
+
+```sh
+rustup target add x86_64-unknown-uefi
+```
+
+Test the pure core and build the loader:
+
+```sh
+./scripts/test-pearboot.sh
+./scripts/build-pearboot.sh
+```
+
+`scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi`. To build it
+through the main meson project instead:
+
+```sh
+meson setup build -Dpearboot=true \
+    -Dpearboot_kernel=$PWD/build/xnu/obj/DEVELOPMENT_X86_64/kernel.development
+meson compile -C build
+```
+
+`pearboot` defaults to `false`, so the normal userspace build does not require
+Rust.
+
+The pure core can also be checked by hand:
+
+```sh
+cd src/pearboot
+cargo test --target x86_64-unknown-linux-gnu
+```
+
+`tests/real_kernel.rs` validates the plan against the built kernel and skips
+when the artifact is absent.
+
 ## Clean rebuild
 
 ```sh

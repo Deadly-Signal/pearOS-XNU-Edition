@@ -7,8 +7,9 @@ Two levels are planned:
    `qemu-system-aarch64 -M virt` and prints over the PL011 UART. It proves the
    cross-compiler, linker, QEMU and CI runner all work before XNU is involved.
    This remains a generic environment check; it is not the product target.
-2. **XNU x86_64 boot test** (Phase 2): boot a real XNU `mach_kernel` from a
-   GRUB ISO on `qemu-system-x86_64 -M q35`, then scan the serial log for
+2. **XNU x86_64 boot test** (Phase 2): boot a real XNU `mach_kernel` through
+   the in-tree [pearBoot](PEARBOOT.md) UEFI loader on
+   `qemu-system-x86_64 -M q35` with OVMF, then scan the serial log for
    markers. The boot path is documented in [X86-64-BOOT.md](X86-64-BOOT.md).
 
 ## Current smoke test
@@ -59,26 +60,27 @@ qemu-system-x86_64 -M q35 -m 2G -smp 1 -nographic -monitor none \
 ```
 
 - `-M q35` is the modern Intel chipset (PCIe, AHCI, IOAPIC).
-- SeaBIOS is the default and keeps the GRUB path in 16/32-bit BIOS mode, which
-  is the natural environment for XNU's `pstart` 32-bit entry.
-- OVMF (`/usr/share/OVMF/OVMF_CODE_4M.fd`) is the second configuration, for
-  GRUB's EFI64 loader.
-- Prefer an **ISO** built with `grub-mkrescue`; attach it with `-cdrom`.
+- OVMF (`/usr/share/OVMF/OVMF_CODE_4M.fd`) is required: pearBoot is a UEFI
+  application. `pstart`'s 32-bit entry is reached by pearBoot's own hand-off
+  stub, not by firmware mode.
+- Prefer an **ISO** containing an ESP with `EFI/BOOT/BOOTX64.EFI`; attach it
+  with `-cdrom`.
+- GRUB is no longer in the boot path; it cannot load this K64 kernel (see
+  ADR-0012).
 
 ### Boot chain
 
 ```
-QEMU q35 + SeaBIOS
-  └─ GRUB ISO
-       └─ xnu_kernel /mach_kernel (+ xnu_kext …)
-            └─ pstart (32-bit) → vstart (64-bit) → PE_init_platform
-                 └─ IOKit → bsd_init → init / ramdisk
+QEMU q35 + OVMF
+  └─ ISO ESP → EFI/BOOT/BOOTX64.EFI (pearBoot, kernel embedded)
+       └─ pstart (32-bit) → vstart (64-bit) → PE_init_platform
+            └─ IOKit → bsd_init → init / ramdisk
 ```
 
-GRUB's `xnu` module loads the Mach-O, builds the v2 boot-args block, EFI memory
-map and device tree, and jumps to `pstart` with `%eax` set to the boot args.
-This is the first attempt. If GRUB cannot handle the current image, the
-fallback is a small MIT loader; see [X86-64-BOOT.md](X86-64-BOOT.md).
+pearBoot copies each Mach-O segment to its masked physical address, builds the
+v2 `boot_args` block, EFI memory map and minimal device tree, exits boot
+services and jumps to `pstart` with `%eax` set to the boot args. See
+[PEARBOOT.md](PEARBOOT.md). No boot has been attempted yet.
 
 ### Devices
 
@@ -128,13 +130,14 @@ Current CI jobs:
 
 - `userspace` — meson build/test on `ubuntu-latest`;
 - `qemu-smoke` — build the arm64 payload, boot it, check the marker;
+- `pearboot` — cargo test of the loader core and build of `pearboot.efi`;
 - `cross-check` — assert clang emits Mach-O x86_64;
 - `host-check` — run `scripts/check-host.sh`.
 
 Later:
 
 - `kernel` — nightly/manual x86_64 kernel build with a cached toolchain;
-- `boot` — build the GRUB ISO, boot it under QEMU and scan the serial log.
+- `boot` — boot `pearboot.efi` under OVMF and scan the serial log.
 
 The smoke test is intentionally independent of the kernel build so a toolchain
 or kernel failure cannot hide a broken QEMU/CI environment.

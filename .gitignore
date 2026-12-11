@@ -27,3 +27,6 @@ __pycache__/
 .DS_Store
 *.swp
 *~
+
+# Rust / pearBoot
+/src/pearboot/target/

@@ -1,0 +1,36 @@
+[package]
+name = "pearboot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal UEFI loader for the XNU x86_64 kernel"
+build = "build.rs"
+
+[lib]
+name = "pearboot_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pearboot"
+path = "src/main.rs"
+required-features = ["efi"]
+test = false
+bench = false
+
+[features]
+default = []
+# Builds the UEFI application; host test builds only need the core library.
+efi = []
+
+[dependencies]
+r-efi = "=5.3.0"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

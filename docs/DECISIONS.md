@@ -164,7 +164,7 @@ product target.
 
 ## ADR-0011 — Boot x86_64 XNU from a GRUB ISO in QEMU
 
-**Date:** 2026-12-11 · **Status:** proposed
+**Date:** 2026-12-11 · **Status:** superseded by ADR-0012
 
 First boot target: `qemu-system-x86_64 -M q35` with SeaBIOS and a GRUB ISO that
 loads the XNU Mach-O through GRUB's `xnu` module. This supersedes ADR-0005.
@@ -184,3 +184,29 @@ APSL-2.0 kernel.
 **Consequences:** the first Phase 2 deliverable is a bootable ISO and a serial
 log, not a kernel collection. Kernel collections/kexts remain on the roadmap
 once the bare kernel reaches `bsd_init`.
+
+---
+
+## ADR-0012 — Boot with the in-tree Rust `pearBoot` UEFI loader
+
+**Date:** 2026-12-11 · **Status:** accepted
+
+Boot x86_64 XNU with `src/pearboot`, an MIT-licensed Rust UEFI application,
+instead of GRUB's `xnu` module. This supersedes ADR-0011.
+
+**Reasons:** GRUB 2.12 cannot load this kernel. `grub_cmd_xnu_kernel64()`
+masks the image base (`startcode &= 0x0fffffff`) for sizing and the entry
+point, but `do_load()` in `grub-core/loader/machoXX.c` writes each segment to
+`ctx->offset + hdr->vmaddr` with the unmasked `0xffffff8000…` address. The copy
+faults inside GRUB before `pstart` runs. The BIOS path also fails because
+`efiemu32.o`/`efiemu64.o` reference a plain `memset` that GRUB's core does not
+export.
+
+pearBoot has no external boot dependency, keeps the loader MIT-licensed, and
+owns the exact `pstart` contract.
+
+**Consequences:** the kernel Mach-O is embedded in the loader at build time
+(`PEARBOOT_KERNEL`), so the first boot artifact is a single `BOOTX64.EFI`.
+GRUB remains research evidence only and is not vendored or linked. The GRUB
+`xnu` loader may be used later to compare behaviour, but never for the product
+path.

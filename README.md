@@ -3,20 +3,20 @@
 pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
 desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64**.
 
-> **Status: kernel builds.** XNU is pinned, the Linux cross-toolchain and
-> fakeroot are built, and a `DEVELOPMENT` x86_64 Mach-O kernel links
-> (`__TEXT` at `0xffffff8000200000`). There is no bootable image yet. See
-> [todo.md](todo.md) for the live plan and [docs/](docs/README.md) for the
-> research.
+> **Status: kernel and loader build.** XNU is pinned, the Linux cross-toolchain
+> and fakeroot are built, and a `DEVELOPMENT` x86_64 Mach-O kernel links
+> (`__TEXT` at `0xffffff8000200000`). The MIT `pearBoot` UEFI loader builds with
+> the kernel embedded, but the kernel has not been booted yet. See
+> [todo.md](todo.md) and [docs/](docs/README.md).
 
 ## Layout
 
 ```
 xnu/                 XNU source (git submodule, xnu-12377.121.6)
-src/                 userspace libraries and apps (meson)
-docs/                architecture, kernel build, QEMU, decisions
+src/                 userspace libraries and apps (meson) and src/pearboot (cargo)
+docs/                architecture, kernel build, QEMU, decisions, pearBoot
 patches/xnu/         kernel portability patches (until the fork carries them)
-scripts/             host setup, toolchain bootstrap, QEMU helpers
+scripts/             host setup, toolchain bootstrap, bootloader and QEMU helpers
 tests/qemu/          arm64 bare-metal smoke test (separate meson project)
 todo.md              phased checklist
 ```
@@ -63,12 +63,27 @@ The complete, copy-pasteable procedure is in
 [docs/KERNEL-BUILD-LINUX.md](docs/KERNEL-BUILD-LINUX.md); the QEMU boot path is
 in [docs/X86-64-BOOT.md](docs/X86-64-BOOT.md).
 
+## Boot loader
+
+`src/pearboot` is an MIT-licensed Rust UEFI loader. It embeds the kernel Mach-O
+at build time, copies each segment to the masked physical address `pstart`
+expects, builds `boot_args` v2 and a minimal device tree, and hands off in
+32-bit protected mode:
+
+```sh
+./scripts/test-pearboot.sh      # host tests of the pure core
+./scripts/build-pearboot.sh     # build/pearboot/pearboot.efi
+```
+
+See [docs/PEARBOOT.md](docs/PEARBOOT.md). No QEMU boot is attempted yet.
+
 ## Documentation
 
 - [docs/README.md](docs/README.md) — index
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system layers and userspace
 - [docs/BUILDING.md](docs/BUILDING.md) — build steps
 - [docs/BUILD-LOG.md](docs/BUILD-LOG.md) — what was actually built
+- [docs/PEARBOOT.md](docs/PEARBOOT.md) — the UEFI boot loader
 - [docs/QEMU.md](docs/QEMU.md) — smoke test and XNU boot plan
 - [docs/DECISIONS.md](docs/DECISIONS.md) — ADRs
 

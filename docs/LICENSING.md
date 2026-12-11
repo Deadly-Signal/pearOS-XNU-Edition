@@ -14,6 +14,7 @@ components under their own terms.
 | External toolchain, cctools, MIG, libdispatch, lzfse | their own licenses | Do not vendor without recording the license. |
 | `third_party/trustcache/` | **APSL 2.0** | XNU's `EXTERNAL_HEADERS/TrustCache` from Apple, needed by the kernel build. |
 | `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces with no open-source release. |
+| `src/pearboot/` Rust crate `r-efi` 5.3.0 | **MIT OR Apache-2.0 OR LGPL-2.1-or-later** | UEFI protocol/table definitions only; pinned in `Cargo.lock`. pearBoot is MIT. |
 
 The rule from the project brief is: **dual license, with APSL 2.0 for XNU
 alone**. MIT covers this project's original work; APSL covers Apple's kernel and

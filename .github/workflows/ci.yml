@@ -48,6 +48,29 @@ jobs:
       - name: Boot on QEMU
         run: meson test -C build-qemu --print-errorlogs
 
+  pearboot:
+    name: pearBoot core (cargo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-uefi
+      - name: Test the pure core
+        run: ./scripts/test-pearboot.sh
+      - name: Build the UEFI application
+        run: |
+          PEARBOOT_ALLOW_MISSING_KERNEL=1 \
+            PEARBOOT_KERNEL=/nonexistent \
+            cargo build --release \
+              --manifest-path src/pearboot/Cargo.toml \
+              --target x86_64-unknown-uefi --features efi
+          file src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi
+          file src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi \
+            | grep -q 'PE32+ executable'
+
   cross-check:
     name: x86_64 Mach-O cross-compile check
     runs-on: ubuntu-latest

@@ -65,10 +65,15 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 
 ## Phase 2 — Kernel boot in QEMU (x86_64)
 
-- [ ] Build a bootable GRUB ISO (`grub-mkrescue`) that loads the x86_64
-      `mach_kernel` through GRUB's `xnu` module.
-- [ ] Verify GRUB's loader accepts the `12377` Mach-O and v2 boot args; patch
-      the loader or add a small shim if the offsets or `Revision` field fail.
+- [x] Determine why GRUB's `xnu` loader cannot load `12377`: the K64 path
+      masks the image base for sizing but copies segments to unmasked
+      `0xffffff8000…` addresses, and the BIOS/efiemu path lacks `memset`.
+      Recorded in ADR-0012.
+- [x] Write the project's MIT Rust UEFI loader (`src/pearboot`): Mach-O
+      parsing, masked physical run, `boot_args` v2, minimal device tree and a
+      32-bit hand-off stub; host-tested against the real kernel.
+- [ ] Build a bootable ISO containing `pearboot.efi` and the embedded kernel
+      and boot it under OVMF in QEMU.
 - [ ] Boot XNU to its console in
       `qemu-system-x86_64 -M q35 -nographic -cdrom pearOS-xnu.iso`.
 - [ ] Add the minimal platform stack: `AppleI386GenericPlatform`,

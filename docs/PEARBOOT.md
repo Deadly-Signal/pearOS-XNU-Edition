@@ -1,0 +1,92 @@
+# pearBoot — minimal UEFI loader
+
+`src/pearboot` is the project's MIT-licensed UEFI boot loader for the x86_64
+XNU kernel. It replaces the GRUB `xnu` path, which cannot load a K64 image:
+`grub_cmd_xnu_kernel64()` masks the image base with `0x0fffffff` when sizing and
+computing the entry point, but `do_load()` writes each segment to
+`ctx->offset + hdr->vmaddr` with the **unmasked** `0xffffff8000…` address. The
+copy lands in unmapped memory and faults inside the loader before `pstart`.
+
+> **Status:** the loader builds and its pure core is unit-tested against the
+> real `xnu-12377.121.6` Mach-O. **No QEMU boot has been attempted yet.** The
+> hand-off stub is written but unverified.
+
+## What it does
+
+1. Embeds the `mach_kernel` Mach-O at build time (`build.rs` copies
+   `PEARBOOT_KERNEL` into `OUT_DIR`), so the loader needs no filesystem or
+   firmware protocols at run time.
+2. Parses `LC_SEGMENT_64` and `LC_UNIXTHREAD` (`src/macho.rs`), validating every
+   offset against the file slice.
+3. Plans the physical run (`src/plan.rs`): each `vmaddr` is masked with
+   `0x0fffffff`, matching the boot page tables `pstart` builds. For the current
+   kernel that is `__HIB` at `0x00100000` (`pstart` at `0x00101000`), `__TEXT`
+   at `0x00200000`, segments ending at `0x018dc000`.
+4. Reserves one contiguous `EfiLoaderData` run at that base, copies the
+   segments and zero-fills BSS.
+5. Builds the 4096-byte `boot_args` v2 block (`src/bootargs.rs`) with
+   `Revision = 0`, `Version = 2`, `efiMode = 64`, the command line, the EFI
+   memory map, `kaddr`/`ksize`, the device tree, FSB frequency and physical
+   memory size. Field offsets are asserted at compile time.
+6. Builds the minimal flattened device tree (`src/devtree.rs`): `/model`,
+   `/compatible`, `/chosen/random-seed`, `/efi/platform/FSBFrequency`,
+   `/efi/configuration-table/<GUID>` with `alias = ACPI_20`, and
+   `/efi/runtime-services/table`.
+7. Relocates the EFI runtime map the way GRUB does, exits boot services and
+   performs `SetVirtualAddressMap`.
+8. Leaves long mode into 32-bit protected mode with a flat GDT, clears
+   `CR0.PG`, `EFER.LME` and `CR4.PAE`, sets `%eax` = `boot_args`, `%esp`, and
+   jumps to `pstart` (`src/arch.rs`).
+
+## Layout
+
+```
+src/pearboot/
+├── Cargo.toml            cargo project (bin + lib)
+├── build.rs              embeds the kernel Mach-O
+├── src/
+│   ├── lib.rs            pure core (no_std, host-testable)
+│   ├── macho.rs          Mach-O 64 parser
+│   ├── plan.rs           masked physical-run planner
+│   ├── bootargs.rs       boot_args v2 writer (offset asserted)
+│   ├── devtree.rs        XNU flattened device-tree writer
+│   ├── arch.rs           long-mode -> 32-bit protected-mode hand-off
+│   └── main.rs           UEFI application
+└── tests/
+    ├── core.rs           synthetic-image unit tests
+    └── real_kernel.rs    plan check against the built kernel
+```
+
+## Build and test
+
+```sh
+scripts/build-xnu.sh             # produces the Mach-O to embed
+scripts/test-pearboot.sh         # host tests of the pure core
+scripts/build-pearboot.sh        # build/xnu/pearboot/pearboot.efi
+```
+
+`scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi` (24 MB,
+because the kernel is embedded). It requires the Rust target
+`x86_64-unknown-uefi` (`rustup target add x86_64-unknown-uefi`).
+
+Environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `PEARBOOT_KERNEL` | kernel Mach-O to embed |
+| `CARGO_TARGET_DIR` | cargo build directory |
+
+## Next steps (boot pass)
+
+- Copy `pearboot.efi` to `/EFI/BOOT/BOOTX64.EFI` on an ESP and boot
+  `qemu-system-x86_64 -M q35 -m 2G -bios OVMF_CODE_4M.fd` with a serial log.
+- Verify the hand-off stub; the first likely stops are `pstart` entry, boot
+  page tables, and `vstart`'s `pal_serial_init()`.
+- Add `AppleI386GenericPlatform`, `IOACPIFamily` and `AppleAPIC` only after the
+  bare kernel prints.
+
+## GRUB artifact
+
+The earlier GRUB-based experiments are documented in
+[X86-64-BOOT.md](X86-64-BOOT.md). GRUB is not linked into XNU and is no longer
+in the boot path.
