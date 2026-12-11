@@ -52,6 +52,11 @@ jobs:
     name: pearBoot core (cargo)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # CI has no XNU build. The build script only requires the kernel for the
+      # `efi` binary, so point the checks at a path that cannot exist and let
+      # the compile-only flag cover the UEFI link.
+      PEARBOOT_KERNEL: /nonexistent/kernel.development
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
@@ -63,13 +68,25 @@ jobs:
       - name: Build the UEFI application
         run: |
           PEARBOOT_ALLOW_MISSING_KERNEL=1 \
-            PEARBOOT_KERNEL=/nonexistent \
             cargo build --release \
               --manifest-path src/pearboot/Cargo.toml \
               --target x86_64-unknown-uefi --features efi
-          file src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi
           file src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi \
             | grep -q 'PE32+ executable'
+
+      # Guard the contract the two steps above rely on: a bare host build and
+      # an `efi` build without the kernel must not need the image, but an `efi`
+      # build with neither flag nor image must refuse to produce a placeholder
+      # bootable-looking loader.
+      - name: Check the kernel-embedding contract
+        run: |
+          set -euo pipefail
+          if cargo build --release --manifest-path src/pearboot/Cargo.toml \
+               --target x86_64-unknown-uefi --features efi >/dev/null 2>&1; then
+            echo "ERROR: efi build succeeded without a kernel image" >&2
+            exit 1
+          fi
+          echo "ok: efi build without a kernel image is rejected"
 
   cross-check:
     name: x86_64 Mach-O cross-compile check

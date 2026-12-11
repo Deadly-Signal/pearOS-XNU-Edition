@@ -16,13 +16,17 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
 
 1. Embeds the `mach_kernel` Mach-O at build time (`build.rs` copies
    `PEARBOOT_KERNEL` into `OUT_DIR`), so the loader needs no filesystem or
-   firmware protocols at run time.
+   firmware protocols at run time. Only the `efi` binary embeds an image, so
+   host builds of the core library (`cargo test`) need no kernel;
+   `PEARBOOT_ALLOW_MISSING_KERNEL=1` relaxes the requirement for the UEFI build
+   too and produces a compile-only, non-bootable loader for CI.
 2. Parses `LC_SEGMENT_64` and `LC_UNIXTHREAD` (`src/macho.rs`), validating every
    offset against the file slice.
 3. Plans the physical run (`src/plan.rs`): each `vmaddr` is masked with
    `0x0fffffff`, matching the boot page tables `pstart` builds. For the current
-   kernel that is `__HIB` at `0x00100000` (`pstart` at `0x00101000`), `__TEXT`
-   at `0x00200000`, segments ending at `0x018dc000`.
+   kernel that is `__HIB` at `0x00100000` (`pstart` at `0x00101000`) and
+   `__TEXT` at `0x00200000`; the end of the segment run follows the kernel size,
+   so only the fixed addresses are asserted in tests.
 4. Reserves the structures after the segments, copies the segments and
    zero-fills BSS. OVMF keeps boot-services data and ACPI NVS inside the low
    physical range the kernel is linked against, so `AllocateAddress` cannot

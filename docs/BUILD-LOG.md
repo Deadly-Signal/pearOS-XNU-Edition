@@ -219,6 +219,32 @@ real kernel embedded.
 No QEMU boot is attempted in this pass. The 64-bit to 32-bit hand-off stub is
 emitted and disassembles as expected but is unverified on hardware/firmware.
 
+### 4. CI: pearBoot host tests without a kernel
+
+The `pearboot` CI job failed in "Test the pure core" because `build.rs` required
+the embedded kernel for *every* build, while `main.rs` (the `efi` binary) is the
+only consumer of the image:
+
+```
+pearboot: cannot read kernel image .../build/xnu/obj/DEVELOPMENT_X86_64/kernel.development
+```
+
+CI has no XNU build, so `build.rs` now asks for the kernel only when
+`CARGO_FEATURE_EFI` is set. Host builds of the core library get an empty
+placeholder and skip the `real_kernel` test; `PEARBOOT_ALLOW_MISSING_KERNEL=1`
+covers compile-only `efi` builds. The workflow sets a non-existent
+`PEARBOOT_KERNEL` for the whole job and adds a step asserting that an `efi`
+build *without* the flag and without an image still fails, so the relaxation
+cannot silently produce a "bootable" loader with no kernel inside.
+
+`tests/real_kernel.rs` also had literal `kernel_end`/`total_size` values that
+drift with any kernel rebuild (`0x018dc000` no longer matched). It now derives
+the run end from the segments and asserts the invariants that matter: page
+alignment, the boot structure ordering and containment in the reserved run.
+CI never noticed because the test skipped there, but a local run with a built
+kernel was failing.
+
+
 ## 2026-12-11 — First QEMU boot of the x86_64 kernel
 
 `scripts/run-pearboot-qemu.sh` (q35, 2 GiB, `-cpu Haswell`, OVMF 4M) boots
