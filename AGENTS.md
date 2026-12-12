@@ -7,18 +7,24 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Never guess at bugs, always reproduce whenever possible.
 - Use meson build (and cargo for rust subprojects).
 - All risky implementations are accepted.
+- GitHub CLI is available.
 - There are no time constraints.
 - **Always aim for the best long term fix, no quick hacks/workarounds**
 - Always add helpful comments in the code.
 - You might not need very long command timeouts, use mark detection whenever possible.
 - Always be systematic.
+- Always keep `patches/` up-to-date.
 - README should be short and concise.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
 - Always keep `docs/` updated.
+- Only document what is actually relevant for us.
 - Use subagents (max 5) when needed for audit/implementations (general subagent). Using different worktrees is recommended if subagents are touching the same file.
 - Never include/commit or push this host-specific environment details, internal caveats, current machine limitations, credentials, local paths, or operational notes to this repo.
 - Always redirect logs to a log file in `/tmp` for long running commands.
-- git commit must always use `-s` argument
+- Always prefer things to be auto-growable over fixed values whenever possible.
+- Default filesystem: `ext4`.
+- Most things might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.
+- git commit must always use `-s` argument.
 - Always update build setup step by step in `docs` with good details.
 - Use Edit tool, not scripted Python/`sed` commands to edit source code.
 - Its good to also have automated build scripts (auto download, setup, etc).
