@@ -168,8 +168,111 @@ correctly. Boot then continues to the (still unsatisfied) root-device match.
 
 ### Next step for layer 3
 
-Provide an `IOMedia`/root-device driver through the same mechanism, then load
-more than one kext and exercise dependency ordering between them.
+Load and mount a root filesystem through the same mechanism. That landed as
+layer 3b below: the real IOStorageFamily and PureDarwin's ext4 kext ride along
+with the stub, and the kernel mounts the RAM disk. What is still missing is a
+userland on that filesystem.
+
+## 3b. Root disk: RAM disk, IOStorageFamily and ext4
+
+XNU needs two things to mount a root filesystem: a block device with a vnode
+behind it, and a registered filesystem driver willing to be the root. Both now
+arrive as booter kexts.
+
+### RAM disk property and `md0`
+
+pearBoot publishes `/chosen/memory-map` entries. A property named `RAMDisk`
+holds two 64-bit fields (`uintptr_t[2]`): the physical base and the size of the
+image. `IOKitBSDInit.cpp`'s `IOFindBSDRoot()` passes both to `mdevadd()`,
+which shifts each right by 12 and creates `/dev/md0` and `/dev/rmd0`. With
+`rd=md0` on the command line it then selects that device instead of waiting for
+an `IOMedia`:
+
+```
+pearboot: RAM disk at 0x196d000
+pearboot: RAM disk size 0x4000000
+Added memory device md0/rmd0 (01000000/13000000) at FFFFFF800196E000 for 0000000004000000
+BSD root: md0, major 1, minor 0
+```
+
+`scripts/build-rootfs.sh` builds the image with `mkfs.ext2` (ext2 on-disk
+format, 1 KiB blocks, no journal/extents/64bit) and fills in the directories a
+Darwin userland expects. `scripts/build-kexts.sh` embeds it through
+`build.rs`, and `pearboot_core::payload` keeps it page-aligned because
+`mdevadd()` shifts both fields by 12.
+
+### IOStorageFamily
+
+`third_party/IOStorageFamily` vendors Apple's storage family
+(`IOStorageFamily-337.100.1`). It defines `IOStorage`, `IOMedia`,
+`IOBlockStorageDriver` and the partition schemes, so the two name lookups that
+previously asserted now resolve:
+
+- `IOService::setRootMedia()` does
+  `OSMetaClass::getMetaClassWithName("IOBlockStorageDriver")`.
+- `IOService::publishHiddenMedia()` does the same for `"IOMedia"`.
+
+Both asserted at `IOService.cpp:5399`/`5451` before the family was loaded. See
+`third_party/IOStorageFamily/README.md` for the (minimal) local differences.
+
+### ext4
+
+`third_party/puredarwin-ext4` vendors PureDarwin's ext4 read-write driver. Its
+`Info.plist` (bundle id `com.apple.filesystems.ext4`, KPI dependency `12.0`)
+matches `IOResources`/`IOBSD`; `org_puredarwin_filesystems_ext4::start()` calls
+`vfs_fsadd()`, which registers the `ext4` vfs with `VFS_TBLCANMOUNTROOT`, so
+`vfs_mountroot()` tries it.
+
+### What is proven
+
+- Both kexts load through `/chosen/memory-map` and are linked by KXLD; each has
+  a `_kmod_info` and every undefined symbol resolves against the KPI components
+  its `OSBundleLibraries` declares (checked statically and at runtime).
+- `IOService::setRootMedia()` and `publishHiddenMedia()` no longer assert: the
+  `IOMedia`/`IOBlockStorageDriver` classes exist by the time root selection
+  runs.
+- `md0` exists, and the kernel mounts the ext2 image as root: `BSD root: md0`
+  is followed by a working `/dev` mount (`devfs_kernel_mount`), which requires
+  a mounted root. The mount itself prints nothing: the kernel config sets
+  `CONFIG_NO_KPRINTF_STRINGS`, so `kprintf()` is a no-op for `KERNEL_PRIVATE`
+  code and ext4's `E4LOG` ("registered ext4 filesystem", "mount ok") is
+  compiled out. That is why the negative control below matters.
+- **Negative control:** booting the same kexts with a zeroed image gives
+  `cannot mount root, errno = 19` (`ENODEV`), so the successful mount above is
+  ext4 reading the image, not an empty fallback.
+
+### What is not proven
+
+- **No userland.** `/sbin/launchd` is absent from the image, so boot panics in
+  `load_init_program` with `errno 2` (`ENOENT`) right after a successful root
+  mount. That is the next milestone, not a root-mount problem.
+- `IOMediaBSDClient`'s `IOMedia`-based `/dev/disk*` publishing is not exercised:
+  `md0` is a memory device with its own devfs node, so the boot path into the
+  ext4 driver does not go through an `IOMedia` object.
+- No real block driver (virtio-blk, NVMe, AHCI) exists yet, so no
+  partition-scheme probing happens.
+
+### Local changes
+
+None in `xnu/`: the failure was a missing kext, not a missing kernel KPI. The
+only pearOS files involved are `src/kexts/iostoragefamily/glue.cpp` (the
+`_kmod_info` plus the `IOResources` load anchor the prelinked build gets for
+free) and `src/kexts/ext4/glue.cpp` (the `_kmod_info`). The anchor personality
+is added to the *generated* plist by
+`src/kexts/iostoragefamily/add-load-anchor.py`; the upstream plist is untouched.
+Two build flags mattered and are documented in `scripts/build-kexts.sh`: leave
+`XNU_KERNEL_PRIVATE` undefined so the exported `MALLOC`/`FREE` and `IOMalloc`
+remain visible, and do not put the toolchain's iOS `TargetConditionals.h` on the
+include path or `APPLE_KEXT_VTABLE_PADDING` becomes 0 and every vtable is
+rejected.
+
+### Debug logging is compiled out
+
+`config/MASTER` sets `CONFIG_NO_KPRINTF_STRINGS`, which maps `kprintf()` to a
+no-op for `KERNEL_PRIVATE` code, so ext4's `E4LOG` lines never appear. Redefining
+that macro for the kext build brings them back but changes the surrounding
+header tier enough to crash the kext later in boot, so it is not done. The mount
+is proved by the zeroed-image control above.
 
 
 ## Order of work
@@ -178,9 +281,13 @@ more than one kext and exercise dependency ordering between them.
    BSD boot is self-contained.
 2. ~~Prove the booter kext path with a codeless kext~~: done, see layer 3.
 3. ~~Prove KXLD end-to-end with an executable kext~~: done, see layer 3.
-4. Provide a booter kext that publishes an `IOMedia` root device, so the
-   kernel leaves the root-device match; then grow the driver set. Most drivers
-   can start as in-kernel code (`PearPlatformExpert`, `PearCPU`) and move to
-   kexts once the booter path is reliable.
-5. Only then consider kernel collections, and only if boot-time kext loading
+4. ~~Mount a root filesystem from the RAM disk~~: done, see layer 3b. The real
+   IOStorageFamily and ext4 kexts load as booter kexts and the kernel mounts
+   `md0`; a zeroed image fails with `cannot mount root, errno = 19`, which
+   proves ext4 is doing the mount.
+5. Boot an `init` from that filesystem: put a userland (or a minimal pearOS
+   `init`) in the root image, then grow the driver set. Most drivers can start
+   as in-kernel code (`PearPlatformExpert`, `PearCPU`) and move to kexts once
+   the booter path is reliable.
+6. Only then consider kernel collections, and only if boot-time kext loading
    becomes the bottleneck.

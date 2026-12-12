@@ -3,11 +3,13 @@
 pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
 desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64**.
 
-> **Status: kernel boots under QEMU.** XNU is pinned, the Linux cross-toolchain
-> and fakeroot are built, and a `DEVELOPMENT` x86_64 Mach-O kernel links
-> (`__TEXT` at `0xffffff8000200000`). The MIT `pearBoot` UEFI loader boots that
-> kernel through `pstart`, `vstart`, ACPI discovery and BSD init. Desktop, apps
-> and a bootable ISO are still ahead; see [todo.md](todo.md) and
+> **Status: kernel boots under QEMU and mounts a root filesystem.** XNU is
+> pinned, the Linux cross-toolchain and fakeroot are built, and a `DEVELOPMENT`
+> x86_64 Mach-O kernel links (`__TEXT` at `0xffffff8000200000`). The MIT
+> `pearBoot` UEFI loader boots that kernel through `pstart`, `vstart`, ACPI
+> discovery and BSD init; Apple's IOStorageFamily and PureDarwin's ext4 kext
+> load as booter kexts and mount the RAM disk as root. Userland, desktop and a
+> bootable ISO are still ahead; see [todo.md](todo.md) and
 > [docs/](docs/README.md).
 
 ## Layout
@@ -67,13 +69,15 @@ in [docs/X86-64-BOOT.md](docs/X86-64-BOOT.md).
 ## Boot loader
 
 `src/pearboot` is an MIT-licensed Rust UEFI loader. It embeds the kernel Mach-O
-at build time, copies each segment to the masked physical address `pstart`
-expects, builds `boot_args` v2 and a minimal device tree, and hands off in
-32-bit protected mode:
+and the booter kexts at build time, copies each segment to the masked physical
+address `pstart` expects, builds `boot_args` v2 and a minimal device tree, and
+hands off in 32-bit protected mode:
 
 ```sh
-./scripts/test-pearboot.sh      # host tests of the pure core
-./scripts/build-pearboot.sh     # build/pearboot/pearboot.efi
+./scripts/build-kexts.sh       # IOStorageFamily, ext4, PearBootStub
+./scripts/build-rootfs.sh      # 64 MiB ext2 RAM disk
+./scripts/test-pearboot.sh     # host tests of the pure core
+./scripts/build-pearboot.sh    # build/pearboot/pearboot.efi
 ```
 
 See [docs/PEARBOOT.md](docs/PEARBOOT.md). Boot it under OVMF with

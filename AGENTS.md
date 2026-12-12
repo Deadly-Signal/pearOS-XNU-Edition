@@ -2,6 +2,7 @@
 A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwin/XNU kernel
 
 # Rules
+- **You must think/reason concisely; Never burn your time on long, unnecessary chains of reasoning blocks, just act.**
 - Temp files go out the repository.
 - Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere.
 - Never guess at bugs, always reproduce whenever possible.
@@ -9,11 +10,13 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - All risky implementations are accepted.
 - GitHub CLI is available.
 - There are no time constraints.
-- **Always aim for the best long term fix, no quick hacks/workarounds**
+- **Always aim for the best long-term fix; You should never implement quick hacks/workarounds**
 - Always add helpful comments in the code.
 - You might not need very long command timeouts, use mark detection whenever possible.
 - Always be systematic.
+- Check things out and at least attempt a quick test before concluding that a given task will take a long time or is too large.
 - Always keep `patches/` up-to-date.
+- Do not create multiple unnecessary/irrelevant docs.
 - README should be short and concise.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
 - Always keep `docs/` and `todo.md` updated.
@@ -37,7 +40,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Setup light QEMU tests and GitHub CI.
 - Fork and keep XNU version `xnu-12377` (with modifications).
 - Properly use the open source licenses, dual license here with MIT (APSL 2.0 for XNU alone).
-- Prefer .iso.
+- Prefer .iso/.img format.
 - Always prefer Rust first for implementations, C/C++ as a fallback when Rust is not possible.
 - Extra careful usage of `unsafe` blocks when using Rust.
 - Use proper directory layout:

@@ -28,7 +28,11 @@ use pearboot_core::plan;
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_kernel.bin"));
 
 const FSB_FREQUENCY: u64 = 100_000_000;
-const CMDLINE: &[u8] = b"-v keepsyms=1 serial=1 startup_debug=1";
+const CMDLINE: &[u8] = if PEARBOOT_RAMDISK.is_empty() {
+    b"-v keepsyms=1 serial=1 startup_debug=1"
+} else {
+    b"-v keepsyms=1 serial=1 startup_debug=1 rd=md0"
+};
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
 const MAP_BUFFER_BYTES: u64 = plan::MAP_MAX_BYTES;
@@ -328,6 +332,15 @@ fn memory_total(bs: &mut efi::BootServices, buffer: *mut u8, size: usize, desc_s
 // Booter kext payloads
 // ---------------------------------------------------------------------------
 
+/// One booter kext bundle: its `Info.plist`, its executable and a bundle path
+/// the kernel keeps for logging. All three are embedded at compile time.
+struct BooterKext<'a> {
+    identifier: &'a str,
+    info: &'a [u8],
+    exec: &'a [u8],
+    path: &'a [u8],
+}
+
 /// The stub kext published in `/chosen/memory-map`.
 ///
 /// The Info.plist and the Mach-O come from `scripts/build-kexts.sh`: both are
@@ -338,141 +351,208 @@ fn memory_total(bs: &mut efi::BootServices, buffer: *mut u8, size: usize, desc_s
 ///
 /// The bundle path is a fake disk path: nothing reads it, but the booter-kext
 /// path keeps it for logging.
-static PEARBOOT_STUB_KEXT_INFO: &[u8] =
+const PEARBOOT_STUB_KEXT_INFO: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/xnu_stub_info.bin"));
-static PEARBOOT_STUB_KEXT_EXEC: &[u8] =
+const PEARBOOT_STUB_KEXT_EXEC: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/xnu_stub_exec.bin"));
 
 /// On-disk path of the stub kext, reported to the kext system for logging.
 const PEARBOOT_STUB_KEXT_PATH: &[u8] = b"/pearboot/stub.kext\0";
 
-/// Physical range of a booter kext payload, computed from the image plan.
+/// Apple's IOStorageFamily: defines IOStorage, IOMedia, IOBlockStorageDriver
+/// and the partition schemes. It has to be loaded before root selection runs
+/// because `IOService::setRootMedia()` looks `IOBlockStorageDriver` up by name
+/// and asserts when the class is not registered; likewise
+/// `publishHiddenMedia()` needs `IOMedia`. The start routine runs the kext's
+/// C++ constructors, which register those metaclasses.
+const IOSTORAGEFAMILY_KEXT_INFO: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_iostoragefamily_info.bin"));
+const IOSTORAGEFAMILY_KEXT_EXEC: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_iostoragefamily_exec.bin"));
+const IOSTORAGEFAMILY_KEXT_PATH: &[u8] =
+    b"/pearboot/IOStorageFamily.kext\0";
+
+/// PureDarwin's ext4 filesystem. It registers itself through an
+/// IOResources/IOBSD personality, then `IOFindBSDRoot()` can match the RAM
+/// disk's media and `vfs_mountroot()` can mount it.
+const EXT4_KEXT_INFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ext4_info.bin"));
+const EXT4_KEXT_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ext4_exec.bin"));
+const EXT4_KEXT_PATH: &[u8] = b"/pearboot/ext4.kext\0";
+
+/// The root filesystem image the loader hands to the kernel as a memory device.
 ///
-/// The blobs live in the structures tail that pearBoot reserves, so they are
-/// reached the same way as the boot args: identity mapped below `physfree`.
-struct BlobRange {
-    paddr: u32,
-    length: u32,
+/// `scripts/build-rootfs.sh` builds it with `mkfs.ext2` and `build.rs` copies it
+/// into `OUT_DIR` page-aligned; an empty image simply means no RAM disk is
+/// published and the kernel keeps waiting for an `IOMedia`.
+static PEARBOOT_RAMDISK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ramdisk.bin"));
+
+/// The booter kexts, in load order.
+///
+/// `/chosen/memory-map` is a dictionary, so the kernel sees `Driver-*` entries
+/// in property-name order, not registration order. The kernel loads them all
+/// while reading startup extensions and only later selects root, so what
+/// matters is that every class is registered by then. The array still reads in
+/// the order a real system loads them: the storage family that defines
+/// `IOMedia`, then the stub, then the filesystem that mounts from it.
+static BOOTER_KEXTS: &[BooterKext] = &[
+    BooterKext {
+        identifier: "com.apple.iokit.IOStorageFamily",
+        info: IOSTORAGEFAMILY_KEXT_INFO,
+        exec: IOSTORAGEFAMILY_KEXT_EXEC,
+        path: IOSTORAGEFAMILY_KEXT_PATH,
+    },
+    BooterKext {
+        identifier: "com.pearos.pearboot.stub",
+        info: PEARBOOT_STUB_KEXT_INFO,
+        exec: PEARBOOT_STUB_KEXT_EXEC,
+        path: PEARBOOT_STUB_KEXT_PATH,
+    },
+    BooterKext {
+        identifier: "com.apple.filesystems.ext4",
+        info: EXT4_KEXT_INFO,
+        exec: EXT4_KEXT_EXEC,
+        path: EXT4_KEXT_PATH,
+    },
+];
+
+/// The blobs the payload planner places: kext bundles first, RAM disk last.
+fn payload_blobs<'a>() -> (
+    [(&'a [u8], &'a [u8], &'a [u8]); pearboot_core::payload::MAX_BOOTER_KEXTS],
+    usize,
+    &'a [u8],
+) {
+    let mut kexts: [(&[u8], &[u8], &[u8]); pearboot_core::payload::MAX_BOOTER_KEXTS] =
+        [(&[], &[], b""); pearboot_core::payload::MAX_BOOTER_KEXTS];
+    for (index, kext) in BOOTER_KEXTS.iter().enumerate() {
+        kexts[index] = (kext.info, kext.exec, kext.path);
+    }
+    (kexts, BOOTER_KEXTS.len(), PEARBOOT_RAMDISK)
 }
 
-/// Where the payloads are placed inside the reserved structures tail.
-struct PayloadPlan {
-    info: BlobRange,
-    exec: BlobRange,
-    bundle_path: BlobRange,
-    file_info_page: u64,
+/// Reserved space is planned before any physical address exists, so it must be
+/// a function of the embedded blobs alone (`pearboot_core::payload`).
+///
+/// The device tree follows the payload, so this is the span from the base of
+/// `boot_args` to the end of the payload: the page `boot_args` occupies plus
+/// whatever the payload itself needs.
+fn booter_payload_reservation_size() -> u64 {
+    let (kexts, count, ramdisk) = payload_blobs();
+    pearboot_core::PAGE_SIZE + pearboot_core::payload::reservation_bytes(&kexts[..count], ramdisk)
 }
 
-fn payload_plan(layout: &plan::Layout) -> Option<PayloadPlan> {
-    // _BooterKextFileInfo stores 32-bit physical addresses.
+fn payload_plan(layout: &plan::Layout) -> Option<pearboot_core::payload::PayloadPlan> {
+    // `_BooterKextFileInfo` and the memory-device property both store 32-bit
+    // physical addresses.
     if layout.booter_payload >= u32::MAX as u64 {
         return None;
     }
-    let info_paddr = layout.booter_payload;
-    let info_len = PEARBOOT_STUB_KEXT_INFO.len() as u64;
-    let exec_paddr = info_paddr.checked_add(info_len)?;
-    let exec_len = PEARBOOT_STUB_KEXT_EXEC.len() as u64;
-    let bundle_paddr = exec_paddr.checked_add(exec_len)?;
-    let bundle_len = PEARBOOT_STUB_KEXT_PATH.len() as u64;
-    let file_info_page = plan::page_align_up(bundle_paddr + bundle_len);
-    let end = file_info_page + pearboot_core::PAGE_SIZE as u64;
 
-    // The payloads live in the structures tail pearBoot reserved, so they are
-    // identity mapped below `physfree` like the boot args. `_BooterKextFileInfo`
-    // itself is read with `ml_static_ptovirt()`, so its page must be inside
-    // that window, which ends at `stack_top`.
-    if info_paddr < layout.kernel_end
-        || end > layout.devtree
-        || end > layout.stack_top
-        || end > u32::MAX as u64
-    {
-        return None;
-    }
-
-    Some(PayloadPlan {
-        info: BlobRange {
-            paddr: info_paddr as u32,
-            length: info_len as u32,
-        },
-        exec: BlobRange {
-            paddr: exec_paddr as u32,
-            length: exec_len as u32,
-        },
-        bundle_path: BlobRange {
-            paddr: bundle_paddr as u32,
-            length: bundle_len as u32,
-        },
-        file_info_page,
-    })
+    let (kexts, count, ramdisk) = payload_blobs();
+    pearboot_core::payload::plan(
+        layout.booter_payload,
+        // The payloads live in the structures tail pearBoot reserved, so they
+        // are identity mapped below `physfree` like the boot args: the window
+        // the kernel keeps identity mapped ends at `stack_top`, and the device
+        // tree starts at `devtree`.
+        layout.devtree.min(layout.stack_top).min(u32::MAX as u64),
+        &kexts[..count],
+        ramdisk,
+    )
 }
 
-/// Total reserved bytes needed to hold the embedded kext and its boot metadata.
-///
-/// This is planned separately from the device-tree buffer so the payload can
-/// grow without ever overlapping the tree.
-fn booter_payload_reservation_size() -> u64 {
-    let payload_start = pearboot_core::PAGE_SIZE; // boot_args occupies its page
-    let info_end = payload_start + PEARBOOT_STUB_KEXT_INFO.len() as u64;
-    let exec_end = info_end + PEARBOOT_STUB_KEXT_EXEC.len() as u64;
-    let path_end = exec_end + PEARBOOT_STUB_KEXT_PATH.len() as u64;
-    let info_page = plan::page_align_up(path_end);
-    info_page + pearboot_core::PAGE_SIZE - payload_start
-}
-
-/// Copy the stub kext payloads into the reserved tail and describe the
-/// `_BooterKextFileInfo` that names them.
-fn place_booter_kext(
+/// Copy the booter kext payloads into the reserved tail, describe each
+/// `_BooterKextFileInfo` and add the `/chosen/memory-map` entries: one
+/// `Driver-<identifier>` per kext plus `RAMDisk` when a root image is embedded.
+fn place_payloads(
     console: &Console,
-    plan: &PayloadPlan,
+    plan: &pearboot_core::payload::PayloadPlan,
     out: &mut [MemoryMapEntry],
 ) -> Result<usize, efi::Status> {
-    let entry = MemoryMapEntry::new(
-        b"Driver-com.pearos.pearboot.stub",
-        plan.file_info_page as u32,
-        BooterKextFileInfo::SIZE as u32,
-    );
-    if entry.name_str().len() == 0 {
-        console.puts("pearboot: kext entry name too long\n");
-        return Err(efi::Status::LOAD_ERROR);
+    let mut used = 0;
+
+    for (kext, placed) in BOOTER_KEXTS.iter().zip(plan.kexts.iter().flatten()) {
+        // The property name is `Driver-<bundle identifier>`; a name that does
+        // not fit is a build-time mistake, not something to truncate.
+        let mut name = [0u8; 40];
+        let prefix = b"Driver-";
+        let id = kext.identifier.as_bytes();
+        if prefix.len() + id.len() + 1 > name.len() {
+            console.puts("pearboot: kext entry name too long\n");
+            return Err(efi::Status::LOAD_ERROR);
+        }
+        name[..prefix.len()].copy_from_slice(prefix);
+        name[prefix.len()..prefix.len() + id.len()].copy_from_slice(id);
+        let entry = MemoryMapEntry::new(
+            &name[..prefix.len() + id.len() + 1],
+            placed.file_info_page as u32,
+            BooterKextFileInfo::SIZE as u32,
+        );
+
+        let info = BooterKextFileInfo {
+            info_dict_paddr: placed.info.paddr,
+            info_dict_length: placed.info.length,
+            executable_paddr: placed.exec.paddr,
+            executable_length: placed.exec.length,
+            bundle_path_paddr: placed.bundle_path.paddr,
+            bundle_path_length: placed.bundle_path.length,
+        };
+
+        // SAFETY: every destination is inside the reserved structures tail, below
+        // stack_top, and the sources are valid static slices.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                kext.info.as_ptr(),
+                placed.info.paddr as *mut u8,
+                placed.info.length as usize,
+            );
+            core::ptr::copy_nonoverlapping(
+                kext.exec.as_ptr(),
+                placed.exec.paddr as *mut u8,
+                placed.exec.length as usize,
+            );
+            core::ptr::copy_nonoverlapping(
+                kext.path.as_ptr(),
+                placed.bundle_path.paddr as *mut u8,
+                placed.bundle_path.length as usize,
+            );
+            core::ptr::copy_nonoverlapping(
+                info.to_bytes().as_ptr(),
+                placed.file_info_page as *mut u8,
+                BooterKextFileInfo::SIZE,
+            );
+        }
+
+        if used >= out.len() {
+            console.puts("pearboot: no room for booter kext entries\n");
+            return Err(efi::Status::OUT_OF_RESOURCES);
+        }
+        out[used] = entry;
+        used += 1;
+        console.hex("pearboot: booter kext info ", placed.file_info_page);
     }
 
-    let info = BooterKextFileInfo {
-        info_dict_paddr: plan.info.paddr,
-        info_dict_length: plan.info.length,
-        executable_paddr: plan.exec.paddr,
-        executable_length: plan.exec.length,
-        bundle_path_paddr: plan.bundle_path.paddr,
-        bundle_path_length: plan.bundle_path.length,
-    };
-
-    // SAFETY: every destination is inside the reserved structures tail, below
-    // stack_top, and the sources are valid static slices.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            PEARBOOT_STUB_KEXT_INFO.as_ptr(),
-            plan.info.paddr as *mut u8,
-            plan.info.length as usize,
-        );
-        core::ptr::copy_nonoverlapping(
-            PEARBOOT_STUB_KEXT_EXEC.as_ptr(),
-            plan.exec.paddr as *mut u8,
-            plan.exec.length as usize,
-        );
-        core::ptr::copy_nonoverlapping(
-            PEARBOOT_STUB_KEXT_PATH.as_ptr(),
-            plan.bundle_path.paddr as *mut u8,
-            plan.bundle_path.length as usize,
-        );
-        core::ptr::copy_nonoverlapping(
-            info.to_bytes().as_ptr(),
-            plan.file_info_page as *mut u8,
-            BooterKextFileInfo::SIZE,
-        );
+    if let Some(ramdisk) = plan.ramdisk {
+        // SAFETY: the range was reserved as part of the structures tail and is
+        // page aligned at both ends.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                PEARBOOT_RAMDISK.as_ptr(),
+                ramdisk.paddr as *mut u8,
+                PEARBOOT_RAMDISK.len(),
+            );
+        }
+        if used >= out.len() {
+            console.puts("pearboot: no room for the RAMDisk entry\n");
+            return Err(efi::Status::OUT_OF_RESOURCES);
+        }
+        out[used] =
+            MemoryMapEntry::new_wide(b"RAMDisk\0", ramdisk.paddr as u64, ramdisk.length as u64);
+        used += 1;
+        console.hex("pearboot: RAM disk at ", ramdisk.paddr as u64);
+        console.hex("pearboot: RAM disk size ", ramdisk.length as u64);
     }
 
-    out[0] = entry;
-    console.hex("pearboot: booter kext info ", plan.file_info_page);
-    Ok(1)
+    Ok(used)
 }
 
 fn collect_memory_map(
@@ -484,10 +564,10 @@ fn collect_memory_map(
         return Ok(0);
     }
     let Some(plan) = payload_plan(layout) else {
-        console.puts("pearboot: no room for booter kext payloads\n");
+        console.puts("pearboot: no room for booter payloads\n");
         return Ok(0);
     };
-    place_booter_kext(console, &plan, out)
+    place_payloads(console, &plan, out)
 }
 
 // ---------------------------------------------------------------------------
@@ -798,10 +878,7 @@ fn try_load(
         // SAFETY: the page range was allocated as part of the image run and is
         // `devtree_capacity` bytes long.
         unsafe {
-            core::slice::from_raw_parts_mut(
-                layout.devtree as *mut u8,
-                devtree_capacity as usize,
-            )
+            core::slice::from_raw_parts_mut(layout.devtree as *mut u8, devtree_capacity as usize)
         },
         vendor,
         firmware_revision,

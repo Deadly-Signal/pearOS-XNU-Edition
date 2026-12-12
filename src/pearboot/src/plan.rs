@@ -86,14 +86,17 @@ pub fn page_align_up(v: u64) -> u64 {
 
 /// Compute the segment run and the addresses pearBoot will hand to XNU.
 ///
-/// `booter_payload_size`, `devtree_size` and `memory_map_size` are the sizes of
-/// the structures placed after the boot-args page; each is rounded up to a
-/// page. Keeping payloads in their own range prevents an executable kext from
-/// overlapping the device tree.
+/// `booter_payload_size` and `memory_map_size` are the sizes of the structures
+/// placed after the boot-args page; each is rounded up to a page. Keeping
+/// payloads in their own range prevents an executable kext from overlapping the
+/// device tree.
+///
+/// The device tree follows the payload, so it needs no place of its own here;
+/// callers reserve its maximum by making `booter_payload_size` cover it.
 pub fn plan(
     macho: &MachO<'_>,
     booter_payload_size: u64,
-    devtree_size: u64,
+    _devtree_size: u64,
     memory_map_size: u64,
 ) -> Result<Layout, Error> {
     let mut start = u64::MAX;

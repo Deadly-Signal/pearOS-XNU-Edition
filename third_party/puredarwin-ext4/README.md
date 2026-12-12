@@ -1,0 +1,36 @@
+# PureDarwin ext4 (vendored)
+
+PureDarwin's read-write ext4 filesystem driver for XNU, taken from
+<https://github.com/PureDarwin/PureDarwin/tree/main/src/Kernel/Extensions/ext4>
+(upstream commit `0e59641d2b3c676192195c5d7a1b332f41ff1288`).
+
+Vendored files are the directory's `*.c`, `*.h`, `*.cpp`, `Info.plist` and
+`CMakeLists.txt`. `macos/` is not vendored: it is an out-of-tree loader shim for
+a different, higher KPI version (`20.0`); this kernel synthesises `12.0`
+components and `Info.plist` already declares `12.0`.
+
+Upstream has no per-directory license file; the sources carry no license header
+and `Info.plist` credits "PureDarwin Project". `LICENSE.txt` therefore records
+the PureDarwin Project's BSD-2-Clause terms (the text PureDarwin itself
+distributes); keep it with the sources when redistributing. `README.md` here is
+pearOS's note.
+
+### Local changes
+
+**None to the sources.** Every `.c`/`.h`/`.cpp` is byte-identical to upstream.
+The bundle needs a `_kmod_info` that a kernel-collection build provides from
+`__PRELINK_INFO`, so `src/kexts/ext4/glue.cpp` adds the `KMOD_EXPLICIT_DECL`.
+Build flags live in `scripts/build-kexts.sh`.
+
+`E4LOG` is compiled out: the kernel config sets `CONFIG_NO_KPRINTF_STRINGS`,
+which maps `kprintf()` to a no-op for `KERNEL_PRIVATE` code. The driver is still
+the one mounting the image; see `docs/KEXT-SUPPORT.md` for the evidence.
+
+## How it gets mounted
+
+`Info.plist` gives the kext an `IOResources`/`IOBSD` personality, so the
+IOCatalogue requests and starts it once BSD is up. `ext4_iokit.cpp`'s
+`org_puredarwin_filesystems_ext4::start()` calls `ext4_vfs_register()`, which
+calls `vfs_fsadd()` with `VFS_TBLCANMOUNTROOT`; `vfs_mountroot()` then tries
+ext4 for the root. `CMakeLists.txt` is kept for reference but the pearOS build
+does not use it.

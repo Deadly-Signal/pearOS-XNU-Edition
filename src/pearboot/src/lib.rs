@@ -9,6 +9,7 @@ pub mod bootargs;
 pub mod clock;
 pub mod devtree;
 pub mod macho;
+pub mod payload;
 pub mod plan;
 
 pub const PAGE_SIZE: u64 = 4096;

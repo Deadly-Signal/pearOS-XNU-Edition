@@ -13,7 +13,9 @@ components under their own terms.
 | Code imported from pearOS BSD | **BSD-2-Clause** | MIT-compatible; keep the original copyright notice. |
 | External toolchain, cctools, MIG, libdispatch, lzfse | their own licenses | Do not vendor without recording the license. |
 | `third_party/trustcache/` | **APSL 2.0** | XNU's `EXTERNAL_HEADERS/TrustCache` from Apple, needed by the kernel build. |
-| `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces with no open-source release. |
+| `third_party/IOStorageFamily/` | **APSL 2.0** | Apple's I/O Kit storage family (`IOStorageFamily-337.100.1`), built as a booter kext. See its `APPLE_LICENSE`. |
+| `third_party/puredarwin-ext4/` | **BSD-2-Clause** | PureDarwin's ext4 kext, built as a booter kext. See its `LICENSE.txt`. |
+| `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces (and `TargetConditionals.h`) with no open-source release. |
 | `src/pearboot/` Rust crate `r-efi` 5.3.0 | **MIT OR Apache-2.0 OR LGPL-2.1-or-later** | UEFI protocol/table definitions only; pinned in `Cargo.lock`. pearBoot is MIT. |
 
 The rule from the project brief is: **dual license, with APSL 2.0 for XNU

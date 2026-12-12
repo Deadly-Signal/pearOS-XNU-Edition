@@ -7,11 +7,13 @@ computing the entry point, but `do_load()` writes each segment to
 `ctx->offset + hdr->vmaddr` with the **unmasked** `0xffffff8000…` address. The
 copy lands in unmapped memory and faults inside the loader before `pstart`.
 
-> **Status:** the loader boots the real kernel into BSD init. `pstart` runs in
-> 32-bit protected mode, `vstart` parses `boot_args`, ACPI is found through the
-> pinned EFI tables, the kernel reaches the zone allocator and the kext
-> subsystem, and it stops in userland waiting for a root device (no commpage or
-> timer panic). See [BUILD-LOG.md](BUILD-LOG.md) for the current serial log.
+> **Status:** the loader boots the real kernel into BSD init and mounts the
+> ext2 RAM disk as root. `pstart` runs in 32-bit protected mode, `vstart` parses
+> `boot_args`, ACPI is found through the pinned EFI tables, the kernel reaches
+> the zone allocator and the kext subsystem, Apple's IOStorageFamily and
+> PureDarwin's ext4 kext load as booter kexts, and `md0` mounts. Boot then
+> stops in `load_init_program` because the image carries no `/sbin/launchd`.
+> See [BUILD-LOG.md](BUILD-LOG.md) for the current serial log.
 
 ## What it does
 
@@ -43,8 +45,10 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
    `/efi/platform/InitialTSC`, `/efi/configuration-table/<GUID>` with
    `alias = ACPI_20`, and `/efi/runtime-services/table`. String values include
    their NUL terminator: XNU compares node names with `strcmp`.
-   `/chosen/memory-map` carries the booter payloads: today a single codeless
-   `Driver-com.pearos.pearboot.stub` kext (see [KEXT-SUPPORT.md](KEXT-SUPPORT.md)).
+   `/chosen/memory-map` carries the booter payloads: one `Driver-<bundle id>`
+   entry per kext (`IOStorageFamily`, the stub, `ext4`) plus `RAMDisk` when a
+   root image is embedded, and `rd=md0` is appended to the command line (see
+   [KEXT-SUPPORT.md](KEXT-SUPPORT.md) layer 3b).
    The measured clocks are what XNU turns into every timer conversion: virtual
    firmware reports a nominal 100 MHz FSB even though the TSC runs at about
    2.5 GHz and QEMU's LAPIC timer counts nanoseconds. Only properties whose
@@ -86,19 +90,23 @@ src/pearboot/
 
 ```sh
 scripts/build-xnu.sh             # produces the Mach-O to embed
+scripts/build-kexts.sh           # build/kexts/{IOStorageFamily,ext4,PearBootStub}.kext
+scripts/build-rootfs.sh          # build/kexts/ramdisk.ext4
 scripts/test-pearboot.sh         # host tests of the pure core
-scripts/build-pearboot.sh        # build/xnu/pearboot/pearboot.efi
+scripts/build-pearboot.sh        # build/pearboot/pearboot.efi
 ```
 
-`scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi` (24 MB,
-because the kernel is embedded). It requires the Rust target
-`x86_64-unknown-uefi` (`rustup target add x86_64-unknown-uefi`).
+`scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi` (the kernel and
+the kexts are embedded). It requires the Rust target `x86_64-unknown-uefi`
+(`rustup target add x86_64-unknown-uefi`).
 
 Environment:
 
 | Variable | Meaning |
 | --- | --- |
 | `PEARBOOT_KERNEL` | kernel Mach-O to embed |
+| `PEARBOOT_KEXT_DIR` | directory holding the `.kext` bundles to embed |
+| `PEARBOOT_ROOTFS` | RAM-disk image to embed (default `build/kexts/ramdisk.ext4`) |
 | `CARGO_TARGET_DIR` | cargo build directory |
 
 ## Next steps (boot pass)

@@ -416,3 +416,138 @@ fn devtree_buffer_too_small_is_error() {
     let mut buf = [0u8; 16];
     assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], &[], 0).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Booter payload layout
+// ---------------------------------------------------------------------------
+
+use pearboot_core::payload;
+
+fn stub_blobs() -> ([u8; 300], [u8; 4096], &'static [u8]) {
+    ([0u8; 300], [1u8; 4096], b"/pearboot/stub.kext\0")
+}
+
+#[test]
+fn payload_places_blobs_back_to_back() {
+    let (info, exec, path) = stub_blobs();
+    let plan =
+        payload::plan(0x20_0000, u64::MAX, &[(&info[..], &exec[..], path)], &[]).expect("plan");
+
+    let kext = plan.kexts[0].expect("the one kext is placed");
+    assert_eq!(plan.kext_count(), 1);
+    assert_eq!(plan.entry_count(), 1, "no RAM disk means one entry");
+
+    // Blobs follow each other exactly; the descriptor page is page aligned.
+    assert_eq!(kext.info.paddr, 0x20_0000);
+    assert_eq!(kext.info.length, 300);
+    assert_eq!(kext.exec.paddr, 0x20_0000 + 300);
+    assert_eq!(kext.exec.length, 4096);
+    assert_eq!(kext.bundle_path.paddr, 0x20_0000 + 300 + 4096);
+    assert_eq!(kext.bundle_path.length as usize, path.len());
+    assert!(kext.file_info_page.is_multiple_of(payload::PAGE_SIZE));
+    assert!(kext.file_info_page >= 0x20_0000 + 300 + 4096 + path.len() as u64);
+    assert!(
+        kext.end.is_multiple_of(payload::PAGE_SIZE),
+        "the cursor moves past the page"
+    );
+}
+
+#[test]
+fn payload_reservation_matches_the_plan() {
+    let (info, exec, path) = stub_blobs();
+    let kexts = [(&info[..], &exec[..], path)];
+
+    for ramdisk in [0usize, 1, 4095, 4096, 64 * 1024 * 1024] {
+        let image = vec![0u8; ramdisk];
+        let reserved = payload::reservation_bytes(&kexts, &image);
+        // The plan starts at its own base, so the span it occupies must equal
+        // what was reserved for it — that is the whole point of computing both.
+        let plan = payload::plan(0, u64::MAX, &kexts, &image).expect("plan");
+        assert_eq!(plan.reserved_bytes(), reserved, "ramdisk of {ramdisk} bytes");
+    }
+}
+
+#[test]
+fn payload_ram_disk_is_page_aligned_end_to_end() {
+    let (info, exec, path) = stub_blobs();
+    let kexts = [(&info[..], &exec[..], path)];
+
+    // `mdevadd()` shifts both the base and the size right by 12, so an
+    // unaligned image has to be rounded up, not rejected.
+    let plan = payload::plan(0x20_0000, u64::MAX, &kexts, &[0u8; 5000]).expect("plan");
+    let ramdisk = plan.ramdisk.expect("RAM disk is published");
+    assert!(u64::from(ramdisk.paddr).is_multiple_of(payload::PAGE_SIZE));
+    assert_eq!(u64::from(ramdisk.length), payload::page_align_up(5000));
+    assert_eq!(plan.entry_count(), 2);
+
+    // An empty image publishes no entry at all.
+    let plan = payload::plan(0x20_0000, u64::MAX, &kexts, &[]).expect("plan");
+    assert!(plan.ramdisk.is_none());
+    assert_eq!(plan.entry_count(), 1);
+}
+
+#[test]
+fn payload_rejects_what_does_not_fit() {
+    let (info, exec, path) = stub_blobs();
+    let kexts = [(&info[..], &exec[..], path)];
+
+    // A base above the 32-bit physical range the kext descriptor can name.
+    assert!(payload::plan(u32::MAX as u64 + 1, u64::MAX, &kexts, &[]).is_none());
+    // A limit that cuts the payload short.
+    assert!(payload::plan(0x20_0000, 0x20_1000, &kexts, &[]).is_none());
+    // A base above the limit.
+    assert!(payload::plan(0x20_0000, 0x20_0000, &kexts, &[]).is_none());
+    // More kexts than the fixed table holds.
+    let one = (&info[..], &exec[..], path);
+    let many: [(&[u8], &[u8], &[u8]); payload::MAX_BOOTER_KEXTS + 1] =
+        [one; payload::MAX_BOOTER_KEXTS + 1];
+    assert!(payload::plan(0x20_0000, u64::MAX, &many, &[]).is_none());
+}
+
+#[test]
+fn payload_spreads_several_kexts_without_overlap() {
+    let (a_info, a_exec, _) = stub_blobs();
+    let (b_info, b_exec, _) = stub_blobs();
+    let image = [0u8; 8192];
+    let plan = payload::plan(
+        0x30_0000,
+        u64::MAX,
+        &[
+            (&a_info[..], &a_exec[..], b"/a.kext\0"),
+            (&b_info[..], &b_exec[..], b"/b.kext\0"),
+        ],
+        &image,
+    )
+    .expect("plan");
+
+    assert_eq!(plan.kext_count(), 2);
+    assert_eq!(plan.entry_count(), 3);
+    let first = plan.kexts[0].expect("first");
+    let second = plan.kexts[1].expect("second");
+    assert!(first.end <= second.info.paddr as u64);
+    assert!(second.end <= plan.ramdisk.expect("RAM disk").paddr as u64);
+}
+
+#[test]
+fn payload_holds_the_real_booter_kext_set() {
+    // Three real bundles (the stub, IOStorageFamily and ext4) plus the root
+    // image is what the loader publishes; the planning table is fixed, so keep
+    // a check that the set fits it and stays inside the 32-bit range the
+    // kernel's `_BooterKextFileInfo` can name.
+    let (info, exec, path) = stub_blobs();
+    let one = (&info[..], &exec[..], path);
+    let kexts: [(&[u8], &[u8], &[u8]); 3] = [one, one, one];
+    assert!(kexts.len() <= payload::MAX_BOOTER_KEXTS);
+
+    let image = [0x11u8; 4096];
+    let plan = payload::plan(0x20_0000, u64::MAX, &kexts, &image).expect("plan");
+    assert_eq!(plan.kext_count(), 3);
+    assert_eq!(plan.entry_count(), 4);
+
+    let mut previous_end = 0x20_0000;
+    for kext in plan.kexts.iter().flatten() {
+        assert!(kext.info.paddr as u64 >= previous_end);
+        previous_end = kext.end;
+    }
+    assert!(previous_end <= plan.ramdisk.expect("RAM disk").paddr as u64);
+}

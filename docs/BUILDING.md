@@ -115,11 +115,36 @@ otool -l build/xnu/obj/DEVELOPMENT_X86_64/kernel.development | grep -A2 'segname
 
 Expect `Mach-O 64-bit x86_64` and `__TEXT vmaddr 0xffffff8000200000`.
 
-## 6. pearBoot UEFI loader
+## 6. Kexts and root image
+
+Two real kexts are built as booter payloads and embedded in the loader:
+
+```sh
+./scripts/build-kexts.sh --force
+```
+
+This produces `build/kexts/PearBootStub.kext`,
+`build/kexts/IOStorageFamily.kext` (vendored Apple storage family) and
+`build/kexts/ext4.kext` (vendored PureDarwin ext4). Each is an
+`MH_KEXT_BUNDLE` whose undefined symbols KXLD resolves against the running
+kernel. The IOStorageFamily `Info.plist` is unifdef'd and gets the pearOS
+`PearIOStorageBootstrap` anchor at build time; the vendored sources are not
+edited. Requires the kernel build (step 4) for `EXPORT_HDRS`.
+
+The root filesystem image is a 64 MiB ext2 filesystem:
+
+```sh
+./scripts/build-rootfs.sh --force
+```
+
+`scripts/build-rootfs.sh` builds `build/kexts/ramdisk.ext4` with `mkfs.ext2` and
+populates the Darwin directory tree with `debugfs`.
+
+## 7. pearBoot UEFI loader
 
 The loader is a cargo subproject under `src/pearboot`; see
-[PEARBOOT.md](PEARBOOT.md) for the design. It embeds the kernel Mach-O, so build
-the kernel first.
+[PEARBOOT.md](PEARBOOT.md) for the design. It embeds the kernel Mach-O and the
+kext bundles from step 6, so build those first.
 
 Install the UEFI Rust target once:
 
@@ -159,7 +184,7 @@ when the artifact is absent.
 ## Clean rebuild
 
 ```sh
-rm -rf build/xnu
+rm -rf build/xnu build/kexts
 ```
 
 Then repeat from step 3. Step 1 only needs to be repeated if the toolchain or

@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# Build the RAM-disk root image the loader publishes as a memory device.
+#
+# XNU's `/chosen/memory-map` `RAMDisk` property points at a physical range that
+# `IOKitBSDInit` hands to `mdevadd()`, which makes it `/dev/md0`. With `rd=md0`
+# on the command line, `IOFindBSDRoot()` picks that device as root instead of
+# waiting for an `IOMedia`, so a filesystem driver loaded as a booter kext can
+# mount it and the kernel leaves the root-device match.
+#
+# The image is ext2: the same on-disk layout as ext4 without any ext4-only
+# features, which is the safest starting point for the first root mount. It
+# carries the directories a Darwin userland expects (/System, /usr, /private,
+# ...) so later milestones have somewhere to write.
+#
+# Usage:
+#   scripts/build-rootfs.sh [--force] [--size MB] [--no-padding]
+#
+# Environment:
+#   ROOTFS_IMAGE   output image (default: build/kexts/ramdisk.ext4)
+#   ROOTFS_SIZE_MB image size in MiB (default: 64; must be at least 32)
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+IMAGE=${ROOTFS_IMAGE:-$ROOT/build/kexts/ramdisk.ext4}
+SIZE_MB=${ROOTFS_SIZE_MB:-64}
+FORCE=0
+PAD=1
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --force) FORCE=1; shift ;;
+        --size) SIZE_MB=$2; shift 2 ;;
+        --no-padding) PAD=0; shift ;;
+        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+        *) echo "build-rootfs.sh: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [ "$SIZE_MB" -lt 32 ]; then
+    echo "build-rootfs.sh: --size must be at least 32 MiB" >&2
+    exit 2
+fi
+
+if ! command -v mkfs.ext2 >/dev/null 2>&1; then
+    echo "build-rootfs.sh: mkfs.ext2 not found (install e2fsprogs)" >&2
+    exit 1
+fi
+
+if [ -f "$IMAGE" ] && [ "$FORCE" != 1 ]; then
+    echo "==> root image already built ($IMAGE); pass --force to rebuild"
+    exit 0
+fi
+
+mkdir -p "$(dirname "$IMAGE")"
+rm -f "$IMAGE"
+
+echo "==> root image $IMAGE (${SIZE_MB} MiB, ext2)"
+
+# The RAM disk is a raw image with no partition table: `md0` is the whole
+# device, and the filesystem superblock must sit at offset 1024 of it.
+truncate -s "${SIZE_MB}M" "$IMAGE"
+
+# -b: 1 KiB blocks, the block size the ext4 kext queries from the device
+# sector size. -O: no journal (the root filesystem is read-only at first) and
+# no resizable inodes, so the layout is the oldest and best-supported one.
+mkfs.ext2 -q -F -b 1024 -I 128 -O ^resize_inode,^has_journal,^extent,^64bit \
+    -U random -L pearOS-root "$IMAGE"
+
+# Populate the directories a Darwin userland expects, so the first mount has
+# something to look for. One path, without root: `debugfs -w -f -` from
+# e2fsprogs, which is already required for mkfs.ext2. It reads a script from
+# stdin; `cd`/`mkdir` create the tree.
+#
+# e2tools is deliberately not used: `e2mkdir -P` on this image exits 0 but
+# creates nothing (it fails the same way when run by hand), so it would leave
+# a silently empty root.
+#
+# The list is ordered parents-before-children; debugfs resolves `cd /<parent>`
+# before each `mkdir <leaf>`.
+ROOTFS_DIRS=(
+    System
+    System/Library
+    System/Library/Extensions
+    dev
+    etc
+    mnt
+    private
+    private/tmp
+    private/var
+    private/var/log
+    sbin
+    tmp
+    usr
+    usr/bin
+    usr/lib
+    usr/sbin
+    var
+    var/log
+)
+
+populate_with_debugfs() {
+    {
+        # debugfs keeps the previous working directory when a `cd` fails, so
+        # reset to `/` before every step. The list is ordered so each
+        # `cd /<parent>` succeeds.
+        local path
+        for path in "${ROOTFS_DIRS[@]}"; do
+            echo "cd /"
+            if [ "${path%/*}" != "$path" ]; then
+                echo "cd /${path%/*}"
+            fi
+            echo "mkdir ${path##*/}"
+        done
+        echo "cd /"
+        # Darwin's /tmp is world-writable.
+        echo "sif /tmp mode 01777"
+    } | debugfs -w -f - "$IMAGE" >/dev/null 2>&1 || true
+}
+
+if command -v debugfs >/dev/null 2>&1; then
+    populate_with_debugfs
+    echo "   (populated directories with debugfs)"
+else
+    echo "   (debugfs not found; the image has no directories)"
+fi
+
+if [ "$PAD" = 1 ]; then
+    # The loader rounds the image up to pages anyway; doing it here keeps the
+    # published size (and therefore the planned layout) identical to the bytes
+    # that are actually copied.
+    SIZE=$(stat -c %s "$IMAGE")
+    PAGES=$(((SIZE + 4095) / 4096))
+    truncate -s "$((PAGES * 4096))" "$IMAGE"
+fi
+
+echo
+echo "root image: $IMAGE ($(stat -c %s "$IMAGE") bytes)"
+file "$IMAGE"

@@ -9,8 +9,10 @@
 #   scripts/build-pearboot.sh [--output FILE] [--target-dir DIR] [--debug]
 #
 # Environment:
-#   PEARBOOT_KERNEL   kernel Mach-O to embed
-#                     (default: build/xnu/obj/DEVELOPMENT_X86_64/kernel.development)
+#   PEARBOOT_KERNEL     kernel Mach-O to embed
+#                       (default: build/xnu/obj/DEVELOPMENT_X86_64/kernel.development)
+#   PEARBOOT_KEXT_DIR   directory holding the `.kext` bundles to embed
+#                       (default: build/kexts)
 
 set -euo pipefail
 
@@ -20,7 +22,9 @@ TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/build/pearboot/cargo}
 PROFILE=release
 PROFILE_FLAG=--release
 KERNEL=${PEARBOOT_KERNEL:-$ROOT/build/xnu/obj/DEVELOPMENT_X86_64/kernel.development}
-KEXT_BUNDLE=${PEARBOOT_STUB_KEXT:-$ROOT/build/kexts/PearBootStub.kext}
+# The loader embeds every kext bundle from this directory; the kext build is
+# only re-run when one of them is missing.
+KEXT_DIR=${PEARBOOT_KEXT_DIR:-$ROOT/build/kexts}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -53,14 +57,31 @@ if [ ! -f "$KERNEL" ]; then
     echo "build it first: scripts/build-xnu.sh" >&2
     exit 1
 fi
-if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ] && [ ! -f "$KEXT_BUNDLE/Contents/MacOS/PearBootStub" ]; then
-    "$ROOT/scripts/build-kexts.sh" >/dev/null
+# The loader embeds every booter kext, not just the stub: the build only needs
+# one of them to be missing to know scripts/build-kexts.sh has not run (or has
+# run against a stale tree).
+if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
+    for bundle_exe in PearBootStub/PearBootStub \
+                      IOStorageFamily/IOStorageFamily \
+                      ext4/ext4; do
+        if [ ! -f "$KEXT_DIR/${bundle_exe%%/*}.kext/Contents/MacOS/${bundle_exe##*/}" ]; then
+            "$ROOT/scripts/build-kexts.sh" >/dev/null
+            break
+        fi
+    done
 fi
-if [ ! -f "$KEXT_BUNDLE/Contents/Info.plist" ] || [ ! -f "$KEXT_BUNDLE/Contents/MacOS/PearBootStub" ]; then
-    echo "build-pearboot.sh: stub kext not found: $KEXT_BUNDLE" >&2
-    echo "build it first: scripts/build-kexts.sh" >&2
-    exit 1
-fi
+for bundle_exe in PearBootStub/PearBootStub \
+                  IOStorageFamily/IOStorageFamily \
+                  ext4/ext4; do
+    bundle=${bundle_exe%%/*}
+    exe=${bundle_exe##*/}
+    if [ ! -f "$KEXT_DIR/$bundle.kext/Contents/Info.plist" ] || \
+       [ ! -f "$KEXT_DIR/$bundle.kext/Contents/MacOS/$exe" ]; then
+        echo "build-pearboot.sh: kext payload missing: $KEXT_DIR/$bundle.kext" >&2
+        echo "build it first: scripts/build-kexts.sh" >&2
+        exit 1
+    fi
+done
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "build-pearboot.sh: cargo not found (install Rust)" >&2
@@ -74,7 +95,7 @@ if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-uefi; 
 fi
 
 export PEARBOOT_KERNEL=$KERNEL
-export PEARBOOT_STUB_KEXT=$KEXT_BUNDLE
+export PEARBOOT_KEXT_DIR=$KEXT_DIR
 export CARGO_TARGET_DIR=$TARGET_DIR
 
 echo "==> pearBoot ($PROFILE, kernel $KERNEL)"

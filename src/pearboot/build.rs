@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-//! Copies the built XNU Mach-O and the built stub kext into `OUT_DIR` so the
-//! loader can embed them with `include_bytes!`. No filesystem or firmware
-//! protocols are needed at boot.
+//! Copies the built XNU Mach-O, the built booter kexts and the root image into
+//! `OUT_DIR` so the loader can embed them with `include_bytes!`. No filesystem
+//! or firmware protocols are needed at boot.
 //!
-//! `PEARBOOT_KERNEL` overrides the input path; the default is the kernel
+//! `PEARBOOT_KERNEL` overrides the kernel input path; the default is the kernel
 //! produced by `scripts/build-xnu.sh`, relative to this crate's manifest
-//! directory. `PEARBOOT_STUB_KEXT` does the same for the kext bundle produced
-//! by `scripts/build-kexts.sh` (its `Contents/Info.plist` and
-//! `Contents/MacOS/PearBootStub` are what the kernel reads).
+//! directory.
+//!
+//! The booter kexts come from `scripts/build-kexts.sh`; their input roots can
+//! be overridden with `PEARBOOT_KEXT_DIR` (default `build/kexts`). Each bundle
+//! contributes its `Contents/Info.plist` and `Contents/MacOS/<Executable>`,
+//! which are exactly the two blobs the kernel's booter-kext path reads.
 //!
 //! Only the UEFI binary (`--features efi`) embeds the images, so the kernel is
 //! required exactly then. Host builds of the core library — `cargo test`, docs,
@@ -22,6 +25,42 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+/// One embedded booter kext: the bundle name and the name of the Mach-O inside
+/// `Contents/MacOS`. `CFBundleExecutable` must match the latter.
+struct KextSpec {
+    /// Bundle directory name without the `.kext` suffix, e.g. `ext4`.
+    bundle: &'static str,
+    /// `CFBundleExecutable`, which is also the Mach-O file name.
+    executable: &'static str,
+    /// Output file names for the two embedded blobs.
+    info_out: &'static str,
+    exec_out: &'static str,
+}
+
+/// The booter kext bundles to embed. Order here is irrelevant (only the output
+/// file names matter); `src/main.rs`'s `BOOTER_KEXTS` is the list the loader
+/// actually publishes.
+const KEXTS: &[KextSpec] = &[
+    KextSpec {
+        bundle: "PearBootStub",
+        executable: "PearBootStub",
+        info_out: "xnu_stub_info.bin",
+        exec_out: "xnu_stub_exec.bin",
+    },
+    KextSpec {
+        bundle: "IOStorageFamily",
+        executable: "IOStorageFamily",
+        info_out: "xnu_iostoragefamily_info.bin",
+        exec_out: "xnu_iostoragefamily_exec.bin",
+    },
+    KextSpec {
+        bundle: "ext4",
+        executable: "ext4",
+        info_out: "xnu_ext4_info.bin",
+        exec_out: "xnu_ext4_exec.bin",
+    },
+];
+
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let kernel = env::var_os("PEARBOOT_KERNEL")
@@ -29,11 +68,15 @@ fn main() {
         .unwrap_or_else(|| {
             manifest.join("../../build/xnu/obj/DEVELOPMENT_X86_64/kernel.development")
         });
-    let kext_bundle = env::var_os("PEARBOOT_STUB_KEXT")
+    let kext_dir = env::var_os("PEARBOOT_KEXT_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| manifest.join("../../build/kexts/PearBootStub.kext"));
-    let kext_info = kext_bundle.join("Contents/Info.plist");
-    let kext_exec = kext_bundle.join("Contents/MacOS/PearBootStub");
+        .unwrap_or_else(|| manifest.join("../../build/kexts"));
+    // A RAM-disk root image built by scripts/build-rootfs.sh. The loader only
+    // publishes it when it is non-empty, so a checkout without one still
+    // builds (it simply has no `rd=md0`).
+    let rootfs = env::var_os("PEARBOOT_ROOTFS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| kext_dir.join("ramdisk.ext4"));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
     // Cargo exports CARGO_FEATURE_<NAME> for every enabled feature of the
@@ -42,8 +85,9 @@ fn main() {
     let allow_missing = env::var_os("PEARBOOT_ALLOW_MISSING_KERNEL").is_some();
 
     println!("cargo:rerun-if-env-changed=PEARBOOT_KERNEL");
-    println!("cargo:rerun-if-env-changed=PEARBOOT_STUB_KEXT");
+    println!("cargo:rerun-if-env-changed=PEARBOOT_KEXT_DIR");
     println!("cargo:rerun-if-env-changed=PEARBOOT_ALLOW_MISSING_KERNEL");
+    println!("cargo:rerun-if-env-changed=PEARBOOT_ROOTFS");
     println!("cargo:rerun-if-changed={}", kernel.display());
 
     let bytes = match fs::read(&kernel) {
@@ -67,35 +111,60 @@ fn main() {
     }
     fs::write(out.join("xnu_kernel.bin"), bytes).expect("write embedded kernel");
 
-    for (path, name) in [
-        (&kext_info, "xnu_stub_info.bin"),
-        (&kext_exec, "xnu_stub_exec.bin"),
-    ] {
-        println!("cargo:rerun-if-changed={}", path.display());
-        let missing = format!(
-            "pearboot: cannot read kext payload {}: {}. Build it with \
-             scripts/build-kexts.sh or set PEARBOOT_STUB_KEXT.",
-            path.display(),
-            fs::metadata(path)
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "not a file".to_owned())
-        );
-        let payload = match fs::read(path) {
-            Ok(payload) => payload,
-            Err(_) => {
-                if embeds_kernel && !allow_missing {
-                    panic!("{missing}");
+    // The booter kexts. A missing bundle is a build-ordering mistake when the
+    // EFI image is built, and an absent optional image for a host build.
+    for spec in KEXTS {
+        let bundle = kext_dir.join(format!("{}.kext", spec.bundle));
+        let info = bundle.join("Contents/Info.plist");
+        let exec = bundle.join("Contents/MacOS").join(spec.executable);
+        for (path, name) in [(&info, spec.info_out), (&exec, spec.exec_out)] {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let missing = format!(
+                "pearboot: cannot read kext payload {}: {}. Build it with \
+                 scripts/build-kexts.sh or set PEARBOOT_KEXT_DIR.",
+                path.display(),
+                fs::metadata(path)
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "not a file".to_owned())
+            );
+            let payload = match fs::read(path) {
+                Ok(payload) => payload,
+                Err(_) => {
+                    if embeds_kernel && !allow_missing {
+                        panic!("{missing}");
+                    }
+                    Vec::new()
                 }
-                Vec::new()
-            }
-        };
-        // The loader names 32-bit physical ranges; a 4 GiB payload would also
-        // be nonsense, but fail loudly rather than truncating.
-        assert!(
-            payload.len() <= u32::MAX as usize,
-            "pearboot: embedded kext payload {name} is larger than 4 GiB"
-        );
-        fs::write(out.join(name), payload).expect("write embedded kext payload");
+            };
+            // The loader names 32-bit physical ranges; a 4 GiB payload would
+            // also be nonsense, but fail loudly rather than truncating.
+            assert!(
+                payload.len() <= u32::MAX as usize,
+                "pearboot: embedded kext payload {name} is larger than 4 GiB"
+            );
+            fs::write(out.join(name), payload).expect("write embedded kext payload");
+        }
     }
+
+    // The RAM disk is optional: a missing image produces an empty one and the
+    // loader publishes no RAMDisk entry. When it is present, the memory-device
+    // path needs it page aligned, so it is rounded up here as well.
+    println!("cargo:rerun-if-changed={}", rootfs.display());
+    let ramdisk = fs::read(&rootfs).unwrap_or_default();
+    let page = pearboot_page_size();
+    if !ramdisk.len().is_multiple_of(page) {
+        let padded = ramdisk.len().div_ceil(page) * page;
+        let mut buffer = ramdisk;
+        buffer.resize(padded, 0);
+        fs::write(out.join("xnu_ramdisk.bin"), buffer).expect("write embedded ramdisk");
+    } else {
+        fs::write(out.join("xnu_ramdisk.bin"), &ramdisk).expect("write embedded ramdisk");
+    }
+}
+
+/// Page size the loader's reservation math assumes. Keeping it out of the
+/// embedded image means the placeholder stays deterministic.
+fn pearboot_page_size() -> usize {
+    4096
 }

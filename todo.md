@@ -85,8 +85,16 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `com.apple.kpi.*` interfaces from `__LINKINFO,__symbolsets`, match the
       kext's C++ vtable ABI with the kernel, and run `PearBootStub::start()`
       on `IOResources` (see `docs/KEXT-SUPPORT.md`).
-- [ ] Publish an `IOMedia` root device from a booter kext so the kernel leaves
-      the root-device match.
+- [x] Publish an `IOMedia` root device from a booter kext so the kernel leaves
+      the root-device match: Apple's IOStorageFamily and PureDarwin's ext4 kext
+      load as booter kexts, `md0` becomes the root and the ext2 image mounts
+      (see `docs/KEXT-SUPPORT.md` layer 3b).
+  - Note: `md0` is a memory device, so the boot path never creates an
+    `IOMedia`; what the port proves is that the `IOMedia`/`IOBlockStorageDriver`
+    *classes* exist, which is what the kernel's name lookups need. A real
+    `IOMedia` provider arrives with the first block driver (virtio-blk/AHCI).
+- [x] Add a ramdisk root disk: `scripts/build-rootfs.sh` builds the ext2 image
+      and pearBoot publishes it as `/chosen/memory-map` `RAMDisk`/`rd=md0`.
 - [ ] Replace the temporary panic-to-serial diagnostic in `debug.c` with a
       proper early-panic path (or drop it once panics are visible).
 - [ ] Build a bootable ISO containing `pearboot.efi` and the embedded kernel
@@ -94,7 +102,6 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Add the minimal platform stack: `AppleI386GenericPlatform`,
       `IOACPIFamily`, `AppleAPIC`, plus an `AppleACPIPlatform` replacement or
       the historical public source.
-- [ ] Add a ramdisk or HFS+ root disk and the serial console plumbing.
 - [ ] Add virtio-blk, virtio-net and a framebuffer (std VGA/ramfb first).
 - [ ] Keep the arm64 smoke payload as an environment check; add the automated
       x86_64 XNU boot test (timeout + serial log markers).
@@ -103,6 +110,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `bsd_init`.
 
 ## Phase 3 — Darwin userspace
+
+- [ ] Boot an `init` from the mounted root filesystem. The ext4 root now mounts,
+      but the image has no binaries yet, so `load_init_program` panics with
+      `ENOENT` on `/sbin/launchd`. This is the immediate next item.
 
 - [ ] Write the userspace ABI strategy: reuse open Darwin components
       (dyld, libSystem, libdispatch, libobjc, libc++) and the

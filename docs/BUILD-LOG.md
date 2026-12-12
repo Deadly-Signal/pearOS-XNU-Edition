@@ -391,3 +391,78 @@ The first line is the kext's `kmod_info` start routine; the second is
 which only works if KXLD patched the `PearBootStub` and `OSMetaClass` vtables
 correctly. Boot continues past the kext and stops at the still-unmatched root
 `IOMedia`/`Apple_HFS` provider.
+
+### 6. Root mount from the RAM disk
+
+The root-device match stopped in `IOService::publishHiddenMedia()` with
+`Assertion failed: iomediaClass` (`IOService.cpp:5399`): `IOMedia` did not
+exist. `setRootMedia()` had the same problem for `IOBlockStorageDriver`. The
+kernel needs those classes; it does not need a workaround, so they were ported
+rather than stubbed:
+
+- `third_party/IOStorageFamily` vendors Apple's storage family
+  (`IOStorageFamily-337.100.1`).
+- `third_party/puredarwin-ext4` vendors PureDarwin's ext4 filesystem.
+- `scripts/build-kexts.sh` builds all three bundles (`IOStorageFamily`,
+  `PearBootStub`, `ext4`); pearBoot embeds and publishes each as a `Driver-`
+  entry, plus `RAMDisk` and `rd=md0`.
+
+Three things decided whether the kexts would link and start:
+
+- **`XNU_KERNEL_PRIVATE` must stay undefined.** It is the in-kernel-only tier:
+  it hides the exported `MALLOC`/`FREE` (so ext4's sources fail to compile) and
+  switches `IOLib.h` to `IOMalloc_internal()`/kheap symbols the kernel does not
+  export (so KXLD cannot link). Kexts, including Apple's own families, are
+  built with `KERNEL_PRIVATE` only.
+- **The include path must not contain the toolchain's `TargetConditionals.h`.**
+  That one describes the arm64 iOS build (`TARGET_OS_IPHONE 1`), which sets
+  `APPLE_KEXT_VTABLE_PADDING` to 0 and makes KXLD reject every vtable as
+  malformed. `third_party/xnu-sdk-shims/TargetConditionals.h` supplies a
+  macOS-flavoured one instead.
+- **IOStorageFamily needs a load anchor.** Every upstream personality matches
+  `IOMedia`, a class the kext itself defines, so nothing would request the
+  kext. `src/kexts/iostoragefamily/glue.cpp` adds an `IOResources`/`IOBSD`
+  personality (like hfs and ext4 use) plus the `_kmod_info` KXLD needs.
+
+Serial evidence (full log: `scripts/run-pearboot-qemu.sh --log …`):
+
+```
+pearboot: RAM disk at 0x196d000
+pearboot: RAM disk size 0x4000000
+pearos: IOStorageFamily kext start (id 11, addr 0xffffff7f80e2f910)
+pearos: IOStorageFamily loaded (IOMedia, IOBlockStorageDriver, partition schemes registered)
+Added memory device md0/rmd0 (01000000/13000000) at FFFFFF800196E000 for 0000000004000000
+BSD root: md0, major 1, minor 0
+spec_open : si_devbsdunit initialized to (0), throttle_mask is (0x0), isssd is (0)
+```
+
+No `_mountroot failed` line follows, and `devfs_kernel_mount` succeeds, which
+requires a mounted root. A negative control makes the mount unambiguous: the
+same loader with a zeroed image instead prints
+
+```
+BSD root: md0, major 1, minor 0
+cannot mount root, errno = 19
+```
+
+so the successful mount is ext4 reading the ext2 image.
+
+Boot then stops one step later, in `load_init_program`, because the image has
+no `/sbin/launchd`:
+
+```
+load_init_program: attempting to load /sbin/launchd
+panic(cpu 0 ...): Process 1 exec of /sbin/launchd failed, errno 2 @kern_exec.c:8130
+```
+
+That is the next milestone (a userland on the mounted root), not a root-mount
+failure.
+
+> Note: the kexts' own `kprintf()` logs are compiled out because the kernel
+> config sets `CONFIG_NO_KPRINTF_STRINGS`, which maps `kprintf()` to a no-op for
+> `KERNEL_PRIVATE` code. Building the kexts with that macro redefined to 0 does
+> bring the strings back (verified: the ext4 bundle then carries "registered
+> ext4 filesystem"), but it also changes the surrounding header tier in ways
+> that crashed the kext later in boot. The mount is proven by the negative
+> control above instead; leave the macro alone until that mismatch is
+> understood.
