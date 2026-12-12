@@ -307,3 +307,37 @@ Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string
 
 The kernel and userland run, but no kext registers an `IOMedia` provider, so
 there is no root device. That is the next blocker.
+
+### 4. Early kext support (booter kexts)
+
+pearBoot now publishes a `Driver-` entry in `/chosen/memory-map`, the path
+`KLDBootstrap::readBooterExtensions()` reads during IOKit startup, before root
+matching runs. The entry points at a `_BooterKextFileInfo` describing an
+Info.plist placed in the reserved structures tail.
+
+Two layout details cost real debugging time and are worth recording:
+
+- the booter path casts the property value to `_DeviceTreeBuffer` with
+  **32-bit** `paddr`/`length`, while the RAM-disk path reads `uintptr_t[2]`
+  (64-bit); encoding the wrong width made the kernel see length 0 and log
+  `No booter-provided data for kext device tree entry`;
+- `memory-map` is a child of `chosen`, so it must not be counted in the root
+  node's child count. Getting that wrong made the device-tree parser read a
+  phantom child and the boot hung in `rtc_set_timescale`.
+
+The device tree is now planned at its fixed maximum size, because the memory-map
+entries carry physical addresses and can only be built after the image run is
+reserved.
+
+Result, with `kextlog=0x7f37` for evidence:
+
+```
+Reading startup extensions.
+"name" not a kext
+1 kext personalities sent to the IOCatalogue; matching started.
+Couldn't alloc class "PearBootStub"
+```
+
+A codeless kext was read, unserialized, registered and dispatched to the
+catalogue. `Couldn't alloc class` is expected: the stub has no executable, so
+no `PearBootStub` IOClass exists. See [KEXT-SUPPORT.md](KEXT-SUPPORT.md).

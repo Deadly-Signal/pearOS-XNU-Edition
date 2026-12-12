@@ -20,7 +20,7 @@ use r_efi::protocols::simple_text_output;
 
 use pearboot_core::bootargs::{self, BootArgs};
 use pearboot_core::clock::Clocks;
-use pearboot_core::devtree::{self, ConfigTable};
+use pearboot_core::devtree::{self, BooterKextFileInfo, ConfigTable, MemoryMapEntry};
 use pearboot_core::macho::MachO;
 use pearboot_core::plan;
 
@@ -33,6 +33,9 @@ const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
 const MAP_BUFFER_BYTES: u64 = plan::MAP_MAX_BYTES;
 const KERNEL_BASE: u64 = 0xffff_ff80_0000_0000;
+/// Ceiling on `/chosen/memory-map` properties. The node is tiny; this bounds
+/// the stack buffer, and a real kext set is checked against it below.
+const MAX_MEMORY_MAP_ENTRIES: usize = 64;
 
 /// Offsets inside the pinned EFI-tables page.
 const EFI_TABLES_ST_OFFSET: u64 = 0x000;
@@ -322,6 +325,161 @@ fn memory_total(bs: &mut efi::BootServices, buffer: *mut u8, size: usize, desc_s
 }
 
 // ---------------------------------------------------------------------------
+// Booter kext payloads
+// ---------------------------------------------------------------------------
+
+/// The stub kext published in `/chosen/memory-map`.
+///
+/// It is deliberately codeless: `OSKext::initWithBooterData()` treats the
+/// executable as optional, so an Info.plist-only bundle exercises the whole
+/// booter path (device-tree parse, info-dictionary unserialize, identifier
+/// registration, personality dispatch) without needing KXLD to link an
+/// executable against the bare kernel's symbol set. The personality makes the
+/// kernel log "N kext personalities sent to the IOCatalogue", which is the
+/// proof the entry was consumed.
+///
+/// Keep the bundle identifier short: `Driver-<id>` must fit the 32-byte
+/// device-tree property name.
+const PEARBOOT_STUB_KEXT_PLIST: &[u8] = b"\
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<plist version=\"1.0\"><dict>\
+<key>CFBundleIdentifier</key><string>com.pearos.pearboot.stub</string>\
+<key>CFBundleName</key><string>PearBootStub</string>\
+<key>CFBundleVersion</key><string>0.1.0</string>\
+<key>CFBundlePackageType</key><string>KEXT</string>\
+<key>OSBundleRequired</key><string>Root</string>\
+<key>IOKitPersonalities</key><dict>\
+<key>PearBootStub</key><dict>\
+<key>IOClass</key><string>PearBootStub</string>\
+<key>IOProviderClass</key><string>IOResources</string>\
+<key>IOProbeScore</key><integer>0</integer>\
+</dict>\
+</dict>\
+</dict></plist>\
+\0";
+
+/// Physical range of a booter kext payload, computed from the image plan.
+///
+/// The blobs live in the structures tail that pearBoot reserves, so they are
+/// reached the same way as the boot args: identity mapped below `physfree`.
+struct BlobRange {
+    paddr: u32,
+    length: u32,
+}
+
+/// Where the payloads are placed inside the reserved structures tail.
+struct PayloadPlan {
+    info: BlobRange,
+    bundle_path: BlobRange,
+    file_info_page: u64,
+}
+
+fn payload_plan(layout: &plan::Layout) -> Option<PayloadPlan> {
+    // _BooterKextFileInfo stores 32-bit physical addresses.
+    if layout.bootargs >= u32::MAX as u64 {
+        return None;
+    }
+    let info_paddr = layout
+        .bootargs
+        .checked_add(bootargs::BOOT_ARGS_SIZE as u64)?;
+    let info_len = PEARBOOT_STUB_KEXT_PLIST.len() as u64;
+    let bundle = b"/pearboot/stub.kext\0";
+    let bundle_paddr = plan::page_align_up(info_paddr + info_len);
+    let file_info_page = plan::page_align_up(bundle_paddr + bundle.len() as u64);
+    let end = file_info_page + pearboot_core::PAGE_SIZE as u64;
+
+    // The payloads live in the structures tail pearBoot reserved, so they are
+    // identity mapped below `physfree` like the boot args. `_BooterKextFileInfo`
+    // itself is read with `ml_static_ptovirt()`, so its page must be inside
+    // that window, which ends at `stack_top`.
+    if info_paddr < layout.kernel_end
+        || end > layout.stack_top
+        || end > u32::MAX as u64
+    {
+        return None;
+    }
+
+    Some(PayloadPlan {
+        info: BlobRange {
+            paddr: info_paddr as u32,
+            length: info_len as u32,
+        },
+        bundle_path: BlobRange {
+            paddr: bundle_paddr as u32,
+            length: bundle.len() as u32,
+        },
+        file_info_page,
+    })
+}
+
+/// Copy the stub kext payloads into the reserved tail and describe the
+/// `_BooterKextFileInfo` that names them.
+fn place_booter_kext(
+    console: &Console,
+    plan: &PayloadPlan,
+    out: &mut [MemoryMapEntry],
+) -> Result<usize, efi::Status> {
+    let entry = MemoryMapEntry::new(
+        b"Driver-com.pearos.pearboot.stub",
+        plan.file_info_page as u32,
+        BooterKextFileInfo::SIZE as u32,
+    );
+    if entry.name_str().len() == 0 {
+        console.puts("pearboot: kext entry name too long\n");
+        return Err(efi::Status::LOAD_ERROR);
+    }
+
+    let info = BooterKextFileInfo {
+        info_dict_paddr: plan.info.paddr,
+        info_dict_length: plan.info.length,
+        executable_paddr: 0,
+        executable_length: 0,
+        bundle_path_paddr: plan.bundle_path.paddr,
+        bundle_path_length: plan.bundle_path.length,
+    };
+
+    // SAFETY: every destination is inside the reserved structures tail, below
+    // stack_top, and the sources are valid static slices.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            PEARBOOT_STUB_KEXT_PLIST.as_ptr(),
+            plan.info.paddr as *mut u8,
+            plan.info.length as usize,
+        );
+        let bundle = b"/pearboot/stub.kext\0";
+        core::ptr::copy_nonoverlapping(
+            bundle.as_ptr(),
+            plan.bundle_path.paddr as *mut u8,
+            bundle.len(),
+        );
+        core::ptr::copy_nonoverlapping(
+            info.to_bytes().as_ptr(),
+            plan.file_info_page as *mut u8,
+            BooterKextFileInfo::SIZE,
+        );
+    }
+
+    out[0] = entry;
+    console.hex("pearboot: booter kext info ", plan.file_info_page);
+    Ok(1)
+}
+
+fn collect_memory_map(
+    console: &Console,
+    layout: &plan::Layout,
+    out: &mut [MemoryMapEntry],
+) -> Result<usize, efi::Status> {
+    if out.is_empty() {
+        return Ok(0);
+    }
+    let Some(plan) = payload_plan(layout) else {
+        console.puts("pearboot: no room for booter kext payloads\n");
+        return Ok(0);
+    };
+    place_booter_kext(console, &plan, out)
+}
+
+// ---------------------------------------------------------------------------
 // Clock measurement (UEFI boot services present)
 // ---------------------------------------------------------------------------
 
@@ -510,8 +668,8 @@ fn try_load(
     console.hex("entry ", macho.entry);
     console.hex("segments ", macho.nsegments as u64);
 
-    // Build the device tree once into scratch space to learn its size.
-    let mut scratch = [0u8; DEVICE_TREE_MAX];
+    // The device tree is written in place once the image run is reserved, so
+    // its size is not known before planning; reserve its maximum instead.
     let (tables, ntables) = collect_config_tables(st);
     // SAFETY: `st` is valid; runtime services is a firmware pointer.
     let runtime_services = unsafe { (*st).runtime_services as u64 };
@@ -542,17 +700,12 @@ fn try_load(
         initial_tsc,
     };
 
-    let devtree_len = devtree::build(
-        &mut scratch,
-        vendor,
-        firmware_revision,
-        clocks,
-        &tables[..ntables],
-        runtime_services,
-    )
-    .map_err(|_| efi::Status::LOAD_ERROR)?;
+    // The memory-map entries carry physical addresses, so they can only be
+    // built once the image run is reserved. Plan with the tree's fixed maximum
+    // capacity instead, so adding entries later cannot change the layout.
+    let devtree_capacity = DEVICE_TREE_MAX as u64;
 
-    let layout = plan::plan(&macho, devtree_len as u64, MAP_BUFFER_BYTES).map_err(|_| {
+    let layout = plan::plan(&macho, devtree_capacity, MAP_BUFFER_BYTES).map_err(|_| {
         console.puts("pearboot: cannot plan image\n");
         efi::Status::LOAD_ERROR
     })?;
@@ -613,22 +766,38 @@ fn try_load(
     prepare_efi_tables(console, bs, st, &layout)?;
     let pinned_runtime_services = layout.efi_tables + EFI_TABLES_RT_OFFSET;
 
-    // Write the final device tree at its planned physical address.
+    // Place the booter kext payloads and build the memory-map entries they
+    // describe. This has to happen before the device tree is written, because
+    // the entries carry the physical addresses.
+    let mut mmap_buf = [devtree::MemoryMapEntry::EMPTY; MAX_MEMORY_MAP_ENTRIES];
+    let mmap_len = collect_memory_map(console, &layout, &mut mmap_buf)?;
+    if mmap_len != 0 {
+        console.hex("pearboot: memory-map entries ", mmap_len as u64);
+    }
+
+    // Write the final device tree at its planned physical address. The plan
+    // reserved `devtree_capacity` bytes for it.
     let dt = devtree::build(
-        // SAFETY: the page was allocated as part of the image run.
-        unsafe { core::slice::from_raw_parts_mut(layout.devtree as *mut u8, devtree_len) },
+        // SAFETY: the page range was allocated as part of the image run and is
+        // `devtree_capacity` bytes long.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                layout.devtree as *mut u8,
+                devtree_capacity as usize,
+            )
+        },
         vendor,
         firmware_revision,
         clocks,
+        &mmap_buf[..mmap_len],
         &tables[..ntables],
         pinned_runtime_services,
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
-    if dt != devtree_len {
-        console.puts("pearboot: device tree size changed\n");
+    if dt as u64 > devtree_capacity {
+        console.puts("pearboot: device tree overflowed its reservation\n");
         return Err(efi::Status::LOAD_ERROR);
     }
-
     let map_ptr = layout.memory_map as *mut u8;
     let map_capacity = MAP_BUFFER_BYTES as usize;
     let (mut map_size, mut map_key, desc_size, desc_version) =
@@ -653,7 +822,7 @@ fn try_load(
     let mut args = BootArgs::new();
     args.command_line(CMDLINE)
         .map_err(|_| efi::Status::LOAD_ERROR)?;
-    args.set_device_tree(layout.devtree as u32, devtree_len as u32);
+    args.set_device_tree(layout.devtree as u32, dt as u32);
     args.set_memory_map(
         map_ptr as u32,
         map_size as u32,

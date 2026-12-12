@@ -9,7 +9,7 @@ reasoning behind each step. Keep it current as pieces land.
 | --- | --- | --- |
 | 1. Runtime linker (`KXLD`) | The kernel can relocate and link a kext Mach-O against its own symbols at load time. | **Enabled** (config), see below. |
 | 2. Collection parsing | The kernel can consume a prelinked kernel collection (`__PRELINK_TEXT` / `__PRELINK_INFO`) handed over by the boot loader. | Not implemented in `pearBoot`. |
-| 3. Booter kexts | The kernel can consume raw kext blobs from `/chosen/memory-map` `Driver-*` entries (legacy `mkext`/booter path). | Kernel path exists; the loader does not provide entries yet. |
+| 3. Booter kexts | The kernel can consume raw kext blobs from `/chosen/memory-map` `Driver-*` entries (legacy `mkext`/booter path). | **Proven** end-to-end with a codeless kext; see below. |
 | 4. Trust | Signatures, entitlements and trust caches for kexts. | **Not available** by design, see `docs/CODE-SIGNING-NO-KEXT.md`. |
 
 ## 1. KXLD (runtime linking) is enabled
@@ -67,33 +67,74 @@ This is a large piece of work and it is what PureDarwin's `kc-tools`/
 `prelink-builder` exist for. It should not be attempted before layers 1 and 3
 are proven.
 
-## 3. Booter kexts (kernel side exists)
+## 3. Booter kexts (proven end-to-end)
 
-`KLDBootstrap::readBooterExtensions()` already in the kernel walks
-`/chosen/memory-map` and picks up every property whose name starts with
-`Driver-`. For each one it expects a `_DeviceTreeBuffer { paddr, length }`
-whose memory contains a `_BooterKextFileInfo`:
+`KLDBootstrap::readBooterExtensions()` walks `/chosen/memory-map` and picks up
+every property whose name starts with `Driver-`. The property value is a
+`_DeviceTreeBuffer { paddr, length }` (8 bytes, two 32-bit fields); the memory
+it points at is a `_BooterKextFileInfo`:
 
 | Field | Meaning |
 | --- | --- |
-| `infoDictPhysAddr` / `infoDictLength` | The kext's `Info.plist` XML |
-| `executablePhysAddr` / `executableLength` | The kext's Mach-O executable |
-| `bundlePathPhysAddr` / `bundlePathLength` | Path of the bundle on disk |
+| `infoDictPhysAddr` / `infoDictLength` | The kext's `Info.plist` XML (required) |
+| `executablePhysAddr` / `executableLength` | The kext's Mach-O executable (optional) |
+| `bundlePathPhysAddr` / `bundlePathLength` | Path of the bundle on disk (optional) |
 
-`OSKext::initWithBooterData()` parses that, and with KXLD enabled the
-executable is then linked in the kernel. This is the cheapest way to prove the
-kext ABI: `pearBoot` only has to place a kext's bytes in memory and publish one
-device-tree property per kext.
+Watch the two different layouts: the booter path casts the property to
+`_DeviceTreeBuffer` with **32-bit** fields, while the RAM-disk path in
+`IOKitBSDInit.cpp` indexes it as `uintptr_t[2]` (64-bit). pearBoot encodes each
+explicitly.
+
+### What pearBoot does
+
+`collect_memory_map()` in `src/pearboot/src/main.rs` places a codeless stub
+kext in the reserved structures tail (written after boot services are exited,
+so the firmware cannot overwrite it) and publishes one
+`Driver-com.pearos.pearboot.stub` entry. The stub carries an Info.plist and a
+`IOKitPersonalities` entry for `PearBootStub`/`IOResources`.
+
+### Evidence
+
+```
+Reading startup extensions.
+"name" not a kext
+...
+1 kext personalities sent to the IOCatalogue; matching started.
+...
+Couldn't alloc class "PearBootStub"
+```
+
+The `"name" not a kext` line is the synthetic device-tree `name` property of the
+memory-map node. The personality count going from 0 to 1 proves the kernel read
+the entry, unserialized the plist and registered the personality, and
+`Couldn't alloc class` proves the catalogue then dispatched it to a driver class
+(which the stub deliberately does not implement, since it has no executable).
+
+### Why codeless first
+
+`sLoadEnabled` starts true, `VM_MAPPED_KEXTS` is 1 on x86_64 so the
+"not in a kext collection" gate is compiled out, and `keepsyms=1` (already on
+the boot command line) keeps the kernel's `__LINKEDIT` symbol table — 68k symbols
+for KXLD to link against. A codeless bundle proves the whole booter plumbing
+before an executable has to link.
+
+### Next step for layer 3
+
+Build a real kext with `xnu/libkern/kxld` support: a Mach-O with `__kmod_info`
+and a start/stop entry point, signed off against the kernel's exported symbols,
+published as the executable of the same `Driver-` entry.
+
 
 ## Order of work
 
-1. Finish the in-kernel pthread provider (`docs/PTHREAD-PROVIDER.md`) so BSD
-   boot is self-contained.
-2. Prove KXLD end-to-end with a trivial kext: build one against the kernel's
-   exported symbols, hand it over as a `Driver-` property, and check that
-   `OSKext::load()` links and starts it.
-3. Grow the driver set. Most drivers can start as in-kernel code
+1. ~~Finish the in-kernel pthread provider~~ (`docs/PTHREAD-PROVIDER.md`);
+   BSD boot is self-contained.
+2. ~~Prove the booter kext path with a codeless kext~~: done, see layer 3.
+3. Prove KXLD end-to-end with an executable kext: build one against the
+   kernel's exported symbols, hand it over as the executable of a `Driver-`
+   entry, and check that `OSKext::load()` links and starts it.
+4. Grow the driver set. Most drivers can start as in-kernel code
    (`PearPlatformExpert`, `PearCPU`), and move to kexts once the booter path is
    reliable.
-4. Only then consider kernel collections, and only if boot-time kext loading
+5. Only then consider kernel collections, and only if boot-time kext loading
    becomes the bottleneck.

@@ -5,7 +5,9 @@
 
 use pearboot_core::bootargs::{BootArgs, BOOT_ARGS_SIZE, BOOT_LINE_LENGTH};
 use pearboot_core::clock::Clocks;
-use pearboot_core::devtree::{self, ConfigTable, ACPI_10_GUID, ACPI_20_GUID};
+use pearboot_core::devtree::{
+    self, ConfigTable, MemoryMapEntry, ACPI_10_GUID, ACPI_20_GUID,
+};
 use pearboot_core::macho::{
     MachO, CPU_TYPE_X86_64, LC_SEGMENT_64, LC_UNIXTHREAD, MH_EXECUTE, MH_MAGIC_64,
     X86_THREAD_STATE64,
@@ -178,6 +180,7 @@ fn devtree_contains_required_properties() {
             tsc_hz: 3_000_000_000,
             initial_tsc: 0x1234,
         },
+        &[],
         &tables,
         0x7f00_2000,
     )
@@ -218,6 +221,7 @@ fn devtree_names_are_nul_terminated_and_lookup_works() {
             tsc_hz: 3_000_000_000,
             initial_tsc: 0x1234,
         },
+        &[],
         &tables,
         0x7f00_2000,
     )
@@ -263,6 +267,7 @@ fn devtree_omits_unmeasured_clocks() {
             ..Clocks::default()
         },
         &[],
+        &[],
         0x7f00_2000,
     )
     .expect("build");
@@ -271,6 +276,68 @@ fn devtree_omits_unmeasured_clocks() {
     assert!(contains(b"FSBFrequency"));
     assert!(!contains(b"TSCFrequency"));
     assert!(!contains(b"InitialTSC"));
+}
+
+#[test]
+fn devtree_memory_map_entries() {
+    let map = [
+        MemoryMapEntry::new_wide(b"RAMDisk", 0x0020_0000, 0x0040_0000),
+        MemoryMapEntry::new(b"Driver-com.example.Pear", 0x0060_0000, 0x1000),
+    ];
+    let mut buf = [0u8; 16384];
+    let len = devtree::build(
+        &mut buf,
+        b"O\0V\0M\0F\0\0\0",
+        0x10000,
+        Clocks {
+            fsb_hz: 100_000_000,
+            ..Clocks::default()
+        },
+        &map,
+        &[],
+        0x7f00_2000,
+    )
+    .expect("build");
+    let tree = &buf[..len];
+
+    let chosen = find_child(tree, 0, "chosen").expect("/chosen");
+    let mmap = find_child(tree, chosen, "memory-map").expect("/chosen/memory-map");
+
+    // The RAM-disk path reads two 64-bit fields; Driver-* is _DeviceTreeBuffer
+    // with two 32-bit fields (see devtree.rs).
+    assert_eq!(
+        property_value(tree, mmap, "RAMDisk").unwrap(),
+        [
+            0x0020_0000u64.to_le_bytes(),
+            0x0040_0000u64.to_le_bytes()
+        ]
+        .concat()
+        .as_slice()
+    );
+    assert_eq!(
+        property_value(tree, mmap, "Driver-com.example.Pear").unwrap(),
+        [0x0060_0000u32.to_le_bytes(), 0x1000u32.to_le_bytes()]
+            .concat()
+            .as_slice()
+    );
+
+    // Without entries there is no memory-map node at all.
+    let len = devtree::build(
+        &mut buf,
+        b"O\0V\0M\0F\0\0\0",
+        0x10000,
+        Clocks {
+            fsb_hz: 100_000_000,
+            ..Clocks::default()
+        },
+        &[],
+        &[],
+        0x7f00_2000,
+    )
+    .expect("build");
+    let tree = &buf[..len];
+    let chosen = find_child(tree, 0, "chosen").expect("/chosen");
+    assert!(find_child(tree, chosen, "memory-map").is_none());
 }
 
 fn walk_names(tree: &[u8], node: usize, out: &mut Vec<usize>) {
@@ -347,5 +414,5 @@ fn find_child(tree: &[u8], node: usize, name: &str) -> Option<usize> {
 #[test]
 fn devtree_buffer_too_small_is_error() {
     let mut buf = [0u8; 16];
-    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], 0).is_err());
+    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], &[], 0).is_err());
 }

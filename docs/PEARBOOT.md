@@ -43,6 +43,8 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
    `/efi/platform/InitialTSC`, `/efi/configuration-table/<GUID>` with
    `alias = ACPI_20`, and `/efi/runtime-services/table`. String values include
    their NUL terminator: XNU compares node names with `strcmp`.
+   `/chosen/memory-map` carries the booter payloads: today a single codeless
+   `Driver-com.pearos.pearboot.stub` kext (see [KEXT-SUPPORT.md](KEXT-SUPPORT.md)).
    The measured clocks are what XNU turns into every timer conversion: virtual
    firmware reports a nominal 100 MHz FSB even though the TSC runs at about
    2.5 GHz and QEMU's LAPIC timer counts nanoseconds. Only properties whose

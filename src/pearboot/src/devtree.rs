@@ -34,6 +34,108 @@ pub struct ConfigTable {
     pub table: u64,
 }
 
+/// One entry of `/chosen/memory-map`.
+///
+/// XNU reads these properties as raw bytes, but the two consumers disagree on
+/// the layout: `libsa/bootstrap.cpp` casts a `Driver-*` property to
+/// `_DeviceTreeBuffer { uint32_t paddr; uint32_t length; }` while the RAM-disk
+/// path in `IOKitBSDInit.cpp` indexes it as `uintptr_t[2]` (64-bit on LP64).
+/// The entry therefore stores pre-encoded bytes rather than assuming a width.
+#[derive(Clone, Copy)]
+pub struct MemoryMapEntry {
+    /// Property name. At most [`PROP_NAME_LEN`] - 1 bytes, NUL added by the
+    /// builder.
+    pub name: [u8; PROP_NAME_LEN],
+    pub name_len: usize,
+    /// Encoded `{ paddr, length }` pair; `value_len` is 8 or 16.
+    pub value: [u8; 16],
+    pub value_len: usize,
+}
+
+impl MemoryMapEntry {
+    /// A zeroed entry, so a caller can keep a fixed buffer of them.
+    pub const EMPTY: Self = Self {
+        name: [0; PROP_NAME_LEN],
+        name_len: 0,
+        value: [0; 16],
+        value_len: 0,
+    };
+
+    /// Entry with two 32-bit fields, the layout `libsa/bootstrap.cpp` casts to
+    /// `_DeviceTreeBuffer`.
+    pub fn new(name: &[u8], paddr: u32, length: u32) -> Self {
+        let mut entry = Self::with_name(name);
+        entry.value[0..4].copy_from_slice(&paddr.to_le_bytes());
+        entry.value[4..8].copy_from_slice(&length.to_le_bytes());
+        entry.value_len = 8;
+        entry
+    }
+
+    /// Entry with two 64-bit fields, the layout the RAM-disk path indexes as
+    /// `uintptr_t[2]`.
+    pub fn new_wide(name: &[u8], paddr: u64, length: u64) -> Self {
+        let mut entry = Self::with_name(name);
+        entry.value[0..8].copy_from_slice(&paddr.to_le_bytes());
+        entry.value[8..16].copy_from_slice(&length.to_le_bytes());
+        entry.value_len = 16;
+        entry
+    }
+
+    fn with_name(name: &[u8]) -> Self {
+        let mut entry = Self::EMPTY;
+        let n = name.len().min(PROP_NAME_LEN - 1);
+        entry.name[..n].copy_from_slice(&name[..n]);
+        entry.name_len = n;
+        entry
+    }
+
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("")
+    }
+
+    pub fn value(&self) -> &[u8] {
+        &self.value[..self.value_len]
+    }
+}
+
+/// Prefix the kernel uses to recognise a booter kext entry
+/// (`libsa/bootstrap.cpp`, `BOOTER_KEXT_PREFIX`).
+pub const BOOTER_KEXT_PREFIX: &str = "Driver-";
+
+/// `_BooterKextFileInfo` from `libkern/c++/OSKext.cpp`.
+///
+/// The `/chosen/memory-map` `Driver-*` property points at one of these (not at
+/// the kext itself); each field is a physical address/length pair the kernel
+/// translates with `ml_static_ptovirt()`. Addresses are 32-bit, so all three
+/// blobs must sit below 4 GiB. The executable is optional, which makes a
+/// codeless kext (Info.plist only) the cheapest way to prove the path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BooterKextFileInfo {
+    pub info_dict_paddr: u32,
+    pub info_dict_length: u32,
+    pub executable_paddr: u32,
+    pub executable_length: u32,
+    pub bundle_path_paddr: u32,
+    pub bundle_path_length: u32,
+}
+
+impl BooterKextFileInfo {
+    pub const SIZE: usize = 24;
+
+    /// Encode as the little-endian, packed struct the kernel casts the
+    /// property bytes to.
+    pub fn to_bytes(self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0..4].copy_from_slice(&self.info_dict_paddr.to_le_bytes());
+        out[4..8].copy_from_slice(&self.info_dict_length.to_le_bytes());
+        out[8..12].copy_from_slice(&self.executable_paddr.to_le_bytes());
+        out[12..16].copy_from_slice(&self.executable_length.to_le_bytes());
+        out[16..20].copy_from_slice(&self.bundle_path_paddr.to_le_bytes());
+        out[20..24].copy_from_slice(&self.bundle_path_length.to_le_bytes());
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     BufferTooSmall,
@@ -188,6 +290,7 @@ impl<'a> Builder<'a> {
 ///   model = "ACPI"
 ///   compatible = "ACPI"
 ///   chosen/random-seed
+///   chosen/memory-map/<name> = { paddr, length } per memory-map entry
 ///   efi/firmware-vendor, firmware-abi = "EFI64", firmware-revision
 ///   efi/platform/FSBFrequency, BusFrequency, TSCFrequency, InitialTSC
 /// ```
@@ -195,24 +298,38 @@ impl<'a> Builder<'a> {
 /// A zero field in `clocks` means pearBoot could not provide it, and the
 /// property is omitted so XNU keeps its own fallback. `FSBFrequency` is always
 /// written to keep the documented layout stable.
+///
+/// `memory_map` entries become the `/chosen/memory-map` node the kernel reads
+/// for the booter RAM disk and for `Driver-*` booter kexts. The node is only
+/// created when there is at least one entry.
 pub fn build(
     out: &mut [u8],
     firmware_vendor: &[u8],
     firmware_revision: u32,
     clocks: Clocks,
+    memory_map: &[MemoryMapEntry],
     config_tables: &[ConfigTable],
     runtime_services: u64,
 ) -> Result<usize> {
     let mut b = Builder::new(out);
 
-    // Root: name + model + compatible = 3 properties; children chosen + efi = 2.
+    // Root: name + model + compatible = 3 properties; children chosen + efi.
     b.begin_node("/", 3, 2)?;
     b.prop("model", b"ACPI\0")?;
     b.prop("compatible", b"ACPI\0")?;
 
     // /chosen { random-seed = 64 bytes } — used only for early ASLR.
-    b.begin_node("chosen", 2, 0)?;
+    b.begin_node("chosen", 2, u32::from(!memory_map.is_empty()))?;
     b.prop("random-seed", &[0x5a; 64])?;
+
+    if !memory_map.is_empty() {
+        // /chosen/memory-map/{DeviceTree,RAMDisk,Driver-*}
+        // The count includes the synthetic `name` property.
+        b.begin_node("memory-map", 1 + memory_map.len() as u32, 0)?;
+        for entry in memory_map {
+            b.prop(entry.name_str(), entry.value())?;
+        }
+    }
 
     // /efi { firmware-vendor, firmware-abi, firmware-revision, platform,
     //        configuration-table, runtime-services }
