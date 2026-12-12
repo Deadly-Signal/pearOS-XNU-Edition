@@ -9,8 +9,9 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
 
 > **Status:** the loader boots the real kernel into BSD init. `pstart` runs in
 > 32-bit protected mode, `vstart` parses `boot_args`, ACPI is found through the
-> pinned EFI tables, and the kernel reaches the zone allocator and the kext
-> subsystem. See [BUILD-LOG.md](BUILD-LOG.md) for the current serial log.
+> pinned EFI tables, the kernel reaches the zone allocator and the kext
+> subsystem, and it stops in userland waiting for a root device (no commpage or
+> timer panic). See [BUILD-LOG.md](BUILD-LOG.md) for the current serial log.
 
 ## What it does
 
@@ -38,9 +39,14 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
    memory size. Field offsets are asserted at compile time.
 6. Builds the minimal flattened device tree (`src/devtree.rs`): `/model`,
    `/compatible`, `/chosen/random-seed`, `/efi/platform/FSBFrequency`,
-   `/efi/configuration-table/<GUID>` with `alias = ACPI_20`, and
-   `/efi/runtime-services/table`. String values include their NUL terminator:
-   XNU compares node names with `strcmp`.
+   `/efi/platform/BusFrequency` and `/efi/platform/TSCFrequency`,
+   `/efi/platform/InitialTSC`, `/efi/configuration-table/<GUID>` with
+   `alias = ACPI_20`, and `/efi/runtime-services/table`. String values include
+   their NUL terminator: XNU compares node names with `strcmp`.
+   The measured clocks are what XNU turns into every timer conversion: virtual
+   firmware reports a nominal 100 MHz FSB even though the TSC runs at about
+   2.5 GHz and QEMU's LAPIC timer counts nanoseconds. Only properties whose
+   measurement succeeded are written, so XNU keeps its own fallback otherwise.
 7. Copies the EFI system table, runtime services and configuration table into
    one pinned low page, points `RuntimeServices` at a kernel physmap VA and
    recomputes the system-table CRC32. OVMF keeps the originals above 1 GiB in
@@ -65,6 +71,7 @@ src/pearboot/
 │   ├── macho.rs          Mach-O 64 parser
 │   ├── plan.rs           masked physical-run planner
 │   ├── bootargs.rs       boot_args v2 writer (offset asserted)
+│   ├── clock.rs          clock measurement math and sample consensus
 │   ├── devtree.rs        XNU flattened device-tree writer
 │   ├── arch.rs           long-mode -> 32-bit protected-mode hand-off
 │   └── main.rs           UEFI application

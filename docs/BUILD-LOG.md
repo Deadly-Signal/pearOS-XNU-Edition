@@ -254,8 +254,8 @@ kernel was failing.
 | --- | --- | --- |
 | `AllocateAddress` at `0x100000` fails | OVMF keeps boot-services data and ACPI NVS inside the kernel's linked physical range | reserve only the structures tail before EBS, copy segments after EBS |
 | `Unsupported CPU` panic | `-cpu max` is not in `cpuid_set_cpufamily()` | boot with a known Intel family (`Haswell`) |
-| divide error in `tsc_init` | TCG reports a zero `MSR_PLATFORM_INFO` bus ratio | `patches/xnu/0006-tsc-granularity.patch` falls back to 1 |
-| `Assertion c_idx == p_idx` in kalloc | a bare kernel is `KCFormatDynamic`; the portable builtins mark every view data-only | `patches/xnu/0007-bare-mach-kernel-kalloc.patch` |
+| divide error in `tsc_init` | TCG reports a zero `MSR_PLATFORM_INFO` bus ratio | `tscGranularity == 0` is treated as 1 (committed on the fork) |
+| `Assertion c_idx == p_idx` in kalloc | a bare kernel is `KCFormatDynamic`; the portable builtins mark every view data-only | `kalloc_type_view_parse()` accepts `KCFormatDynamic` (committed on the fork) |
 | panic at `thread_tid(current_thread())`, CR2 near 0 | `libfirehose_kernel.a` was compiled against the 32-bit user `mach_types.h` | put the Kernel.framework headers before `usr/include` in `scripts/build-libfirehose.sh` and rebuild the archive |
 | no panic/BDS output after `PE_init_printf` | kernel console switched to graphics | add `serial=1` to the boot-args command line |
 | `max_cpus_from_firmware not yet initialized` | ACPI RSDP lookup failed: EFI tables above 1 GiB and not physmap-covered | pin system/runtime/config tables in low conventional memory, fix CRC32, pack runtime VAs below `physfree` |
@@ -265,3 +265,45 @@ Result: the kernel runs `pstart`, `vstart`, `PE_init_platform`, `Idle_PTs_init`,
 (`Darwin Kernel Version 12377.121.6`, `Kernel text base
 0xffffff8000200000`). It then panics in the boot thread; the serial log now
 shows the panic text with `serial=1`.
+
+## 2026-12-12 — Commpage write fault and measured clocks
+
+Boot now reaches BSD init and userland root mount with no panic.
+
+### 1. Commpage write fault in the timer interrupt
+
+Panic: `type = 14=page fault`, `Error code: 0x3` (present + write) at
+`commPagePtr32 + 0x80` (`_COMM_PAGE_APPROX_TIME`), from
+`commpage_update_mach_approximate_time()` via `thread_quantum_expire()` in the
+timer interrupt.
+
+`commpage_allocate()` clears execute permission with
+`vm_protect(READ|WRITE)` *after* wiring, but `vm_map_protect()` deliberately
+drops `VM_PROT_WRITE` from the pmap update for everything except the compressor
+so that a later write fault can be serviced by `vm_fault()`. That left the
+commpage read-only until the first write faulted; a fault in interrupt context
+cannot be serviced (`kernel_trap()` refuses `vm_fault()` when interrupts were
+masked at trap time).
+
+Fix: clear execute with `pmap_protect()` instead, which keeps the page writable
+and leaves the vm_map entry alone so the executable commpage-text memory entry
+still extracts. Committed on the `pearos` branch as
+`commpage: keep the kernel mapping writable when clearing execute`.
+
+### 2. Clock measurement
+
+`tsc_init()` reported `TSC: 100 MHz, BUS: 100 MHz, gran = 1` from the fixed
+`FSBFrequency` pearBoot wrote. pearBoot now measures the TSC and the local APIC
+timer bus clock against the UEFI stall service before `ExitBootServices` and
+publishes `TSCFrequency`, `BusFrequency` and `InitialTSC` in `/efi/platform`;
+`tsc_init()` prefers them. Measured: TSC ~2.53 GHz, APIC bus ~1.01 GHz. See
+[CLOCKS.md](CLOCKS.md).
+
+### 3. Current stop
+
+```
+Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string><key>Content</key><string ID="2">Apple_HFS</string></dict>
+```
+
+The kernel and userland run, but no kext registers an `IOMedia` provider, so
+there is no root device. That is the next blocker.

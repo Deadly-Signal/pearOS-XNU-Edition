@@ -19,6 +19,7 @@ use r_efi::efi;
 use r_efi::protocols::simple_text_output;
 
 use pearboot_core::bootargs::{self, BootArgs};
+use pearboot_core::clock::Clocks;
 use pearboot_core::devtree::{self, ConfigTable};
 use pearboot_core::macho::MachO;
 use pearboot_core::plan;
@@ -145,6 +146,114 @@ fn is_error(status: efi::Status) -> bool {
     status.is_error()
 }
 
+/// Read the time-stamp counter.
+fn rdtsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    // SAFETY: `rdtsc` is available on every x86_64 CPU.
+    unsafe {
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+/// Read the local APIC timer current count from its MMIO page.
+///
+/// QEMU (and most hypervisors) run the APIC timer off the local APIC bus clock,
+/// which for QEMU counts nanoseconds, not the 100 MHz `FSBFrequency` the
+/// firmware reports. Measuring LAPIC ticks the same way the TSC is measured
+/// keeps XNU's `rtc_lapic_set_timer()` deadlines honest when no time-stamp
+/// deadline timer is available. The page is mapped by the `AllocateAddress`
+/// call in `try_load()` before `measure_apic_stall()` runs; `apic_base` is the
+/// `IA32_APIC_BASE` address.
+fn apic_timer_count(apic_base: u64) -> u32 {
+    let ptr = (apic_base & !0xfff) as *const u32;
+    // LAPIC timer current count lives at offset 0x390 and counts down.
+    // SAFETY: the caller mapped the APIC page read/write before calling.
+    unsafe { core::ptr::read_volatile(ptr.byte_add(0x390)) }
+}
+
+fn rdmsr(msr: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    // SAFETY: reading an MSR at CPL0 is always permitted; `rdmsr` traps only
+    // for a nonexistent MSR, and callers only use architectural/permitted MSRs.
+    unsafe {
+        core::arch::asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi,
+            options(nomem, nostack));
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+fn wrmsr(msr: u32, value: u64) {
+    // SAFETY: writing an MSR at CPL0 is always permitted; callers only write
+    // architectural/permitted MSRs.
+    unsafe {
+        core::arch::asm!("wrmsr", in("ecx") msr, in("eax") value as u32,
+            in("edx") (value >> 32) as u32, options(nomem, nostack));
+    }
+}
+
+/// Enable the local APIC MMIO page (in case the firmware left it remapped or
+/// disabled) and return its base address.
+fn enable_apic() -> Option<u64> {
+    const IA32_APIC_BASE: u32 = 0x1b;
+    let mut base = rdmsr(IA32_APIC_BASE);
+    // Bit 11 = global enable, bit 10 = x2APIC. Prefer xAPIC MMIO: the timer
+    // registers are the same numbers but reachable by pointer.
+    base |= 1 << 11;
+    if base & (1 << 10) != 0 {
+        return None;
+    }
+    wrmsr(IA32_APIC_BASE, base);
+    Some(base & 0x0000_0000_ffff_f000)
+}
+
+/// Measure the elevated APIC bus clock in Hz over `stall_us`.
+///
+/// The APIC timer is a down-counter. Starting it with the largest count and
+/// sampling it against a firmware stall gives its wall-clock rate without
+/// needing an interrupt. Returns `None` if the timer does not move, which is
+/// the case when the firmware already programmed and masked it.
+fn measure_apic_stall(bs: &mut efi::BootServices, apic_base: u64, stall_us: usize) -> Option<u64> {
+    let ptr = (apic_base & !0xfff) as *mut u32;
+    // SAFETY: the APIC page is mapped and writable; offsets are the
+    // architectural LAPIC timer register addresses.
+    unsafe {
+        // Divide configuration = divide by 1 (0xb) so counts are bus counts.
+        core::ptr::write_volatile(ptr.byte_add(0x3e0), 0xb);
+        // One-shot, masked: no interrupt, we only poll the count.
+        core::ptr::write_volatile(ptr.byte_add(0x320), (1 << 16) | (1 << 17));
+        // Largest possible start count (0 means "no timer").
+        core::ptr::write_volatile(ptr.byte_add(0x380), 0xffff_ffff);
+    }
+    let first = apic_timer_count(apic_base);
+    if is_error((bs.stall)(stall_us)) {
+        return None;
+    }
+    let last = apic_timer_count(apic_base);
+    // Stop the timer so it does not expire later.
+    // SAFETY: as above.
+    unsafe {
+        core::ptr::write_volatile(ptr.byte_add(0x380), 0);
+    }
+    let ticks = first.wrapping_sub(last) as u64;
+    if ticks == 0 {
+        return None;
+    }
+    // Exclude a wrap: a wrapped count looks like a huge tick count.
+    if ticks > 0xffff_ff00 {
+        return None;
+    }
+    let hz = (ticks as u128)
+        .checked_mul(1_000_000)?
+        .checked_div(stall_us as u128)?;
+    if hz == 0 || hz > u32::MAX as u128 {
+        return None;
+    }
+    Some(hz as u64)
+}
+
 fn alloc_pages_at(
     bs: &mut efi::BootServices,
     phys: u64,
@@ -210,6 +319,54 @@ fn memory_total(bs: &mut efi::BootServices, buffer: *mut u8, size: usize, desc_s
         off += desc_size;
     }
     total
+}
+
+// ---------------------------------------------------------------------------
+// Clock measurement (UEFI boot services present)
+// ---------------------------------------------------------------------------
+
+/// Us per sample; long enough to average out firmware stall granularity.
+const CLOCK_SAMPLES: usize = 4;
+
+/// Measure the TSC frequency against the firmware stall service.
+///
+/// Several samples are taken and only a pair that agrees is accepted, so a
+/// single perturbed interval (a firmware SMI, a forwarded interrupt) cannot
+/// reach XNU.
+fn measure_tsc(console: &Console, bs: &mut efi::BootServices) -> Option<u64> {
+    use pearboot_core::clock::{consensus, tsc_frequency, CLOCK_SAMPLE_US};
+    let mut samples = [None; CLOCK_SAMPLES];
+    for sample in samples.iter_mut() {
+        let before = rdtsc();
+        if is_error((bs.stall)(CLOCK_SAMPLE_US)) {
+            break;
+        }
+        let after = rdtsc();
+        *sample = tsc_frequency(after.wrapping_sub(before), CLOCK_SAMPLE_US as u64);
+    }
+    let estimate = consensus(&samples);
+    if estimate.is_none() {
+        console.puts("pearboot: no stable TSC measurement\n");
+    }
+    estimate
+}
+
+/// Measure the local APIC timer bus frequency, if its MMIO page is reachable.
+///
+/// XNU uses `FSBFrequency` for LAPIC count deadlines; virtual firmware does not
+/// necessarily report a value that matches the emulated APIC clock.
+fn measure_bus(console: &Console, bs: &mut efi::BootServices) -> Option<u64> {
+    use pearboot_core::clock::{consensus, CLOCK_SAMPLE_US};
+    let apic_base = enable_apic()?;
+    let mut samples = [None; CLOCK_SAMPLES];
+    for sample in samples.iter_mut() {
+        *sample = measure_apic_stall(bs, apic_base, CLOCK_SAMPLE_US);
+    }
+    let estimate = consensus(&samples);
+    if estimate.is_none() {
+        console.puts("pearboot: APIC timer not measurable\n");
+    }
+    estimate
 }
 
 fn mem_type_name(t: efi::MemoryType) -> &'static str {
@@ -363,11 +520,33 @@ fn try_load(
     let mut vendor_buf = [0u8; 128];
     let vendor = firmware_vendor(st, &mut vendor_buf);
     console.hex("pearboot: runtime services ", runtime_services);
+
+    // Measure the clocks while firmware timing services still exist. XNU turns
+    // these into every timer conversion it uses, so a value from CPUID/MSR
+    // guesses that a virtual platform does not implement would make deadlines
+    // fire at the wrong time.
+    let bs = unsafe { &mut *(*st).boot_services };
+    let initial_tsc = rdtsc();
+    let tsc_hz = measure_tsc(console, bs).unwrap_or(0);
+    let bus_hz = measure_bus(console, bs).unwrap_or(0);
+    if tsc_hz != 0 {
+        console.hex("pearboot: TSC frequency ", tsc_hz);
+    }
+    if bus_hz != 0 {
+        console.hex("pearboot: APIC bus frequency ", bus_hz);
+    }
+    let clocks = Clocks {
+        fsb_hz: FSB_FREQUENCY,
+        bus_hz,
+        tsc_hz,
+        initial_tsc,
+    };
+
     let devtree_len = devtree::build(
         &mut scratch,
         vendor,
         firmware_revision,
-        FSB_FREQUENCY,
+        clocks,
         &tables[..ntables],
         runtime_services,
     )
@@ -378,7 +557,6 @@ fn try_load(
         efi::Status::LOAD_ERROR
     })?;
 
-    let bs = unsafe { &mut *(*st).boot_services };
     if !arch::fits_u32(layout.entry_phys)
         || !arch::fits_u32(layout.bootargs)
         || !arch::fits_u32(layout.stack_top)
@@ -441,7 +619,7 @@ fn try_load(
         unsafe { core::slice::from_raw_parts_mut(layout.devtree as *mut u8, devtree_len) },
         vendor,
         firmware_revision,
-        FSB_FREQUENCY,
+        clocks,
         &tables[..ntables],
         pinned_runtime_services,
     )

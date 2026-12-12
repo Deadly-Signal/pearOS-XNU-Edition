@@ -4,6 +4,7 @@
 //! synthetic kernel and the exact `boot_args`/device-tree offsets.
 
 use pearboot_core::bootargs::{BootArgs, BOOT_ARGS_SIZE, BOOT_LINE_LENGTH};
+use pearboot_core::clock::Clocks;
 use pearboot_core::devtree::{self, ConfigTable, ACPI_10_GUID, ACPI_20_GUID};
 use pearboot_core::macho::{
     MachO, CPU_TYPE_X86_64, LC_SEGMENT_64, LC_UNIXTHREAD, MH_EXECUTE, MH_MAGIC_64,
@@ -171,7 +172,12 @@ fn devtree_contains_required_properties() {
         &mut buf,
         b"O\0V\0M\0F\0\0\0",
         0x10000,
-        100_000_000,
+        Clocks {
+            fsb_hz: 100_000_000,
+            bus_hz: 1_000_000_000,
+            tsc_hz: 3_000_000_000,
+            initial_tsc: 0x1234,
+        },
         &tables,
         0x7f00_2000,
     )
@@ -185,6 +191,8 @@ fn devtree_contains_required_properties() {
     assert!(contains(b"ACPI_20"));
     assert!(contains(b"compatible"));
     assert!(contains(b"runtime-services"));
+    assert!(contains(b"TSCFrequency"));
+    assert!(contains(b"InitialTSC"));
     // GUID string formatting.
     let mut out = [0u8; 37];
     assert_eq!(
@@ -204,7 +212,12 @@ fn devtree_names_are_nul_terminated_and_lookup_works() {
         &mut buf,
         b"O\0V\0M\0F\0\0\0",
         0x10000,
-        100_000_000,
+        Clocks {
+            fsb_hz: 100_000_000,
+            bus_hz: 1_000_000_000,
+            tsc_hz: 3_000_000_000,
+            initial_tsc: 0x1234,
+        },
         &tables,
         0x7f00_2000,
     )
@@ -224,6 +237,40 @@ fn devtree_names_are_nul_terminated_and_lookup_works() {
         property_value(tree, platform, "FSBFrequency").unwrap(),
         &100_000_000u64.to_le_bytes()
     );
+    assert_eq!(
+        property_value(tree, platform, "BusFrequency").unwrap(),
+        &1_000_000_000u64.to_le_bytes()
+    );
+    assert_eq!(
+        property_value(tree, platform, "TSCFrequency").unwrap(),
+        &3_000_000_000u64.to_le_bytes()
+    );
+    assert_eq!(
+        property_value(tree, platform, "InitialTSC").unwrap(),
+        &0x1234u64.to_le_bytes()
+    );
+}
+
+#[test]
+fn devtree_omits_unmeasured_clocks() {
+    let mut buf = [0u8; 16384];
+    let len = devtree::build(
+        &mut buf,
+        b"O\0V\0M\0F\0\0\0",
+        0x10000,
+        Clocks {
+            fsb_hz: 100_000_000,
+            ..Clocks::default()
+        },
+        &[],
+        0x7f00_2000,
+    )
+    .expect("build");
+    let hay = &buf[..len];
+    let contains = |needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    assert!(contains(b"FSBFrequency"));
+    assert!(!contains(b"TSCFrequency"));
+    assert!(!contains(b"InitialTSC"));
 }
 
 fn walk_names(tree: &[u8], node: usize, out: &mut Vec<usize>) {
@@ -300,5 +347,5 @@ fn find_child(tree: &[u8], node: usize, name: &str) -> Option<usize> {
 #[test]
 fn devtree_buffer_too_small_is_error() {
     let mut buf = [0u8; 16];
-    assert!(devtree::build(&mut buf, b"x\0", 0, 0, &[], 0).is_err());
+    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], 0).is_err());
 }

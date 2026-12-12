@@ -10,6 +10,7 @@
 | [QEMU.md](QEMU.md) | The current smoke test and the plan to boot XNU in QEMU (x86_64 `-M q35`; the arm64 smoke payload remains a toolchain check). |
 | [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: firmware, `pstart`, `boot_args` v2, and the platform kexts. |
 | [PEARBOOT.md](PEARBOOT.md) | The project's Rust UEFI loader: image planning, `boot_args`, device tree and hand-off. |
+| [CLOCKS.md](CLOCKS.md) | How the TSC and local APIC bus clocks are measured in the loader and used by `tsc_init()`. |
 | [LICENSING.md](LICENSING.md) | MIT/APSL 2.0 split, third-party licenses, DCO sign-off and the "no Apple binaries" rule. |
 | [DECISIONS.md](DECISIONS.md) | Short architecture decision records (ADR-0001 …). |
 

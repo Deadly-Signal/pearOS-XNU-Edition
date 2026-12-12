@@ -228,5 +228,28 @@ two portability patches keep it bootable:
 - a zero TSC bus ratio from virtualized firmware falls back to 1.
 
 **Consequences:** the boot path is a bare kernel, not a signed collection.
-These changes live in `patches/xnu/` until a pearOS fork carries them. Kernel
+These changes live on the `pearos` branch of the pearOS fork. Kernel
 collections, kexts and signing remain later roadmap items.
+
+---
+
+## ADR-0014 — Measure the TSC and APIC bus clocks in the loader
+
+**Date:** 2026-12-12 · **Status:** accepted
+
+A virtual platform need not implement the CPUID leaves or MSRs `tsc_init()`
+reads, and firmware `FSBFrequency` is usually a nominal constant. Guessing
+gives wrong timer deadlines (and a zero bus ratio used to divide by zero).
+Under OVMF/QEMU both clocks came out as 100 MHz while the TSC actually runs at
+~2.5 GHz and the LAPIC timer counts nanoseconds.
+
+pearBoot measures both clocks against the UEFI `Stall()` service while boot
+services still exist, with several samples and a 2% consensus check, and
+publishes `TSCFrequency`, `BusFrequency` and `InitialTSC` in `/efi/platform`.
+`tsc_init()` prefers them over its detection path.
+
+**Consequences:** timer conversions match the emulated hardware, so LAPIC
+deadlines no longer drift and the timer interrupt stops landing on a schedule
+unrelated to wall time. The measurement lives in the loader (boot services are
+the only reliable clock source) and the kernel keeps its original fallback when
+a property is absent. See [CLOCKS.md](CLOCKS.md).

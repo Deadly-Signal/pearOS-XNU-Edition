@@ -6,6 +6,7 @@
 //! state lives here.
 
 pub mod bootargs;
+pub mod clock;
 pub mod devtree;
 pub mod macho;
 pub mod plan;

@@ -140,9 +140,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
   a fakeroot, and the host-compat shims. No Xcode/KDK.
 - **No root needed:** `scripts/install-deps-debian.sh` uses sudo when present;
   the autotools fallback builds into `.toolchain/host-tools` without root.
-- **No fork yet:** the submodule points at Apple upstream until the pearOS fork
-  exists. Do not commit kernel modifications directly to a detached upstream
-  submodule; turn them into patches or move them to the fork.
+- **Fork:** the `xnu` submodule tracks the pearOS fork
+  (`git@github.com:Deadly-Signal/xnu.git`, branch `pearos`, based on tag
+  `xnu-12377.121.6`). Kernel changes are commits there, not local patches.
 - **LTO:** `ld64` from cctools-port aborts on the pre-LTO link
   (`reference to symbol (which has not been assigned an address) _strnlen`).
   Build with `BUILD_LTO=0` until the LTO path is fixed or the kernel is linked

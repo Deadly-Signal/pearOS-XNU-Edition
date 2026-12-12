@@ -11,6 +11,8 @@
 
 use core::fmt::Write;
 
+use crate::clock::Clocks;
+
 pub const PROP_NAME_LEN: usize = 32;
 /// `kDTMaxEntryNameLength` (63) plus the NUL terminator.
 pub const MAX_NODE_NAME_LEN: usize = 64;
@@ -187,15 +189,17 @@ impl<'a> Builder<'a> {
 ///   compatible = "ACPI"
 ///   chosen/random-seed
 ///   efi/firmware-vendor, firmware-abi = "EFI64", firmware-revision
-///   efi/platform/FSBFrequency
-///   efi/configuration-table/<GUID>/{guid,table,alias}
-///   efi/runtime-services/table
+///   efi/platform/FSBFrequency, BusFrequency, TSCFrequency, InitialTSC
 /// ```
+///
+/// A zero field in `clocks` means pearBoot could not provide it, and the
+/// property is omitted so XNU keeps its own fallback. `FSBFrequency` is always
+/// written to keep the documented layout stable.
 pub fn build(
     out: &mut [u8],
     firmware_vendor: &[u8],
     firmware_revision: u32,
-    fsb_frequency: u64,
+    clocks: Clocks,
     config_tables: &[ConfigTable],
     runtime_services: u64,
 ) -> Result<usize> {
@@ -217,8 +221,22 @@ pub fn build(
     b.prop("firmware-abi", b"EFI64\0")?;
     b.prop_u32("firmware-revision", firmware_revision)?;
 
-    b.begin_node("platform", 2, 0)?;
-    b.prop_u64("FSBFrequency", fsb_frequency)?;
+    // Measured clocks go next to FSBFrequency so tsc_init() can prefer them
+    // over CPUID/MSR guesses that virtual firmware does not provide.
+    let measured = u32::from(clocks.bus_hz != 0)
+        + u32::from(clocks.tsc_hz != 0)
+        + u32::from(clocks.initial_tsc != 0);
+    b.begin_node("platform", 2 + measured, 0)?;
+    b.prop_u64("FSBFrequency", clocks.fsb_hz)?;
+    if clocks.bus_hz != 0 {
+        b.prop_u64("BusFrequency", clocks.bus_hz)?;
+    }
+    if clocks.tsc_hz != 0 {
+        b.prop_u64("TSCFrequency", clocks.tsc_hz)?;
+    }
+    if clocks.initial_tsc != 0 {
+        b.prop_u64("InitialTSC", clocks.initial_tsc)?;
+    }
 
     // configuration-table: each child is <GUID> { guid, table, alias? }.
     b.begin_node("configuration-table", 1, config_tables.len() as u32)?;
