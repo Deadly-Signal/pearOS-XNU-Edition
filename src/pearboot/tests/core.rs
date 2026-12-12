@@ -121,7 +121,7 @@ fn rejects_bad_magic_and_truncation() {
 fn plan_masks_link_addresses() {
     let raw = synthetic_kernel();
     let m = MachO::parse(&raw).expect("parse");
-    let layout = plan::plan(&m, 4096, 4096 * 24).expect("plan");
+    let layout = plan::plan(&m, 0, 4096, 4096 * 24).expect("plan");
     assert_eq!(layout.base, 0x0010_0000);
     assert_eq!(layout.entry_phys, 0x0010_1000);
     assert_eq!(layout.bootargs, 0x0111_0000);

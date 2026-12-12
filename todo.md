@@ -81,6 +81,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Fix the x86 bare-kernel boot: `KCFormatDynamic` kalloc parsing, the
       data-only kalloc fallback, the TSC bus-ratio fallback, and the libdispatch
       firehose build picking up the 32-bit user `mach_types.h`.
+- [x] Load, link and start an executable booter kext: synthesize the
+      `com.apple.kpi.*` interfaces from `__LINKINFO,__symbolsets`, match the
+      kext's C++ vtable ABI with the kernel, and run `PearBootStub::start()`
+      on `IOResources` (see `docs/KEXT-SUPPORT.md`).
+- [ ] Publish an `IOMedia` root device from a booter kext so the kernel leaves
+      the root-device match.
 - [ ] Replace the temporary panic-to-serial diagnostic in `debug.c` with a
       proper early-panic path (or drop it once panics are visible).
 - [ ] Build a bootable ISO containing `pearboot.efi` and the embedded kernel

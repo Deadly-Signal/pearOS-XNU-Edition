@@ -20,6 +20,7 @@ TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/build/pearboot/cargo}
 PROFILE=release
 PROFILE_FLAG=--release
 KERNEL=${PEARBOOT_KERNEL:-$ROOT/build/xnu/obj/DEVELOPMENT_X86_64/kernel.development}
+KEXT_BUNDLE=${PEARBOOT_STUB_KEXT:-$ROOT/build/kexts/PearBootStub.kext}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -52,6 +53,14 @@ if [ ! -f "$KERNEL" ]; then
     echo "build it first: scripts/build-xnu.sh" >&2
     exit 1
 fi
+if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ] && [ ! -f "$KEXT_BUNDLE/Contents/MacOS/PearBootStub" ]; then
+    "$ROOT/scripts/build-kexts.sh" >/dev/null
+fi
+if [ ! -f "$KEXT_BUNDLE/Contents/Info.plist" ] || [ ! -f "$KEXT_BUNDLE/Contents/MacOS/PearBootStub" ]; then
+    echo "build-pearboot.sh: stub kext not found: $KEXT_BUNDLE" >&2
+    echo "build it first: scripts/build-kexts.sh" >&2
+    exit 1
+fi
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "build-pearboot.sh: cargo not found (install Rust)" >&2
@@ -65,6 +74,7 @@ if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-uefi; 
 fi
 
 export PEARBOOT_KERNEL=$KERNEL
+export PEARBOOT_STUB_KEXT=$KEXT_BUNDLE
 export CARGO_TARGET_DIR=$TARGET_DIR
 
 echo "==> pearBoot ($PROFILE, kernel $KERNEL)"

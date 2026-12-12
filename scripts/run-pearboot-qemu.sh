@@ -9,19 +9,24 @@
 #   scripts/run-pearboot-qemu.sh [--timeout SECONDS] [--log FILE]
 #                                [--expect PATTERN] [--cpu MODEL]
 #                                [--no-panic-exit] [--panic-marker REGEX]
+#                                [--fail-marker REGEX] [--no-fail-exit]
 #
 # Environment:
 #   PEARBOOT_EFI           loader to boot (default: build/pearboot/pearboot.efi)
 #   OVMF_CODE              OVMF code image (default: first existing 4M/2M build)
 #   OVMF_VARS              OVMF variable store (default: matching VARS image)
 #   PEARBOOT_PANIC_MARKERS extended regex of "the run is over" markers
+#   PEARBOOT_FAIL_MARKERS  extended regex of "the boot failed" markers
 #
 # The run stops as soon as the serial log matches a panic marker instead of
 # waiting for the full timeout, because a panicked kernel is never going to
-# print anything more. Exit status:
+# print anything more. A failure marker means the boot is over too: a kext that
+# fails to load will not come back, and the kernel waits for a root device
+# forever once it prints "Still waiting for root device". Exit status:
 #   0  the requested --expect pattern matched (or none was requested)
 #   1  --expect was not found, or QEMU failed to start
 #   3  the kernel panicked (marker matched)
+#   4  the boot failed (failure marker matched)
 
 set -euo pipefail
 
@@ -32,10 +37,16 @@ CPU=Haswell
 LOG=
 EXPECT=
 PANIC_EXIT=1
+FAIL_EXIT=1
 # Markers that mean the kernel stopped for good. "panic(cpu" is the first line
 # of an XNU panic; "MACH Reboot" and the uptime banner follow it. OVMF output
 # never contains these.
 PANIC_MARKERS=${PEARBOOT_PANIC_MARKERS:-'panic\(cpu |MACH Reboot|Debugger called|System uptime in nanoseconds'}
+# Markers that mean the boot ended in a failure rather than a panic. A kext that
+# fails to load will never come back, and after "Still waiting for root device"
+# the kernel just spins on the 60 s ROOTDEVICETIMEOUT loop, so waiting for the
+# full timeout adds nothing.
+FAIL_MARKERS=${PEARBOOT_FAIL_MARKERS:-'Can.t load kext |Not entitled to link kext|Still waiting for root device'}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -44,8 +55,10 @@ while [ $# -gt 0 ]; do
         --expect) EXPECT=$2; shift 2 ;;
         --cpu) CPU=$2; shift 2 ;;
         --no-panic-exit) PANIC_EXIT=0; shift ;;
+        --fail-marker) FAIL_MARKERS=$2; shift 2 ;;
+        --no-fail-exit) FAIL_EXIT=0; shift ;;
         --panic-marker) PANIC_MARKERS=$2; shift 2 ;;
-        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "run-pearboot-qemu.sh: unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -115,11 +128,17 @@ QPID=$!
 #   - a panic marker appears: the kernel will not continue, stop early;
 #   - the deadline passes: a booted kernel simply sits idle, stop as before.
 PANICKED=0
+FAILED=0
 TIMED_OUT=0
 DEADLINE=$((SECONDS + TIMEOUT))
 while kill -0 "$QPID" 2>/dev/null; do
     if [ "$PANIC_EXIT" = 1 ] && grep -Eq -- "$PANIC_MARKERS" "$LOG" 2>/dev/null; then
         PANICKED=1
+        kill "$QPID" 2>/dev/null || true
+        break
+    fi
+    if [ "$FAIL_EXIT" = 1 ] && grep -Eq -- "$FAIL_MARKERS" "$LOG" 2>/dev/null; then
+        FAILED=1
         kill "$QPID" 2>/dev/null || true
         break
     fi
@@ -152,6 +171,14 @@ if [ "$RC" -ne 0 ] && [ "$RC" -ne 143 ] && [ "$RC" -ne 124 ]; then
     echo "run-pearboot-qemu.sh: qemu exited with status $RC" >&2
     cat "$WORK/qemu.out" >&2
     exit 1
+fi
+
+if [ "$FAILED" = 1 ]; then
+    echo
+    echo "==> boot failure detected, stopped early"
+    tr -d '\r' <"$LOG" | sed $'s/\033\[[0-9;]*[A-Za-z]//g' \
+        | grep -E -- "$FAIL_MARKERS" | head -n 6 || true
+    exit 4
 fi
 
 if [ "$TIMED_OUT" = 0 ] && [ "$RC" -eq 0 ]; then

@@ -53,6 +53,8 @@ pub struct Layout {
     pub kernel_end: u64,
     /// Where `boot_args` goes (page aligned).
     pub bootargs: u64,
+    /// Start of the reserved booter-payload area after the boot-args page.
+    pub booter_payload: u64,
     /// Where the flattened device tree goes (page aligned).
     pub devtree: u64,
     /// Where the UEFI memory-map copy goes (page aligned).
@@ -84,9 +86,16 @@ pub fn page_align_up(v: u64) -> u64 {
 
 /// Compute the segment run and the addresses pearBoot will hand to XNU.
 ///
-/// `devtree_size` and `memory_map_size` are the already-known sizes of the
-/// structures to place after the kernel; both are rounded up to a page.
-pub fn plan(macho: &MachO<'_>, devtree_size: u64, memory_map_size: u64) -> Result<Layout, Error> {
+/// `booter_payload_size`, `devtree_size` and `memory_map_size` are the sizes of
+/// the structures placed after the boot-args page; each is rounded up to a
+/// page. Keeping payloads in their own range prevents an executable kext from
+/// overlapping the device tree.
+pub fn plan(
+    macho: &MachO<'_>,
+    booter_payload_size: u64,
+    devtree_size: u64,
+    memory_map_size: u64,
+) -> Result<Layout, Error> {
     let mut start = u64::MAX;
     let mut end = 0u64;
 
@@ -121,7 +130,8 @@ pub fn plan(macho: &MachO<'_>, devtree_size: u64, memory_map_size: u64) -> Resul
 
     let kernel_end = page_align_up(end);
     let bootargs = kernel_end;
-    let devtree = bootargs + page_align_up(devtree_size.max(1));
+    let booter_payload = bootargs + PAGE_SIZE;
+    let devtree = booter_payload + page_align_up(booter_payload_size.max(1));
     let memory_map = devtree + page_align_up(memory_map_size.max(MAP_MAX_BYTES).max(1));
     let efi_tables = memory_map + page_align_up(MAP_MAX_BYTES.max(1));
     let stub = efi_tables + PAGE_SIZE;
@@ -152,6 +162,7 @@ pub fn plan(macho: &MachO<'_>, devtree_size: u64, memory_map_size: u64) -> Resul
         base: start,
         kernel_end,
         bootargs,
+        booter_payload,
         devtree,
         memory_map,
         efi_tables,

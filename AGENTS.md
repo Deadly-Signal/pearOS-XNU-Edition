@@ -16,17 +16,18 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always keep `patches/` up-to-date.
 - README should be short and concise.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
-- Always keep `docs/` updated.
+- Always keep `docs/` and `todo.md` updated.
 - Only document what is actually relevant for us.
 - Use subagents (max 5) when needed for audit/implementations (general subagent). Using different worktrees is recommended if subagents are touching the same file.
 - Never include/commit or push this host-specific environment details, internal caveats, current machine limitations, credentials, local paths, or operational notes to this repo.
 - Always redirect logs to a log file in `/tmp` for long running commands.
 - Always prefer things to be auto-growable over fixed values whenever possible.
 - Default filesystem: `ext4`.
-- Most things might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.
+- Most things (e.g, drivers) might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.
 - git commit must always use `-s` argument.
 - Always update build setup step by step in `docs` with good details.
-- Use Edit tool, not scripted Python/`sed` commands to edit source code.
+- Always quick review git diff before commiting.
+- **You MUST use Edit tool call/function; Do NOT use scripted Python/`sed` shell commands to edit source code.**
 - Its good to also have automated build scripts (auto download, setup, etc).
 - Always use websearch when unsure or to look up a solution for a problem you are facing.
 - We need to crosscompile the kernel here.

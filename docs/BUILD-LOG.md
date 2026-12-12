@@ -341,3 +341,53 @@ Couldn't alloc class "PearBootStub"
 A codeless kext was read, unserialized, registered and dispatched to the
 catalogue. `Couldn't alloc class` is expected: the stub has no executable, so
 no `PearBootStub` IOClass exists. See [KEXT-SUPPORT.md](KEXT-SUPPORT.md).
+
+### 5. First executable booter kext
+
+The codeless stub proved the booter path; the next step was an actual
+`MH_KEXT_BUNDLE` that KXLD links against the running kernel and IOKit then
+starts. `src/kexts/pearboot_stub` is that kext: an `IOService` subclass whose
+personality matches `IOResources`, built by `scripts/build-kexts.sh` and
+embedded in pearBoot next to the kernel.
+
+Four separate problems had to be fixed before it linked:
+
+- **The kernel and kext disagreed about C++ ABI.** The kernel builds with
+  `XNU_TARGET_OS_OSX`, which sets `APPLE_KEXT_VTABLE_PADDING=1`; the kext did
+  not, so its `IOService` vtable had 168 slots instead of 266 and KXLD
+  rejected every subclass as binary-incompatible. The kext build now passes
+  the same `DEPLOYMENT_TARGET_FLAGS` define, and `-keep_relocs` keeps the
+  external relocation table KXLD uses to patch vtable slots.
+- **There were no `com.apple.kpi.*` interfaces.** Without a kernel collection
+  nothing described the kernel components, and an interface's export list is
+  what KXLD resolves a kext against. `OSKext::createKernelComponentKexts()`
+  now parses the kernel's existing `__LINKINFO,__symbolsets` plist and
+  synthesizes one `MH_KEXT_BUNDLE` interface per component, exactly as
+  `kextsymboltool` would. See [KEXT-SUPPORT.md](KEXT-SUPPORT.md).
+- **The synthesized components had no `kmod_info`.** The first linked kext
+  panicked while building its dependency `kmod_reference` list, because each
+  interface kext is expected to own a fake `kmod_info` even though it never
+  runs `loadExecutable()`. The components now allocate one.
+- **SHA-256 was not available.** `OSKext::validateKextMapping()` calls
+  `mach_vm_region_recurse()`, which hashes the mapping with
+  `VM_KERNEL_ADDRHASH()`; that dereferences `g_crypto_funcs`, normally set by
+  the corecrypto kext. The wrapper now falls back to the built-in
+  `osfmk/corecrypto` digest, like the existing RNG fallbacks.
+
+The size-based `OSUnserializeXML()` entry point also requires the last byte of
+its input range to be NUL, so the plist section is copied with one extra byte
+and that length is passed.
+
+Evidence from the serial log:
+
+```
+pearos: PearBootStub kext start (id 10, addr 0xffffff7f80e01978)
+...
+pearos: PearBootStub IOService::start on IOResources
+```
+
+The first line is the kext's `kmod_info` start routine; the second is
+`IOService::start()` dispatched by the IOCatalogue against `IOResources`,
+which only works if KXLD patched the `PearBootStub` and `OSMetaClass` vtables
+correctly. Boot continues past the kext and stops at the still-unmatched root
+`IOMedia`/`Apple_HFS` provider.

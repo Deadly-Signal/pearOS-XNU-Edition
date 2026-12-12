@@ -34,7 +34,7 @@ fn real_kernel_parses_and_plans() {
 
     let devtree_size = 16 * 1024;
     let memory_map_size = plan::BOOT_STRUCT_PAGES * 4096;
-    let layout = plan::plan(&macho, devtree_size, memory_map_size).expect("plan");
+    let layout = plan::plan(&macho, 0, devtree_size, memory_map_size).expect("plan");
 
     // Only the addresses fixed by the hardware/link layout are hard-coded.
     // `kernel_end` and `total_size` follow every kernel rebuild, so they are
