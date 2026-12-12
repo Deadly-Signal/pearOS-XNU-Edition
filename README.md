@@ -1,4 +1,4 @@
-# pearOS XNU Edition
+<h1 align="center">pearOS XNU Edition</h1>
 
 pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
 desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64**.
