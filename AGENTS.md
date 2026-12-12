@@ -49,5 +49,5 @@ README.md
 LICENSE
 ...
 ```
-- Research sources: https://github.com/pearOS-bsd, https://github.com/PureDarwin/PureDarwin
+- Research sources: https://github.com/pearOS-bsd (this has everything we'll need), https://github.com/PureDarwin/PureDarwin
 
