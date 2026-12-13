@@ -57,14 +57,21 @@ build_one() {
     fi
     cp "$tbddir/libSystem.tbd" "$obj/libSystem.tbd"
     [ -f "$tbddir/libsqlite3.tbd" ] && cp "$tbddir/libsqlite3.tbd" "$obj/libsqlite3.tbd"
+    [ -f "$tbddir/CoreFoundation.tbd" ] && cp "$tbddir/CoreFoundation.tbd" "$obj/CoreFoundation.tbd"
     echo "==> $name (pearOS d, x86_64 Mach-O)"
     # shellcheck disable=SC2086  # the flag lists are deliberately word-split
     "$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
         -fno-stack-protector -Wall -Wno-unused-function $cflags \
         -c "$src" -o "$obj/$name.o"
     # shellcheck disable=SC2086
-    "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
-        -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem $lflags
+    if [ "$name" = cfprefsd ]; then
+        "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
+            -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem "$obj/CoreFoundation.tbd"
+    else
+        # shellcheck disable=SC2086
+        "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
+            -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem $lflags
+    fi
     file "$OUT/$name"
 }
 

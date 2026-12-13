@@ -15,3 +15,4 @@ distnoted|distnoted/distnoted.c|distnoted/launchd/com.apple.distnoted.xpc.daemon
 opendirectoryd|opendirectoryd/opendirectoryd.c|opendirectoryd/launchd/com.apple.opendirectoryd.plist|-fblocks|
 runningboardd|runningboardd/runningboardd.c|runningboardd/launchd/com.apple.runningboardd.plist|-fblocks|
 tccd|tccd/tccd.c|tccd/launchd/com.apple.tccd.system.plist|-fblocks|-weak-lsqlite3
+cfprefsd|cfprefsd/cfprefsd.c|cfprefsd/launchd/com.apple.cfprefsd.xpc.daemon.plist|-fblocks|CoreFoundation

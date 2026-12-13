@@ -46,6 +46,9 @@ env:
     pd.x86_64.bash
     pd.x86_64.zsh
     pd.x86_64.toybox
+    pd.x86_64.corefoundation
+    pd.x86_64.foundation
+    pd.x86_64.icu
 
 jobs:
   build:
@@ -130,6 +133,9 @@ jobs:
           BASH=${P[4]}
           ZSH=${P[5]}
           TOYBOX=${P[6]}
+          COREF=${P[7]}
+          FOUNDATION=${P[8]}
+          ICU=${P[9]}
           test -f "$LIBSYSTEM/usr/lib/dyld"
           test -f "$LIBSYSTEM/usr/lib/libSystem.B.dylib"
           test -f "$LIBSYSTEM/usr/lib/system/libdyld.dylib"
@@ -137,12 +143,18 @@ jobs:
           test -x "$ZSH/bin/zsh"
           test -x "$TOYBOX/bin/toybox"
           test -s "$TOYBOX/applets.txt"
+          test -f "$COREF/usr/lib/libCoreFoundation.dylib"
+          test -f "$FOUNDATION/usr/lib/libFoundation.dylib"
+          test -f "$ICU/usr/lib/libicucore.A.dylib"
           fail=0
           for f in "$LIBSYSTEM/usr/lib/dyld" \
                    "$LIBSYSTEM/usr/lib/libSystem.B.dylib" \
                    "$LIBSYSTEM/usr/lib/system/libdyld.dylib" \
                    "${RUNTIME[0]}/usr/lib/libobjc.A.dylib" \
-                   "$BASH/bin/bash" "$ZSH/bin/zsh" "$TOYBOX/bin/toybox"; do
+                   "$BASH/bin/bash" "$ZSH/bin/zsh" "$TOYBOX/bin/toybox" \
+                   "$COREF/usr/lib/libCoreFoundation.dylib" \
+                   "$FOUNDATION/usr/lib/libFoundation.dylib" \
+                   "$ICU/usr/lib/libicucore.A.dylib"; do
             if file "$f" | grep -q 'Mach-O 64-bit x86_64'; then
               echo "ok: $f"
             else
@@ -163,6 +175,9 @@ jobs:
           BASH=${P[4]}
           ZSH=${P[5]}
           TOYBOX=${P[6]}
+          COREF=${P[7]}
+          FOUNDATION=${P[8]}
+          ICU=${P[9]}
           OUT=darwin-userland
           mkdir -p "$OUT/usr/lib/system" "$OUT/bin" "$OUT/share/toybox"
           cp "$LIBSYSTEM/usr/lib/dyld" "$OUT/usr/lib/"
@@ -178,6 +193,19 @@ jobs:
           # names to create as symlinks to it.
           cp "$TOYBOX/bin/toybox" "$OUT/bin/"
           cp "$TOYBOX/applets.txt" "$OUT/share/toybox/applets.txt"
+          # CoreFoundation/Foundation are needed by cfprefsd and later
+          # Foundation-based system daemons. Include their dylibs and complete
+          # framework layouts (including versioned framework symlinks).
+          cp "$COREF/usr/lib/libCoreFoundation.dylib" "$OUT/usr/lib/"
+          cp "$FOUNDATION/usr/lib/libFoundation.dylib" "$OUT/usr/lib/"
+          # CoreFoundation links the ICU core dylib; include the package's
+          # runtime dylibs so dyld can resolve it without the Nix store.
+          cp "$ICU"/usr/lib/*.dylib "$OUT/usr/lib/"
+          mkdir -p "$OUT/System/Library/Frameworks"
+          cp -a "$COREF/System/Library/Frameworks/CoreFoundation.framework" \
+            "$OUT/System/Library/Frameworks/"
+          cp -a "$FOUNDATION/System/Library/Frameworks/Foundation.framework" \
+            "$OUT/System/Library/Frameworks/"
           tar -czf darwin-userland-x86_64.tar.gz -C "$OUT" .
           ls -l darwin-userland-x86_64.tar.gz
           sha256sum darwin-userland-x86_64.tar.gz | tee darwin-userland-x86_64.tar.gz.sha256

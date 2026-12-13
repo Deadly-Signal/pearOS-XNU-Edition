@@ -513,14 +513,30 @@ staging script installs each binary as `/usr/libexec/pearos/<name>` and its job
 plist into `/usr/libexec/pearos/jobs`. Verified in the guest: a look-up of
 `com.apple.system.opendirectoryd.libinfo` starts `opendirectoryd`, which checks
 its libinfo and membership services in and runs `main` while bash stays usable.
-The daemons that link CoreFoundation/Foundation (cfprefsd and the ObjC ones) stay
-out until those frameworks are staged.
+The source-build artifact now also carries CoreFoundation, Foundation and ICU.
+`cfprefsd` builds against CoreFoundation and is staged only when both framework
+runtimes are present. Its runtime still needs a guest boot with the expanded
+artifact before it is considered verified.
 
 `scripts/test-darwin-shell-qemu.sh --toybox --services` drives all of it:
 
 ```
 PASS: launchd -> dyld/libSystem -> bash -> input -> builtins -> exec -> daemons
 ```
+
+### 4. Framework runtime artifact and cfprefsd
+
+The PureDarwin fetch script and source-build workflow now include
+CoreFoundation, Foundation and ICU. CI packages their dylibs (and the versioned
+framework layouts) with the shell artifact; staging installs their
+install-name dylibs into `/usr/lib` plus the ICU runtime dylibs needed by
+CoreFoundation. `build-pearos-daemons.sh` also builds `cfprefsd` against the
+repository's CoreFoundation stub and installs its system-daemon plist only when
+the selected userland artifact has both framework runtimes.
+
+The cfprefsd Mach-O build succeeds locally. Its runtime and preferences
+protocol are not yet claimed as guest-verified: that requires staging the
+expanded CI artifact and booting that image.
 
 > Note: the kexts' own `kprintf()` logs are compiled out because the kernel
 > config sets `CONFIG_NO_KPRINTF_STRINGS`, which maps `kprintf()` to a no-op for

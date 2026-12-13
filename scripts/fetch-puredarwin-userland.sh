@@ -76,6 +76,9 @@ ATTRS=(
     # gzip, diff, sort, ...): the toolbox a shell needs without pulling in a
     # separate package per GNU utility.
     "pd.x86_64.toybox:PD_TOYBOX"
+    "pd.x86_64.corefoundation:PD_COREF"
+    "pd.x86_64.foundation:PD_FOUNDATION"
+    "pd.x86_64.icu:PD_ICU"
 )
 
 echo "==> substituting from the PureDarwin binary cache"

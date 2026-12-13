@@ -126,6 +126,9 @@ if [ "$USE_TARBALL" = 1 ]; then
     LIBOBJC_F=$UNPACK/usr/lib/libobjc.A.dylib
     LIBCXX_F=$UNPACK/usr/lib/libc++.1.dylib
     LIBCXXABI_F=$UNPACK/usr/lib/libc++abi.dylib
+    COREF_F=$UNPACK/usr/lib/libCoreFoundation.dylib
+    FOUNDATION_F=$UNPACK/usr/lib/libFoundation.dylib
+    ICU_LIBDIR=$UNPACK/usr/lib
     BASH_BIN=$UNPACK/bin/bash
     ZSH_BIN=$UNPACK/bin/zsh
     TOYBOX_BIN=$UNPACK/bin/toybox
@@ -139,6 +142,9 @@ else
     LIBOBJC_F=$LIBOBJC/usr/lib/libobjc.A.dylib
     LIBCXX_F=$LIBCXX/usr/lib/libc++.1.dylib
     LIBCXXABI_F=$LIBCXXABI/usr/lib/libc++abi.dylib
+    COREF_F=${PD_COREF:+$PD_COREF/usr/lib/libCoreFoundation.dylib}
+    FOUNDATION_F=${PD_FOUNDATION:+$PD_FOUNDATION/usr/lib/libFoundation.dylib}
+    ICU_LIBDIR=${PD_ICU:+$PD_ICU/usr/lib}
     BASH_BIN=$BASH/bin/bash
     ZSH_BIN=$ZSH/bin/zsh
     # toybox is optional: an artifact built before it was added still stages a
@@ -234,6 +240,21 @@ install_file "$LIBCXX_F" /usr/lib/libc++.1.dylib 0100755
 install_link libc++.1.dylib /usr/lib/libc++.dylib
 install_file "$LIBCXXABI_F" /usr/lib/libc++abi.dylib 0100755
 
+# These frameworks are needed by cfprefsd and the next layer of system
+# daemons. Stage their install-name dylibs when the selected artifact has them.
+if [ -n "$COREF_F" ] && [ -f "$COREF_F" ]; then
+    install_file "$COREF_F" /usr/lib/libCoreFoundation.dylib 0100755
+fi
+if [ -n "$FOUNDATION_F" ] && [ -f "$FOUNDATION_F" ]; then
+    install_file "$FOUNDATION_F" /usr/lib/libFoundation.dylib 0100755
+fi
+if [ -n "$ICU_LIBDIR" ] && [ -d "$ICU_LIBDIR" ]; then
+    for icu in "$ICU_LIBDIR"/libicu*.dylib; do
+        [ -f "$icu" ] || continue
+        install_file "$icu" "/usr/lib/${icu##*/}" 0100755
+    done
+fi
+
 # The compatibility names: binaries link against these, libSystem provides them.
 for compat in libc libm libpthread libdl libinfo libresolv.9 libresolv libbsm.0 libbsm; do
     install_link libSystem.B.dylib "/usr/lib/$compat.dylib"
@@ -282,6 +303,12 @@ if [ -f "$DAEMON_LIST" ]; then
     while IFS='|' read -r name src plist cflags lflags; do
         case "$name" in ""|\#*) continue ;; esac
         bin=$DAEMONS_OUT/$name
+        if [ "$name" = cfprefsd ] &&
+            { [ -z "$COREF_F" ] || [ -z "$FOUNDATION_F" ] ||
+              [ ! -f "$COREF_F" ] || [ ! -f "$FOUNDATION_F" ]; }; then
+            echo "==> cfprefsd not staged; CoreFoundation/Foundation are absent" >&2
+            continue
+        fi
         if [ ! -f "$bin" ]; then
             echo "==> $name not built; run scripts/build-pearos-daemons.sh to add it" >&2
             continue
