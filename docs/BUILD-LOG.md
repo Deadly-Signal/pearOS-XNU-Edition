@@ -570,21 +570,24 @@ bridge `Configuration()` descriptors, validates their QWord windows, and
 passes segment, bus range, and translation data in
 `/chosen/pearOS,pci-root-resources`; the kext validates the handoff. This
 provides the firmware's active `_CRS`-equivalent view on UEFI boots, not general
-AML `_CRS` evaluation. The scanner still logs assigned BAR bases without
-probing sizes or writing configuration, validates BAR base addresses against
-the decoded windows, and publishes each discovered function as a
-`PearPCIDevice` IOKit service nub. During its exclusive startup window the
-enumerator disables decode, sizes only assigned BARs, restores their original
-register values, checks the full ranges against root windows and conflicts, and
-adds safe MMIO ranges to each nub's `IODeviceMemory` list. QEMU verifies the
+AML `_CRS` evaluation. The scanner validates assigned BARs against the decoded
+windows and publishes each discovered function as a `PearPCIDevice` IOKit
+service nub. During its exclusive startup window the
+enumerator disables inherited bus mastering, disables decode while sizing only
+assigned BARs, restores BAR/decode state without restoring bus mastering,
+checks full ranges against root windows and conflicts, and adds safe MMIO ranges
+to each nub's `IODeviceMemory` list. QEMU verifies the
 VirtIO network's 64-bit common-config BAR at `0x800000000` with size `0x4000`,
 two mapped MMIO descriptors on its IOKit nub, and provider-mediated config
-reads. Config writes/command control, interrupt routing and DMA remain
-outstanding. The first `PearVirtIO` network transport validates the modern
+reads. The nub provides a locked, validated command-register update operation;
+the VirtIO driver leaves bus mastering disabled until queue activation. The
+first `PearVirtIO` network transport validates the modern
 capability chain, maps BAR4, resets the function, negotiates `VERSION_1` and
-`MAC`, and reads QEMU's `52:54:00:12:34:57` address. QEMU asserts that feature
-negotiation reaches status `0x0b`; queue setup, DMA, interrupts and packet I/O
-are not implemented yet.
+`MAC`, and reads QEMU's `52:54:00:12:34:57` address. An aligned page is mapped
+through XNU `IODMACommand` to a device-visible IOVA, while the driver confirms
+bus mastering remains off. QEMU asserts status `0x0b`, successful DMA mapping
+and the disabled bus-master state. Virtqueues, interrupts and packet I/O remain
+unimplemented.
 
 ### 5. Bootable UEFI ISO
 

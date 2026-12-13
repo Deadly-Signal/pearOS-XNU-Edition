@@ -191,12 +191,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Add read-only q35 PCI discovery, validated ACPI MCFG handoff and segment
       zero ECAM mapping; QEMU verifies bridge traversal, VGA and modern VirtIO.
 - [ ] Implement the remaining PCI provider/resource groundwork in
-      `docs/VIRTUAL-DEVICES.md`: PCI command control, direct AML `_CRS`
-      fallback, interrupts and DMA;
+      `docs/VIRTUAL-DEVICES.md`: direct AML `_CRS` fallback, interrupts and
+      queue-backed DMA;
       then a modern VirtIO PCI/split-ring core. UEFI MCFG/ECAM, bridge
       traversal, root windows, safe assigned-BAR sizing/mapping, IOKit device
-      nubs, modern capability discovery and VERSION_1/MAC negotiation are
-      QEMU-tested.
+      nubs, bus-master isolation, modern capability discovery, VERSION_1/MAC
+      negotiation and an XNU IODMACommand mapping are QEMU-tested.
 - [ ] Add VirtIO block and network drivers on the shared transport, adapting
       to IOStorageFamily and XNU BSD `ifnet`; start with conservative features.
 - [ ] Write virtio-gpu 2D display support (single software-backed scanout first;

@@ -2,16 +2,18 @@
  *
  * Modern VirtIO PCI capability discovery and MMIO mapping.
  *
- * This first transport layer intentionally does not negotiate features, alter
- * device status, allocate queues, enable bus mastering, or issue DMA. It proves
- * that the PCI provider exposes the standard capability windows safely.
+ * This transport layer negotiates modern features and verifies XNU DMA mapping.
+ * It does not allocate/activate virtqueues or enable PCI bus mastering yet.
  */
 #include <mach/kmod.h>
 #include <libkern/libkern.h>
+#include <IOKit/IODMACommand.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <libkern/c++/OSNumber.h>
+#include <kern/task.h>
 #include <stdint.h>
 
 #define super IOService
@@ -37,6 +39,9 @@ class PearVirtIONet : public IOService {
 	uint8_t fDeviceBar;
 	uint32_t fDeviceOffset;
 	uint32_t fDeviceLength;
+	IOBufferMemoryDescriptor *fDmaBuffer;
+	IODMACommand *fDmaCommand;
+	uint64_t fDmaAddress;
 
 public:
 	virtual bool init(OSDictionary *dictionary = NULL) override;
@@ -95,6 +100,9 @@ PearVirtIONet::init(OSDictionary *dictionary)
 	fDeviceBar = 0xFF;
 	fDeviceOffset = 0;
 	fDeviceLength = 0;
+	fDmaBuffer = NULL;
+	fDmaCommand = NULL;
+	fDmaAddress = 0;
 	return true;
 }
 
@@ -295,6 +303,54 @@ PearVirtIONet::start(IOService *provider)
 		IOLog("PearVirtIO: MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
 		    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 	}
+	/*
+	 * Verify that XNU can provide a device-visible DMA segment before any
+	 * queue is exposed. Keep this single aligned page mapped as a foundation;
+	 * the adapter deliberately leaves PCI bus mastering disabled until queue
+	 * memory and descriptor ownership are fully initialized.
+	 */
+	constexpr UInt32 kDmaProbeSize = 4096;
+	fDmaBuffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+	    kIODirectionInOut, kDmaProbeSize, kDmaProbeSize);
+	fDmaCommand = IODMACommand::withSpecification(
+	    kIODMACommandOutputHost64, 64, kDmaProbeSize,
+	    IODMACommand::kMapped, kDmaProbeSize, kDmaProbeSize);
+	if (!fDmaBuffer || !fDmaCommand ||
+	    fDmaCommand->setMemoryDescriptor(fDmaBuffer, true) != kIOReturnSuccess) {
+		IOLog("PearVirtIO: XNU DMA mapping is unavailable\n");
+		return false;
+	}
+	IODMACommand::Segment64 dmaSegment = {};
+	UInt32 dmaSegmentCount = 1;
+	UInt64 dmaOffset = 0;
+	if (fDmaCommand->gen64IOVMSegments(&dmaOffset, &dmaSegment,
+	    &dmaSegmentCount) != kIOReturnSuccess ||
+	    dmaSegmentCount != 1 || dmaSegment.fLength != kDmaProbeSize) {
+		IOLog("PearVirtIO: DMA probe did not produce one complete segment\n");
+		return false;
+	}
+	fDmaAddress = dmaSegment.fIOVMAddr;
+	if (provider->callPlatformFunction("PearPCIUpdateCommand", false,
+	    (void *)(uintptr_t)0, (void *)(uintptr_t)0, NULL, NULL) !=
+	    kIOReturnSuccess) {
+		IOLog("PearVirtIO: PCI command register is not provider-owned\n");
+		return false;
+	}
+	if (provider->callPlatformFunction("PearPCIUpdateCommand", false,
+	    (void *)(uintptr_t)8, (void *)(uintptr_t)0, NULL, NULL) !=
+	    kIOReturnBadArgument) {
+		IOLog("PearVirtIO: PCI provider accepted an unsupported command bit\n");
+		return false;
+	}
+	IOLog("PearVirtIO: PCI command updates are provider-validated\n");
+	uint32_t commandAndStatus = 0;
+	if (!read_config_dword(provider, 0x04, &commandAndStatus) ||
+	    ((commandAndStatus & 0x0004) != 0)) {
+		IOLog("PearVirtIO: bus mastering was enabled before queue setup\n");
+		return false;
+	}
+	IOLog("PearVirtIO: XNU DMA mapped one aligned page at IOVA 0x%llx; bus mastering remains off\n",
+	    (unsigned long long)fDmaAddress);
 	IOLog("PearVirtIO: mapped %u BAR windows for modern network transport\n",
 	    (unsigned)__builtin_popcount((unsigned)fMappedBarMask));
 	registerService();
@@ -310,6 +366,15 @@ PearVirtIONet::stop(IOService *provider)
 void
 PearVirtIONet::free(void)
 {
+	if (fDmaCommand) {
+		(void)fDmaCommand->clearMemoryDescriptor(true);
+		fDmaCommand->release();
+		fDmaCommand = NULL;
+	}
+	if (fDmaBuffer) {
+		fDmaBuffer->release();
+		fDmaBuffer = NULL;
+	}
 	for (unsigned int index = 0; index < 6; ++index) {
 		if (fBarMappings[index]) {
 			fBarMappings[index]->release();

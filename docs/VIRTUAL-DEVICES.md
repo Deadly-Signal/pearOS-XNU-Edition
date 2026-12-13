@@ -38,15 +38,17 @@ shared and tested PCI/resource/interrupt layer.
     XNU receives these in `/chosen/pearOS,pci-root-resources`; the scanner
     validates the BAR base addresses against those windows, and publishes
     identified PCI functions as IOKit `PearPCIDevice` nubs. This is discovery
-    only. As the exclusive early config-space owner, it probes only
-    firmware-assigned BARs with decode disabled, restores all registers, checks
-    each full range against root windows and other claims, and publishes
-    validated MMIO ranges as `IODeviceMemory`. Child drivers can use the
-    provider's `PearPCIReadConfigDword` platform function and map a BAR through
-    normal IOKit device-memory APIs. The first `PearVirtIO` network adapter
-    discovers/maps modern capability windows, resets the device, negotiates
-    `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC address.
-    Virtqueues, PCI bus-master control, DMA, interrupts and packet I/O remain.
+     only. As the exclusive early config-space owner, it disables inherited
+     bus mastering, probes only firmware-assigned BARs with decode disabled,
+     restores BAR/decode state without returning DMA ownership, checks each full
+     range against root windows and other claims, and publishes validated MMIO
+     ranges as `IODeviceMemory`. Child drivers can use provider-mediated config
+     reads/command updates and map BARs through IOKit. The first `PearVirtIO`
+     network adapter discovers/maps modern capabilities, negotiates
+     `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC. It also
+     maps an aligned page with XNU `IODMACommand`; it intentionally keeps bus
+     mastering off until queues are fully configured. Split virtqueues,
+     interrupts and packet I/O remain.
     Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy

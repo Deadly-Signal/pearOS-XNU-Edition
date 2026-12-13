@@ -183,6 +183,8 @@ wait_for_text {bridge buses primary=0 secondary=1 subordinate=1} \
     "PearPCIScan did not follow the configured PCIe root-port bus window"
 wait_for_text {01:00.0 1af4:1041} \
     "PearPCIScan did not find the modern VirtIO network device behind a bridge"
+wait_for_text {disabled inherited bus mastering for 01:00.0} \
+    "PearPCIScan left firmware-enabled DMA active on the VirtIO function"
 wait_for_text {01:00.0 BAR4 MMIO size 0x0000000000004000} \
     "the PCI owner did not safely size and claim the VirtIO common-config BAR"
 wait_for_text {nub config read verified for 01:00.0} \
@@ -207,6 +209,12 @@ wait_for_text {PearVirtIO: negotiated VERSION_1 and MAC, status=0xb} \
     "PearVirtIO did not negotiate VERSION_1 and the network MAC feature"
 wait_for_text {PearVirtIO: MAC 52:54:00:12:34:57} \
     "PearVirtIO did not read a stable MAC address from device configuration"
+wait_for_text {PearVirtIO: PCI command updates are provider-validated} \
+    "PearVirtIO did not validate command-register changes through the PCI owner"
+wait_for_text {PearVirtIO: XNU DMA mapped one aligned page at IOVA } \
+    "PearVirtIO could not map DMA memory through XNU IODMACommand"
+wait_for_text {bus mastering remains off} \
+    "PearVirtIO enabled PCI bus mastering before queue setup"
 wait_for_text {PearVirtIO: mapped 1 BAR windows for modern network transport} \
     "PearVirtIO did not discover and map the modern VirtIO network capabilities"
 wait_for_text {launchd: serving the bootstrap port} \

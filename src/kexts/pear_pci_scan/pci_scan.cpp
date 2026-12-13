@@ -285,6 +285,30 @@ PearPCIDevice::callPlatformFunction(const char *functionName,
 		*value = pci_read(fBus, fDevice, fFunction, (uint8_t)offset);
 		return kIOReturnSuccess;
 	}
+	if (functionName &&
+	    strcmp(functionName, "PearPCIUpdateCommand") == 0) {
+		const uintptr_t setBits = (uintptr_t)param1;
+		const uintptr_t clearBits = (uintptr_t)param2;
+		const uint16_t writableBits = 0x0007; /* I/O, memory, bus master */
+		if (((setBits | clearBits) & ~writableBits) != 0 ||
+		    (setBits & clearBits) != 0) {
+			return kIOReturnBadArgument;
+		}
+
+		/*
+		 * Keep the read/modify/write under the config lock and write only
+		 * the command halfword; writing the full status dword could clear
+		 * write-one-to-clear PCI status bits.
+		 */
+		IOLockLock(gPciConfigLock);
+		const uint16_t command =
+		    (uint16_t)pci_read_unlocked(fBus, fDevice, fFunction, 0x04);
+		const uint16_t updated =
+		    (command | (uint16_t)setBits) & ~(uint16_t)clearBits;
+		pci_write_command_unlocked(fBus, fDevice, fFunction, updated);
+		IOLockUnlock(gPciConfigLock);
+		return kIOReturnSuccess;
+	}
 	return super::callPlatformFunction(functionName, waitForFunction,
 	    param1, param2, param3, param4);
 }
@@ -363,7 +387,7 @@ pci_claim_bar_range(uint8_t kind, uint64_t base, uint64_t size,
 /*
  * The enumerator is the sole PCI config-space owner before publishing any
  * device nub. Probe only nonzero, firmware-assigned BARs; disable decode during
- * the probe and restore the original BAR dwords and command register exactly.
+ * the probe and never return firmware-enabled bus mastering to a child device.
  */
 static void
 pci_size_assigned_bars(uint8_t bus, uint8_t device, uint8_t function,
@@ -377,6 +401,7 @@ pci_size_assigned_bars(uint8_t bus, uint8_t device, uint8_t function,
 	const uint32_t barCount = headerType == 0 ? 6 : headerType == 1 ? 2 : 0;
 	const uint16_t command =
 	    (uint16_t)pci_read_unlocked(bus, device, function, 0x04);
+	pci_write_command_unlocked(bus, device, function, command & ~7U);
 
 	for (uint32_t index = 0; index < barCount; ++index) {
 		PciBarInfo *bar = &bars[index];
@@ -397,7 +422,8 @@ pci_size_assigned_bars(uint8_t bus, uint8_t device, uint8_t function,
 		    : 0;
 
 		/* Never probe while the device is decoding its BAR windows. */
-		pci_write_command_unlocked(bus, device, function, command & ~3U);
+		/* Disable decode and bus mastering while probing a BAR mask. */
+		pci_write_command_unlocked(bus, device, function, command & ~7U);
 		pci_write_unlocked(bus, device, function, offset, 0xFFFFFFFFU);
 		if (is64) {
 			pci_write_unlocked(bus, device, function,
@@ -412,7 +438,8 @@ pci_size_assigned_bars(uint8_t bus, uint8_t device, uint8_t function,
 			    (uint8_t)(offset + 4), high);
 		}
 		pci_write_unlocked(bus, device, function, offset, low);
-		pci_write_command_unlocked(bus, device, function, command);
+		/* Restore firmware decode state but keep DMA disabled for the child. */
+		pci_write_command_unlocked(bus, device, function, command & ~4U);
 
 		uint64_t base;
 		uint64_t mask;
@@ -475,6 +502,20 @@ pci_size_assigned_bars(uint8_t bus, uint8_t device, uint8_t function,
 		if (is64) {
 			++index;
 		}
+	}
+	IOLockUnlock(gPciConfigLock);
+}
+
+static void
+pci_disable_bus_master(uint8_t bus, uint8_t device, uint8_t function)
+{
+	IOLockLock(gPciConfigLock);
+	const uint16_t command =
+	    (uint16_t)pci_read_unlocked(bus, device, function, 0x04);
+	if ((command & 4U) != 0) {
+		pci_write_command_unlocked(bus, device, function, command & ~4U);
+		printf("pearos-pci: disabled inherited bus mastering for %02x:%02x.%x\n",
+		    (unsigned)bus, (unsigned)device, (unsigned)function);
 	}
 	IOLockUnlock(gPciConfigLock);
 }
@@ -810,6 +851,7 @@ pci_scan_inventory()
 				    (unsigned)b, (unsigned)d, (unsigned)f,
 				    (unsigned)(uint16_t)id, (unsigned)(uint16_t)(id >> 16),
 				    (unsigned)classCode, (unsigned)subclass);
+				pci_disable_bus_master(b, d, f);
 				PciBarInfo bars[6] = {};
 				pci_size_assigned_bars(b, d, f, headerReg, bars);
 				(void)pci_publish_device(b, d, f, id, classReg,
