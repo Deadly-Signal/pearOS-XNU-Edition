@@ -405,6 +405,13 @@ const PEARBOOT_STUB_KEXT_EXEC: &[u8] =
 /// On-disk path of the stub kext, reported to the kext system for logging.
 const PEARBOOT_STUB_KEXT_PATH: &[u8] = b"/pearboot/stub.kext\0";
 
+/// Initial read-only PCI configuration inventory for the q35 bring-up.
+const PCI_SCAN_KEXT_INFO: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_scan_info.bin"));
+const PCI_SCAN_KEXT_EXEC: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_scan_exec.bin"));
+const PCI_SCAN_KEXT_PATH: &[u8] = b"/pearboot/PearPCIScan.kext\0";
+
 /// Apple's IOStorageFamily: defines IOStorage, IOMedia, IOBlockStorageDriver
 /// and the partition schemes. It has to be loaded before root selection runs
 /// because `IOService::setRootMedia()` looks `IOBlockStorageDriver` up by name
@@ -439,7 +446,7 @@ static PEARBOOT_RAMDISK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_r
 /// while reading startup extensions and only later selects root, so what
 /// matters is that every class is registered by then. The array still reads in
 /// the order a real system loads them: the storage family that defines
-/// `IOMedia`, then the stub, then the filesystem that mounts from it.
+/// `IOMedia`, the stub, the early PCI inventory, then the filesystem.
 static BOOTER_KEXTS: &[BooterKext] = &[
     BooterKext {
         identifier: "com.apple.iokit.IOStorageFamily",
@@ -452,6 +459,12 @@ static BOOTER_KEXTS: &[BooterKext] = &[
         info: PEARBOOT_STUB_KEXT_INFO,
         exec: PEARBOOT_STUB_KEXT_EXEC,
         path: PEARBOOT_STUB_KEXT_PATH,
+    },
+    BooterKext {
+        identifier: "com.pearos.driver.PCIScan",
+        info: PCI_SCAN_KEXT_INFO,
+        exec: PCI_SCAN_KEXT_EXEC,
+        path: PCI_SCAN_KEXT_PATH,
     },
     BooterKext {
         identifier: "com.apple.filesystems.ext4",

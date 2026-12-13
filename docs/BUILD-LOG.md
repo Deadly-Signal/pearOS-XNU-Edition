@@ -557,6 +557,17 @@ does not encode channel order. Firmware that places a framebuffer inside
 ordinary usable RAM still needs an explicit memory-map carve-out before it is
 safe to support.
 
+### 7. Initial PCI inventory
+
+The `PearPCIScan` kext performs a bounded, read-only PCI mechanism-1 scan from
+its kmod start routine and logs function IDs/class codes. The OVMF/q35 shell
+test requires both a non-empty scan and QEMU standard VGA (`1234:1111`); the
+verified inventory contains six functions including VGA and an Intel e1000
+network controller. This is an enumeration smoke milestone only: it does not
+publish per-device IOKit providers, map BARs, parse ACPI `_CRS`, or configure
+interrupts/DMA. The scan deliberately avoids BAR sizing and device
+command-register writes pending resource ownership.
+
 ### 5. Bootable UEFI ISO
 
 `scripts/build-pearos-iso.py` creates a FAT ESP sized from the EFI loader,

@@ -188,8 +188,11 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `/chosen/pearOS,framebuffer`; QEMU verifies an active framebuffer outside
       usable RAM. RAMFB-specific support and explicit framebuffer carve-outs
       for firmware that reports it as usable RAM remain open.
-- [ ] Implement the remaining device groundwork in `docs/VIRTUAL-DEVICES.md`:
-      PCI enumeration/resource mapping and a modern VirtIO PCI/split-ring core.
+- [x] Add a read-only q35 PCI configuration inventory kext and assert QEMU VGA
+      discovery in the serial smoke test.
+- [ ] Implement the remaining PCI provider/resource groundwork in
+      `docs/VIRTUAL-DEVICES.md`: MCFG/ECAM, bridges, `_CRS`, BAR mapping,
+      interrupts and DMA; then a modern VirtIO PCI/split-ring core.
 - [ ] Add VirtIO block and network drivers on the shared transport, adapting
       to IOStorageFamily and XNU BSD `ifnet`; start with conservative features.
 - [ ] Write virtio-gpu 2D display support (single software-backed scanout first;

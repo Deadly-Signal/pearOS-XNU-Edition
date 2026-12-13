@@ -152,6 +152,10 @@ set prompt {bash-[0-9.]+# }
 # 1. launchd must be the PID 1 that serves the bootstrap port.
 wait_for {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
+wait_for {pearos-pci: [0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7] 1234:1111} \
+    "PearPCIScan did not find QEMU's standard VGA device"
+wait_for {pearos-pci: PCI scan complete: [1-9][0-9]* functions} \
+    "PearPCIScan did not enumerate PCI functions"
 wait_for {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for {launchd: started the job com.apple.console-shell} \

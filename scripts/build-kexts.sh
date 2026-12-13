@@ -5,6 +5,7 @@
 # Produces, under build/kexts:
 #
 #   PearBootStub.kext        the minimal KXLD smoke test (src/kexts)
+#   PearPCIScan.kext         read-only q35 PCI inventory (src/kexts)
 #   IOStorageFamily.kext     vendored Apple storage family (third_party)
 #   ext4.kext                vendored PureDarwin ext4 filesystem (third_party)
 #
@@ -178,6 +179,20 @@ if want PearBootStub; then
             "${STUB_EXTRA_FLAGS[@]}"
     else
         echo "==> kext already built (PearBootStub.kext); pass --force to rebuild"
+    fi
+fi
+
+# Read-only q35 PCI inventory. This is an initial transport-validation step;
+# it does not own devices or modify BARs/command registers.
+if want PearPCIScan; then
+    PCI_SRC=$OUT/.src/PearPCIScan
+    rm -rf "$PCI_SRC"
+    mkdir -p "$PCI_SRC/srcs"
+    cp "$ROOT/src/kexts/pear_pci_scan/pci_scan.cpp" "$PCI_SRC/srcs/"
+    if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearPCIScan.kext/Contents/MacOS/PearPCIScan" ]; then
+        build_one PearPCIScan "$PCI_SRC" "$ROOT/src/kexts/pear_pci_scan/Info.plist"
+    else
+        echo "==> kext already built (PearPCIScan.kext); pass --force to rebuild"
     fi
 fi
 

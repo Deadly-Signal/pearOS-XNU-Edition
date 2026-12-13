@@ -62,6 +62,7 @@ fi
 # run against a stale tree).
 if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
     for bundle_exe in PearBootStub/PearBootStub \
+                      PearPCIScan/PearPCIScan \
                       IOStorageFamily/IOStorageFamily \
                       ext4/ext4; do
         if [ ! -f "$KEXT_DIR/${bundle_exe%%/*}.kext/Contents/MacOS/${bundle_exe##*/}" ]; then
@@ -71,6 +72,7 @@ if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
     done
 fi
 for bundle_exe in PearBootStub/PearBootStub \
+                  PearPCIScan/PearPCIScan \
                   IOStorageFamily/IOStorageFamily \
                   ext4/ext4; do
     bundle=${bundle_exe%%/*}

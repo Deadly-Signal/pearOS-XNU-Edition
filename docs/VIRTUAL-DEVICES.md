@@ -26,11 +26,15 @@ shared and tested PCI/resource/interrupt layer.
    `fw_cfg`. QEMU RAMFB is configured by firmware through `fw_cfg`; it is a
    simple boot framebuffer, not a mode-setting GPU. Add a graphical smoke test
    that paints a known pattern before changing modes.
-2. **Establish PCI infrastructure.** Enumerate PCI configuration space and
-   ACPI `_CRS` resources for q35; allocate/map BARs; manage bus mastering,
-   INTx/MSI interrupts, reset, and DMA constraints. Expose a stable provider
-   interface to kexts. The project's XNU-derived tree has low-level x86 PCI
-   configuration hooks, but that is not by itself a complete PCI/IOKit provider.
+2. **Establish PCI infrastructure.** A first read-only q35 inventory now uses
+   PCI configuration mechanism 1 and a QEMU test requires the standard VGA ID.
+   It only logs discovered identifiers; it is not a PCI provider and must not
+   be mistaken for resource management. Next replace this temporary scan path
+   with MCFG/ECAM and legacy-config access, enumerate bridge bus ranges, parse
+   ACPI `_CRS`, and expose typed IOKit device/resource services. Then allocate
+   and map BARs; manage bus mastering, INTx/MSI interrupts, reset, and DMA
+   constraints. Do not probe BAR sizes or change command registers until the
+   shared ownership/resource layer exists.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status
