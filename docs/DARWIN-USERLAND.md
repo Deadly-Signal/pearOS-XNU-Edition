@@ -45,9 +45,27 @@ PEAROS_USERLAND_TARBALL=/path/to/darwin-userland-x86_64.tar.gz \
   scripts/stage-darwin-userland.sh
 ```
 
-The job uses `nix build --rebuild`, which compiles the derivation locally even
-when a cached output exists. Only the *dependencies* (LLVM, migcom, the SDK) come
-from the cache, so the components themselves are really built.
+The job works in two phases. It first fetches the dependencies *and* the
+reference outputs, then runs `nix build --rebuild`, which compiles each
+component locally and compares the result with the cached output. That is
+"compile from source, and check the source still produces what is published".
+
+Two things that do not work, recorded so they are not retried:
+
+- Starting with `--rebuild` fails: `some outputs ... are not valid, so checking
+  is not possible`. There has to be an output to compare against.
+- Disabling substitution outright (`--option substituters ''`) fails: Nix then
+  tries to build nixpkgs' bootstrap sources (`stage0-posix` and friends), which
+  exist only as cache artifacts.
+
+**Verified result** (run `userland-src-20261213-4`): the job ran ~1770
+compiler/linker invocations, verified every output is `Mach-O 64-bit x86_64`,
+published a 5 MB tarball, and an image staged from that tarball boots dyld to
+exactly the same point as one staged from the cache. The two paths agree.
+
+Also worth knowing: `external/corecrypto` is a git submodule of PureDarwin's
+flake. Without it the configure step fails with `include could not find ...
+corecrypto-src/pd/host-static.cmake`.
 
 **Feasibility, as measured rather than assumed:**
 

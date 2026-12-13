@@ -129,9 +129,11 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       binary cache rather than built (`scripts/fetch-puredarwin-userland.sh`).
       **Default approach: substitute the prebuilt artifact.**
       See `docs/DARWIN-USERLAND.md`.
-- [ ] Compile dyld/libSystem/bash/zsh from source in CI
+- [x] Compile dyld/libSystem/bash/zsh from source in CI
       (`.github/workflows/darwin-userland-source.yml`, pinned PureDarwin rev,
-      `--rebuild`). Feasibility verified; waiting on a successful run.
+      `--rebuild`). Verified: the job compiles ~1770 compiler/linker
+      invocations, the outputs are x86_64 Mach-O, and the resulting image boots
+      dyld to the same point as the cached artifact. Publishes a release.
 - [x] Build pearOS's `launchd` from `pearOS-bsd/d` with our own toolchain
       (`scripts/build-launchd.sh`); all 16 of `d`'s Darwin daemons build.
 - [x] Boot the real userland: dyld runs and resolves libSystem, libobjc and
