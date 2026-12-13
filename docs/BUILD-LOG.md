@@ -545,6 +545,18 @@ Verified: launchd starts cfprefsd on lookup and it checks in
 `com.apple.cfprefsd.daemon`; full preference read/write requests are not yet
 tested in the guest.
 
+### 6. UEFI framebuffer handoff
+
+pearBoot now queries the active GOP mode before exiting boot services, rejects
+unsupported or malformed formats/ranges, writes the legacy XNU `Boot_VideoV1`
+fields and publishes the full framebuffer description at
+`/chosen/pearOS,framebuffer`. The QEMU `q35`/OVMF shell regression passes with
+GOP at physical `0x80000000`; that address is beyond the guest's reported usable
+RAM. The loader currently requires the BGRX byte order because `Boot_VideoV1`
+does not encode channel order. Firmware that places a framebuffer inside
+ordinary usable RAM still needs an explicit memory-map carve-out before it is
+safe to support.
+
 ### 5. Bootable UEFI ISO
 
 `scripts/build-pearos-iso.py` creates a FAT ESP sized from the EFI loader,

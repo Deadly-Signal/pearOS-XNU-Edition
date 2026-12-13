@@ -13,6 +13,7 @@ use pearboot_core::macho::{
     X86_THREAD_STATE64,
 };
 use pearboot_core::plan;
+use pearboot_core::video::{Framebuffer, PIXEL_BGRX8};
 
 fn put_u32(v: &mut Vec<u8>, x: u32) {
     v.extend_from_slice(&x.to_le_bytes());
@@ -149,6 +150,16 @@ fn bootargs_layout_and_defaults() {
     assert_eq!(a.device_tree(), (0x18dc000, 1024));
     a.set_memory_map(0x1900000, 400, 48, 1);
     assert_eq!(a.memory_map(), (0x1900000, 400, 48, 1));
+    let fb = Framebuffer {
+        base: 0xe000_0000,
+        size: 16 * 1024 * 1024,
+        width: 1024,
+        height: 768,
+        stride: 1024,
+        pixel_format: PIXEL_BGRX8,
+    };
+    a.set_video_v1(fb);
+    assert_eq!(a.video_v1(), [0xe000_0000, 1, 4096, 1024, 768, 32]);
     a.set_fsb_frequency(100_000_000);
     a.set_physical_memory_size(2 << 30);
     // Offset checks: FSB at 1152, memory size at 1144.
@@ -183,6 +194,7 @@ fn devtree_contains_required_properties() {
         &[],
         &tables,
         0x7f00_2000,
+        None,
     )
     .expect("build");
     assert!(len > 0);
@@ -224,6 +236,7 @@ fn devtree_names_are_nul_terminated_and_lookup_works() {
         &[],
         &tables,
         0x7f00_2000,
+        None,
     )
     .expect("build");
     let tree = &buf[..len];
@@ -269,6 +282,7 @@ fn devtree_omits_unmeasured_clocks() {
         &[],
         &[],
         0x7f00_2000,
+        None,
     )
     .expect("build");
     let hay = &buf[..len];
@@ -296,6 +310,7 @@ fn devtree_memory_map_entries() {
         &map,
         &[],
         0x7f00_2000,
+        None,
     )
     .expect("build");
     let tree = &buf[..len];
@@ -333,11 +348,42 @@ fn devtree_memory_map_entries() {
         &[],
         &[],
         0x7f00_2000,
+        None,
     )
     .expect("build");
     let tree = &buf[..len];
     let chosen = find_child(tree, 0, "chosen").expect("/chosen");
     assert!(find_child(tree, chosen, "memory-map").is_none());
+}
+
+#[test]
+fn devtree_publishes_gop_framebuffer() {
+    let fb = Framebuffer {
+        base: 0xe000_0000,
+        size: 16 * 1024 * 1024,
+        width: 1024,
+        height: 768,
+        stride: 1024,
+        pixel_format: PIXEL_BGRX8,
+    };
+    let mut buf = [0u8; 16384];
+    let len = devtree::build(
+        &mut buf,
+        b"OVMF\0",
+        0x10000,
+        Clocks::default(),
+        &[],
+        &[],
+        0,
+        Some(fb),
+    )
+    .expect("build");
+    let tree = &buf[..len];
+    let chosen = find_child(tree, 0, "chosen").expect("/chosen");
+    assert_eq!(
+        property_value(tree, chosen, "pearOS,framebuffer").unwrap(),
+        &fb.to_device_tree_bytes()
+    );
 }
 
 fn walk_names(tree: &[u8], node: usize, out: &mut Vec<usize>) {
@@ -414,7 +460,7 @@ fn find_child(tree: &[u8], node: usize, name: &str) -> Option<usize> {
 #[test]
 fn devtree_buffer_too_small_is_error() {
     let mut buf = [0u8; 16];
-    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], &[], 0).is_err());
+    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], &[], 0, None).is_err());
 }
 
 // ---------------------------------------------------------------------------

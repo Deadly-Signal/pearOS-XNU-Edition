@@ -11,5 +11,6 @@ pub mod devtree;
 pub mod macho;
 pub mod payload;
 pub mod plan;
+pub mod video;
 
 pub const PAGE_SIZE: u64 = 4096;

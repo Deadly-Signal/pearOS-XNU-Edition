@@ -16,6 +16,7 @@ mod arch;
 
 use core::panic::PanicInfo;
 use r_efi::efi;
+use r_efi::protocols::graphics_output;
 use r_efi::protocols::simple_text_output;
 
 use pearboot_core::bootargs::{self, BootArgs};
@@ -23,6 +24,7 @@ use pearboot_core::clock::Clocks;
 use pearboot_core::devtree::{self, BooterKextFileInfo, ConfigTable, MemoryMapEntry};
 use pearboot_core::macho::MachO;
 use pearboot_core::plan;
+use pearboot_core::video::Framebuffer;
 
 /// The kernel artifact copied into `OUT_DIR` by `build.rs`.
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_kernel.bin"));
@@ -330,6 +332,46 @@ fn memory_total(bs: &mut efi::BootServices, buffer: *mut u8, size: usize, desc_s
         off += desc_size;
     }
     total
+}
+
+/// Snapshot the active UEFI GOP mode before ExitBootServices. Unsupported or
+/// malformed modes simply leave XNU on the already-working serial console.
+fn locate_framebuffer(bs: &mut efi::BootServices) -> Option<Framebuffer> {
+    let mut guid = graphics_output::PROTOCOL_GUID;
+    let mut interface = core::ptr::null_mut();
+    // SAFETY: `bs` is the live firmware boot-services table, `guid` is valid,
+    // and `interface` is a writable out-parameter.
+    let status = (bs.locate_protocol)(
+        &mut guid,
+        core::ptr::null_mut(),
+        &mut interface,
+    );
+    if is_error(status) || interface.is_null() {
+        return None;
+    }
+
+    // SAFETY: LocateProtocol returned the UEFI GOP interface and its mode
+    // pointers remain valid until ExitBootServices.
+    let framebuffer = unsafe {
+        let protocol = &*(interface as *const graphics_output::Protocol);
+        if protocol.mode.is_null() {
+            return None;
+        }
+        let mode = &*protocol.mode;
+        if mode.info.is_null() {
+            return None;
+        }
+        let info = &*mode.info;
+        Framebuffer {
+            base: mode.frame_buffer_base,
+            size: mode.frame_buffer_size as u64,
+            width: info.horizontal_resolution,
+            height: info.vertical_resolution,
+            stride: info.pixels_per_scan_line,
+            pixel_format: info.pixel_format,
+        }
+    };
+    framebuffer.validate().ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -779,6 +821,17 @@ fn try_load(
     // guesses that a virtual platform does not implement would make deadlines
     // fire at the wrong time.
     let bs = unsafe { &mut *(*st).boot_services };
+    let framebuffer = locate_framebuffer(bs);
+    if let Some(fb) = framebuffer {
+        console.hex("pearboot: GOP framebuffer ", fb.base);
+        console.hex("pearboot: GOP size ", fb.size);
+        console.hex("pearboot: GOP width ", fb.width as u64);
+        console.hex("pearboot: GOP height ", fb.height as u64);
+        console.hex("pearboot: GOP stride ", fb.stride as u64);
+        console.hex("pearboot: GOP format ", fb.pixel_format as u64);
+    } else {
+        console.puts("pearboot: no supported GOP framebuffer; using serial\n");
+    }
     let initial_tsc = rdtsc();
     let tsc_hz = measure_tsc(console, bs).unwrap_or(0);
     let bus_hz = measure_bus(console, bs).unwrap_or(0);
@@ -890,6 +943,7 @@ fn try_load(
         &mmap_buf[..mmap_len],
         &tables[..ntables],
         pinned_runtime_services,
+        framebuffer,
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     if dt as u64 > devtree_capacity {
@@ -929,6 +983,9 @@ fn try_load(
     );
     args.set_fsb_frequency(FSB_FREQUENCY);
     args.set_physical_memory_size(total_ram);
+    if let Some(framebuffer) = framebuffer {
+        args.set_video_v1(framebuffer);
+    }
 
     // Runtime services are packed just above pearBoot's reserved run. XNU only
     // keeps identity mappings below physfree, so extend `ksize` to cover this

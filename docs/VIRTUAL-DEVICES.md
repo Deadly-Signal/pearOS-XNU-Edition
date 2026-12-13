@@ -16,14 +16,16 @@ shared and tested PCI/resource/interrupt layer.
 
 ## Order of implementation
 
-1. **Framebuffer handoff first (RAMFB/GOP).** Extend pearBoot's boot protocol
-   and device tree with the UEFI Graphics Output Protocol framebuffer base,
-   dimensions, pixel format, and stride. Reserve those physical pages so XNU
-   cannot reuse them. This gives an early display without a kernel display
-   driver or guest writes to QEMU's `fw_cfg`. QEMU RAMFB is configured by
-   firmware through `fw_cfg`; it is a simple boot framebuffer, not a mode-setting
-   GPU. Add a QEMU graphical smoke test that paints a known pattern before
-   changing modes.
+1. **Framebuffer handoff first (RAMFB/GOP).** pearBoot now snapshots and
+   validates UEFI GOP base, dimensions, format, stride and size, places the
+   legacy-compatible fields in `Boot_VideoV1`, and publishes the full values at
+   `/chosen/pearOS,framebuffer`. The QEMU smoke test confirms the active GOP
+   range is outside usable RAM. Before supporting other firmware, ensure its
+   framebuffer is reserved in the EFI memory map if the firmware reports it as
+   ordinary RAM. This gives early display without guest writes to QEMU's
+   `fw_cfg`. QEMU RAMFB is configured by firmware through `fw_cfg`; it is a
+   simple boot framebuffer, not a mode-setting GPU. Add a graphical smoke test
+   that paints a known pattern before changing modes.
 2. **Establish PCI infrastructure.** Enumerate PCI configuration space and
    ACPI `_CRS` resources for q35; allocate/map BARs; manage bus mastering,
    INTx/MSI interrupts, reset, and DMA constraints. Expose a stable provider

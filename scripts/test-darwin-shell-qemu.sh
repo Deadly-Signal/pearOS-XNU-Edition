@@ -150,6 +150,8 @@ proc wait_for {pattern message} {
 set prompt {bash-[0-9.]+# }
 
 # 1. launchd must be the PID 1 that serves the bootstrap port.
+wait_for {pearboot: GOP framebuffer} \
+    "pearBoot did not hand a valid UEFI framebuffer to XNU"
 wait_for {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for {launchd: started the job com.apple.console-shell} \

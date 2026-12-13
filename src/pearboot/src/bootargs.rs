@@ -9,6 +9,8 @@
 
 use core::mem::size_of;
 
+use crate::video::Framebuffer;
+
 pub const BOOT_ARGS_SIZE: usize = 4096;
 pub const BOOT_LINE_LENGTH: usize = 1024;
 pub const BOOT_ARGS_VERSION: u16 = 2;
@@ -26,6 +28,7 @@ const OFF_MEMORY_MAP: usize = 1032;
 const OFF_MEMORY_MAP_SIZE: usize = 1036;
 const OFF_MEMORY_MAP_DESC_SIZE: usize = 1040;
 const OFF_MEMORY_MAP_DESC_VERSION: usize = 1044;
+const OFF_VIDEO_V1: usize = 1048;
 const OFF_DEVICE_TREE: usize = 1072;
 const OFF_DEVICE_TREE_LENGTH: usize = 1076;
 const OFF_KADDR: usize = 1080;
@@ -96,6 +99,22 @@ impl BootArgs {
             OFF_MEMORY_MAP_DESC_VERSION,
             descriptor_version,
         );
+    }
+
+    /// Set the v2 `Boot_VideoV1` fields in their reserved 24-byte slot.
+    pub fn set_video_v1(&mut self, framebuffer: Framebuffer) {
+        let off = OFF_VIDEO_V1;
+        put_u32(&mut self.bytes, off, framebuffer.base as u32);
+        put_u32(&mut self.bytes, off + 4, 1); // GRAPHICS_MODE
+        put_u32(&mut self.bytes, off + 8, framebuffer.row_bytes());
+        put_u32(&mut self.bytes, off + 12, framebuffer.width);
+        put_u32(&mut self.bytes, off + 16, framebuffer.height);
+        put_u32(&mut self.bytes, off + 20, 32);
+    }
+
+    pub fn video_v1(&self) -> [u32; 6] {
+        let off = OFF_VIDEO_V1;
+        core::array::from_fn(|i| get_u32(&self.bytes, off + i * 4))
     }
 
     pub fn set_device_tree(&mut self, addr: u32, length: u32) {

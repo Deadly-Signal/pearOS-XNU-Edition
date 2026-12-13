@@ -12,6 +12,7 @@
 use core::fmt::Write;
 
 use crate::clock::Clocks;
+use crate::video::Framebuffer;
 
 pub const PROP_NAME_LEN: usize = 32;
 /// `kDTMaxEntryNameLength` (63) plus the NUL terminator.
@@ -291,6 +292,7 @@ impl<'a> Builder<'a> {
 ///   compatible = "ACPI"
 ///   chosen/random-seed
 ///   chosen/memory-map/<name> = { paddr, length } per memory-map entry
+///   chosen/pearOS,framebuffer = { base, size, width, height, stride, format }
 ///   efi/firmware-vendor, firmware-abi = "EFI64", firmware-revision
 ///   efi/platform/FSBFrequency, BusFrequency, TSCFrequency, InitialTSC
 /// ```
@@ -310,6 +312,7 @@ pub fn build(
     memory_map: &[MemoryMapEntry],
     config_tables: &[ConfigTable],
     runtime_services: u64,
+    framebuffer: Option<Framebuffer>,
 ) -> Result<usize> {
     let mut b = Builder::new(out);
 
@@ -319,8 +322,15 @@ pub fn build(
     b.prop("compatible", b"ACPI\0")?;
 
     // /chosen { random-seed = 64 bytes } — used only for early ASLR.
-    b.begin_node("chosen", 2, u32::from(!memory_map.is_empty()))?;
+    b.begin_node(
+        "chosen",
+        2 + u32::from(framebuffer.is_some()),
+        u32::from(!memory_map.is_empty()),
+    )?;
     b.prop("random-seed", &[0x5a; 64])?;
+    if let Some(framebuffer) = framebuffer {
+        b.prop("pearOS,framebuffer", &framebuffer.to_device_tree_bytes())?;
+    }
 
     if !memory_map.is_empty() {
         // /chosen/memory-map/{DeviceTree,RAMDisk,Driver-*}

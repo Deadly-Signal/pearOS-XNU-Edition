@@ -184,9 +184,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 
 - [ ] Bring up `WindowServer` + `SkyLight` from the pearOS BSD stack.
 - [ ] Bring up `AppKit`, `QuartzCore` and `CoreGraphics` equivalents.
-- [ ] Implement the device groundwork in `docs/VIRTUAL-DEVICES.md`: preserve a
-      UEFI GOP/RAMFB framebuffer handoff, then PCI enumeration/resource mapping
-      and a modern VirtIO PCI/split-ring core.
+- [x] Pass a validated UEFI GOP framebuffer to XNU's `Boot_VideoV1` fields and
+      `/chosen/pearOS,framebuffer`; QEMU verifies an active framebuffer outside
+      usable RAM. RAMFB-specific support and explicit framebuffer carve-outs
+      for firmware that reports it as usable RAM remain open.
+- [ ] Implement the remaining device groundwork in `docs/VIRTUAL-DEVICES.md`:
+      PCI enumeration/resource mapping and a modern VirtIO PCI/split-ring core.
 - [ ] Add VirtIO block and network drivers on the shared transport, adapting
       to IOStorageFamily and XNU BSD `ifnet`; start with conservative features.
 - [ ] Write virtio-gpu 2D display support (single software-backed scanout first;
