@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: MIT
  *
- * Read-only PCI configuration inventory for early q35 bring-up. The scanner
- * deliberately does not size BARs or change command registers; a PCI provider
- * must own those operations before enabling devices.
+ * Early PCI root enumerator for q35 bring-up. It owns configuration access
+ * during discovery, sizes firmware-assigned BARs with decode temporarily
+ * disabled, restores device state, and publishes validated IOKit device nubs.
+ * It does not assign unconfigured BARs or enable bus mastering.
  */
 #include <mach/kmod.h>
 #include <libkern/libkern.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
+#include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
 #include <stdint.h>
 
@@ -24,8 +27,16 @@ public:
 class PearPCIDevice : public IOService {
 	OSDeclareDefaultStructors(PearPCIDevice);
 
+	uint8_t fBus;
+	uint8_t fDevice;
+	uint8_t fFunction;
+
 public:
 	virtual bool start(IOService *provider) override;
+	virtual IOReturn callPlatformFunction(const char *functionName,
+	    bool waitForFunction, void *param1, void *param2,
+	    void *param3, void *param4) override;
+	void setLocation(uint8_t bus, uint8_t device, uint8_t function);
 };
 
 OSDefineMetaClassAndStructors(PearPCIScan, IOService);
@@ -34,6 +45,7 @@ OSDefineMetaClassAndStructors(PearPCIDevice, IOService);
 static volatile uint8_t *gEcamVirtualBase;
 static uint8_t gEcamStartBus;
 static uint8_t gEcamEndBus;
+static IOLock *gPciConfigLock;
 
 struct PciRootResource {
 	uint16_t segment;
@@ -48,8 +60,26 @@ struct PciRootResource {
 	uint64_t length;
 };
 
+struct PciBarInfo {
+	uint64_t base;
+	uint64_t size;
+	uint64_t hostAddress;
+	uint32_t flags;
+	uint8_t kind; /* 0 = memory, 1 = I/O */
+	uint8_t memoryIndex;
+	bool valid;
+};
+
+struct PciClaimedRange {
+	uint64_t base;
+	uint64_t end;
+	uint8_t kind;
+};
+
 static PciRootResource gRootResources[64];
 static uint32_t gRootResourceCount;
+static PciClaimedRange gClaimedRanges[256];
+static uint32_t gClaimedRangeCount;
 
 bool
 PearPCIScan::start(IOService *provider)
@@ -78,6 +108,54 @@ pci_read_data()
 	uint32_t value;
 	__asm__ volatile("inl %w1, %0" : "=a"(value) : "d"(0xCFC));
 	return value;
+}
+
+static void
+pci_write_data(uint32_t value)
+{
+	__asm__ volatile("outl %0, %w1" : : "a"(value), "d"(0xCFC));
+}
+
+static void
+pci_write_unlocked(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset,
+    uint32_t value)
+{
+	if (gEcamVirtualBase && bus >= gEcamStartBus && bus <= gEcamEndBus) {
+		const uint64_t ecamOffset =
+		    ((uint64_t)(bus - gEcamStartBus) << 20) |
+		    ((uint64_t)device << 15) |
+		    ((uint64_t)function << 12) |
+		    ((uint64_t)offset & 0xFC);
+		*(volatile uint32_t *)(gEcamVirtualBase + ecamOffset) = value;
+		return;
+	}
+	const uint32_t address = 0x80000000U |
+	    ((uint32_t)bus << 16) |
+	    ((uint32_t)device << 11) |
+	    ((uint32_t)function << 8) |
+	    ((uint32_t)offset & 0xFC);
+	pci_write_address(address);
+	pci_write_data(value);
+}
+
+static void
+pci_write_command_unlocked(uint8_t bus, uint8_t device, uint8_t function,
+    uint16_t command)
+{
+	if (gEcamVirtualBase && bus >= gEcamStartBus && bus <= gEcamEndBus) {
+		const uint64_t ecamOffset =
+		    ((uint64_t)(bus - gEcamStartBus) << 20) |
+		    ((uint64_t)device << 15) |
+		    ((uint64_t)function << 12) | 4;
+		*(volatile uint16_t *)(gEcamVirtualBase + ecamOffset) = command;
+		return;
+	}
+	const uint32_t address = 0x80000000U |
+	    ((uint32_t)bus << 16) |
+	    ((uint32_t)device << 11) |
+	    ((uint32_t)function << 8) | 4;
+	pci_write_address(address);
+	__asm__ volatile("outw %0, %w1" : : "a"(command), "d"(0xCFC));
 }
 
 static uint16_t
@@ -153,7 +231,7 @@ pci_load_root_resources(IORegistryEntry *chosen)
 }
 
 static uint32_t
-pci_read(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
+pci_read_unlocked(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
 {
 	if (gEcamVirtualBase && bus >= gEcamStartBus && bus <= gEcamEndBus) {
 		const uint64_t ecamOffset =
@@ -170,6 +248,45 @@ pci_read(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
 	    ((uint32_t)offset & 0xFC);
 	pci_write_address(address);
 	return pci_read_data();
+}
+
+static uint32_t
+pci_read(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
+{
+	IOLockLock(gPciConfigLock);
+	const uint32_t value = pci_read_unlocked(bus, device, function, offset);
+	IOLockUnlock(gPciConfigLock);
+	return value;
+}
+
+void
+PearPCIDevice::setLocation(uint8_t bus, uint8_t device, uint8_t function)
+{
+	fBus = bus;
+	fDevice = device;
+	fFunction = function;
+}
+
+IOReturn
+PearPCIDevice::callPlatformFunction(const char *functionName,
+    bool waitForFunction, void *param1, void *param2,
+    void *param3, void *param4)
+{
+	(void)waitForFunction;
+	(void)param3;
+	(void)param4;
+	if (functionName &&
+	    strcmp(functionName, "PearPCIReadConfigDword") == 0) {
+		const uintptr_t offset = (uintptr_t)param1;
+		uint32_t *value = (uint32_t *)param2;
+		if (!value || offset > 0xFC || (offset & 3) != 0) {
+			return kIOReturnBadArgument;
+		}
+		*value = pci_read(fBus, fDevice, fFunction, (uint8_t)offset);
+		return kIOReturnSuccess;
+	}
+	return super::callPlatformFunction(functionName, waitForFunction,
+	    param1, param2, param3, param4);
 }
 
 static bool
@@ -206,6 +323,160 @@ pci_log_bar_window(uint32_t index, uint8_t kind, uint64_t base)
 		printf("pearos-pci: BAR%u falls outside declared root windows\n",
 		    (unsigned)index);
 	}
+}
+
+static bool
+pci_claim_bar_range(uint8_t kind, uint64_t base, uint64_t size,
+    uint64_t *hostAddressOut)
+{
+	if (size == 0 || base > UINT64_MAX - (size - 1)) {
+		return false;
+	}
+	const uint64_t end = base + size - 1;
+	bool covered = false;
+	uint64_t hostAddress = 0;
+	for (uint32_t index = 0; index < gRootResourceCount; ++index) {
+		const PciRootResource *window = &gRootResources[index];
+		if (window->kind == kind && base >= window->minimum &&
+		    end <= window->maximum) {
+			hostAddress = base + window->translation;
+			if (hostAddress <= UINT64_MAX - (size - 1)) {
+				covered = true;
+				break;
+			}
+		}
+	}
+	if (!covered || gClaimedRangeCount == 256) {
+		return false;
+	}
+	for (uint32_t index = 0; index < gClaimedRangeCount; ++index) {
+		const PciClaimedRange *claim = &gClaimedRanges[index];
+		if (claim->kind == kind && base <= claim->end && claim->base <= end) {
+			return false;
+		}
+	}
+	gClaimedRanges[gClaimedRangeCount++] = {base, end, kind};
+	*hostAddressOut = hostAddress;
+	return true;
+}
+
+/*
+ * The enumerator is the sole PCI config-space owner before publishing any
+ * device nub. Probe only nonzero, firmware-assigned BARs; disable decode during
+ * the probe and restore the original BAR dwords and command register exactly.
+ */
+static void
+pci_size_assigned_bars(uint8_t bus, uint8_t device, uint8_t function,
+    uint32_t headerReg, PciBarInfo *bars)
+{
+	if (gRootResourceCount == 0) {
+		return;
+	}
+	IOLockLock(gPciConfigLock);
+	const uint8_t headerType = (uint8_t)(headerReg >> 16) & 0x7F;
+	const uint32_t barCount = headerType == 0 ? 6 : headerType == 1 ? 2 : 0;
+	const uint16_t command =
+	    (uint16_t)pci_read_unlocked(bus, device, function, 0x04);
+
+	for (uint32_t index = 0; index < barCount; ++index) {
+		PciBarInfo *bar = &bars[index];
+		const uint8_t offset = (uint8_t)(0x10 + index * 4);
+		const uint32_t low = pci_read_unlocked(bus, device, function, offset);
+		if (low == 0 || low == 0xFFFFFFFFU) {
+			continue;
+		}
+
+		const bool isIo = (low & 1) != 0;
+		const uint32_t memoryType = (low >> 1) & 3;
+		if (!isIo && memoryType == 3) {
+			continue;
+		}
+		const bool is64 = !isIo && memoryType == 2 && index + 1 < barCount;
+		const uint32_t high = is64
+		    ? pci_read_unlocked(bus, device, function, (uint8_t)(offset + 4))
+		    : 0;
+
+		/* Never probe while the device is decoding its BAR windows. */
+		pci_write_command_unlocked(bus, device, function, command & ~3U);
+		pci_write_unlocked(bus, device, function, offset, 0xFFFFFFFFU);
+		if (is64) {
+			pci_write_unlocked(bus, device, function,
+			    (uint8_t)(offset + 4), 0xFFFFFFFFU);
+		}
+		const uint32_t maskLow = pci_read_unlocked(bus, device, function, offset);
+		const uint32_t maskHigh = is64
+		    ? pci_read_unlocked(bus, device, function, (uint8_t)(offset + 4))
+		    : 0;
+		if (is64) {
+			pci_write_unlocked(bus, device, function,
+			    (uint8_t)(offset + 4), high);
+		}
+		pci_write_unlocked(bus, device, function, offset, low);
+		pci_write_command_unlocked(bus, device, function, command);
+
+		uint64_t base;
+		uint64_t mask;
+		if (isIo) {
+			base = low & ~3U;
+			mask = maskLow & ~3U;
+		} else if (is64) {
+			base = ((uint64_t)high << 32) | (low & ~0xFULL);
+			mask = ((uint64_t)maskHigh << 32) | (maskLow & ~0xFULL);
+		} else if (memoryType == 1) {
+			base = low & 0x000FFFF0U;
+			mask = maskLow & 0x000FFFF0U;
+		} else {
+			base = low & ~0xFULL;
+			mask = maskLow & ~0xFULL;
+		}
+		if (mask == 0 || base == 0) {
+			continue;
+		}
+		const uint64_t size = is64
+		    ? (~mask) + 1
+		    : (uint32_t)(~(uint32_t)mask + 1U);
+		if (size == 0 || (size & (size - 1)) != 0 ||
+		    (base & (size - 1)) != 0) {
+			printf("pearos-pci: %02x:%02x.%x BAR%u has invalid assigned size/base\n",
+			    (unsigned)bus, (unsigned)device, (unsigned)function,
+			    (unsigned)index);
+			continue;
+		}
+
+		uint64_t hostAddress = base;
+		const uint8_t kind = isIo ? 1 : 0;
+		if (!pci_claim_bar_range(kind, base, size, &hostAddress)) {
+			printf("pearos-pci: %02x:%02x.%x BAR%u range is outside root windows or conflicts\n",
+			    (unsigned)bus, (unsigned)device, (unsigned)function,
+			    (unsigned)index);
+			continue;
+		}
+		bar->base = base;
+		bar->size = size;
+		bar->hostAddress = hostAddress;
+		bar->flags = low & 0xFU;
+		bar->kind = kind;
+		bar->valid = true;
+		if (!isIo) {
+			uint8_t memoryIndex = 0;
+			for (uint32_t prior = 0; prior < index; ++prior) {
+				if (bars[prior].valid && bars[prior].kind == 0) {
+					++memoryIndex;
+				}
+			}
+			bar->memoryIndex = memoryIndex;
+		}
+		printf("pearos-pci: %02x:%02x.%x BAR%u %s size 0x%016llx bus 0x%016llx host 0x%016llx\n",
+		    (unsigned)bus, (unsigned)device, (unsigned)function,
+		    (unsigned)index, isIo ? "I/O" : "MMIO",
+		    (unsigned long long)size,
+		    (unsigned long long)base,
+		    (unsigned long long)hostAddress);
+		if (is64) {
+			++index;
+		}
+	}
+	IOLockUnlock(gPciConfigLock);
 }
 
 /*
@@ -334,7 +605,8 @@ pci_log_assigned_resources(uint8_t bus, uint8_t device, uint8_t function,
 
 static bool
 pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
-    uint32_t id, uint32_t classReg, uint32_t headerReg)
+    uint32_t id, uint32_t classReg, uint32_t headerReg,
+    const PciBarInfo *bars)
 {
 	IOService *parent = IOService::getServiceRoot();
 	if (!parent) {
@@ -355,6 +627,7 @@ pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
 		nub->release();
 		return false;
 	}
+	nub->setLocation(bus, device, function);
 
 	const uint16_t vendor = (uint16_t)id;
 	const uint16_t product = (uint16_t)(id >> 16);
@@ -363,6 +636,7 @@ pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
 	const uint8_t programmingInterface = (uint8_t)(classReg >> 8);
 	const uint8_t revision = (uint8_t)classReg;
 	const uint8_t headerType = (uint8_t)(headerReg >> 16) & 0x7F;
+	const uint32_t barCount = headerType == 0 ? 6 : headerType == 1 ? 2 : 0;
 	const uint64_t location = ((uint64_t)bus << 16) |
 	    ((uint64_t)device << 8) | function;
 
@@ -378,13 +652,97 @@ pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
 	    nub->setProperty("pci-bus", bus, 8) &&
 	    nub->setProperty("pci-device", device, 8) &&
 	    nub->setProperty("pci-function", function, 8);
-	if (!propertiesSet || !nub->attach(parent) || !nub->start(parent)) {
+	static const char *barBaseKeys[6] = {
+		"bar0-base", "bar1-base", "bar2-base",
+		"bar3-base", "bar4-base", "bar5-base"
+	};
+	static const char *barSizeKeys[6] = {
+		"bar0-size", "bar1-size", "bar2-size",
+		"bar3-size", "bar4-size", "bar5-size"
+	};
+	static const char *barKindKeys[6] = {
+		"bar0-kind", "bar1-kind", "bar2-kind",
+		"bar3-kind", "bar4-kind", "bar5-kind"
+	};
+	static const char *barHostBaseKeys[6] = {
+		"bar0-host-base", "bar1-host-base", "bar2-host-base",
+		"bar3-host-base", "bar4-host-base", "bar5-host-base"
+	};
+	static const char *barMemoryIndexKeys[6] = {
+		"bar0-memory-index", "bar1-memory-index", "bar2-memory-index",
+		"bar3-memory-index", "bar4-memory-index", "bar5-memory-index"
+	};
+	bool barsSet = propertiesSet;
+	uint32_t memoryCount = 0;
+	for (uint32_t index = 0; index < barCount; ++index) {
+		if (!bars[index].valid) {
+			continue;
+		}
+		barsSet = barsSet &&
+		    nub->setProperty(barBaseKeys[index], bars[index].base, 64) &&
+		    nub->setProperty(barSizeKeys[index], bars[index].size, 64) &&
+		    nub->setProperty(barKindKeys[index], bars[index].kind, 8);
+		if (bars[index].kind == 0) {
+			barsSet = barsSet &&
+			    nub->setProperty(barHostBaseKeys[index],
+			        bars[index].hostAddress, 64) &&
+			    nub->setProperty(barMemoryIndexKeys[index],
+			        bars[index].memoryIndex, 8);
+			++memoryCount;
+		}
+		if ((bars[index].flags & 8) != 0) {
+			barsSet = barsSet &&
+			    nub->setProperty("prefetchable-bar-mask",
+			        1U << index, 32);
+		}
+	}
+
+	OSArray *deviceMemory = memoryCount ? OSArray::withCapacity(memoryCount) : NULL;
+	if (memoryCount != 0 && !deviceMemory) {
+		barsSet = false;
+	}
+	for (uint32_t index = 0; barsSet && index < barCount; ++index) {
+		if (!bars[index].valid || bars[index].kind != 0) {
+			continue;
+		}
+		IODeviceMemory *memory =
+		    IODeviceMemory::withRange(bars[index].hostAddress, bars[index].size);
+		if (!memory) {
+			barsSet = false;
+			break;
+		}
+		const bool added = deviceMemory->setObject(memory);
+		memory->release();
+		barsSet = added;
+	}
+	if (deviceMemory) {
+		if (barsSet) {
+			nub->setDeviceMemory(deviceMemory);
+		}
+		deviceMemory->release();
+	}
+	if (barsSet && nub->getDeviceMemoryCount() != memoryCount) {
+		barsSet = false;
+	}
+	uint32_t configId = 0;
+	if (barsSet &&
+	    (nub->callPlatformFunction("PearPCIReadConfigDword", false,
+	        (void *)(uintptr_t)0, &configId, NULL, NULL) != kIOReturnSuccess ||
+	    configId != id)) {
+		barsSet = false;
+	}
+	if (!barsSet || !nub->attach(parent) || !nub->start(parent)) {
 		nub->release();
 		printf("pearos-pci: could not attach PCI nub %02x:%02x.%x\n",
 		    (unsigned)bus, (unsigned)device, (unsigned)function);
 		return false;
 	}
 	nub->registerService();
+	printf("pearos-pci: nub config read verified for %02x:%02x.%x\n",
+	    (unsigned)bus, (unsigned)device, (unsigned)function);
+	printf("pearos-pci: nub %02x:%02x.%x exposes %u MMIO resources\n",
+	    (unsigned)bus, (unsigned)device, (unsigned)function,
+	    (unsigned)nub->getDeviceMemoryCount());
 	printf("pearos-pci: published IOService nub %02x:%02x.%x %04x:%04x\n",
 	    (unsigned)bus, (unsigned)device, (unsigned)function,
 	    (unsigned)vendor, (unsigned)product);
@@ -395,8 +753,9 @@ pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
 /*
  * The booter extension kmod entry is guaranteed to run; relying on the
  * catalogue to match an IOKit personality here proved unreliable on this
- * bare-kernel startup path. Keep this read-only until a proper PCI root nub
- * and resource ownership path is in place.
+ * bare-kernel startup path. The scanner is the temporary exclusive owner of
+ * config space during enumeration and BAR sizing; it publishes device nubs
+ * only after each function has been restored.
  */
 static void
 pci_scan_inventory()
@@ -412,7 +771,7 @@ pci_scan_inventory()
 	/* PCI segment zero starts at bus zero on the supported q35 platform. */
 	visited[0] = true;
 	busQueue[queueTail++] = 0;
-	printf("pearos-pci: PCI mechanism-1 scan begin (read-only)\n");
+	printf("pearos-pci: PCI scan begin; root enumerator owns config access\n");
 
 	while (queueHead < queueTail) {
 		const uint8_t b = busQueue[queueHead++];
@@ -451,7 +810,10 @@ pci_scan_inventory()
 				    (unsigned)b, (unsigned)d, (unsigned)f,
 				    (unsigned)(uint16_t)id, (unsigned)(uint16_t)(id >> 16),
 				    (unsigned)classCode, (unsigned)subclass);
-				(void)pci_publish_device(b, d, f, id, classReg, headerReg);
+				PciBarInfo bars[6] = {};
+				pci_size_assigned_bars(b, d, f, headerReg, bars);
+				(void)pci_publish_device(b, d, f, id, classReg,
+				    headerReg, bars);
 				pci_log_assigned_resources(b, d, f, headerReg,
 				    classCode, subclass);
 			}
@@ -465,6 +827,11 @@ static kern_return_t
 pear_pci_scan_start(kmod_info_t *ki, void *data)
 {
 	printf("pearos-pci: PCI scan kext loaded (id %u)\n", ki->id);
+	gPciConfigLock = IOLockAlloc();
+	if (!gPciConfigLock) {
+		printf("pearos-pci: cannot allocate PCI configuration lock\n");
+		return KERN_RESOURCE_SHORTAGE;
+	}
 	IODeviceMemory *ecamDescriptor = NULL;
 	IOMemoryMap *ecamMapping = pci_map_ecam(&ecamDescriptor);
 	pci_scan_inventory();

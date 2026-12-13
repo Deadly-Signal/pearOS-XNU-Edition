@@ -38,10 +38,14 @@ shared and tested PCI/resource/interrupt layer.
     XNU receives these in `/chosen/pearOS,pci-root-resources`; the scanner
     validates the BAR base addresses against those windows, and publishes
     identified PCI functions as IOKit `PearPCIDevice` nubs. This is discovery
-    only: BAR sizes/mappings, config-space access methods for child drivers,
-    resource arbitration, interrupts and DMA are not exposed yet. Direct AML
-    `_CRS` evaluation remains necessary for non-UEFI/fallback paths. Keep BAR
-    probing and device command writes behind explicit resource ownership.
+    only. As the exclusive early config-space owner, it probes only
+    firmware-assigned BARs with decode disabled, restores all registers, checks
+    each full range against root windows and other claims, and publishes
+    validated MMIO ranges as `IODeviceMemory`. Child-visible config-space access,
+    read-only config access is available through the nub's
+    `PearPCIReadConfigDword` platform function. Interrupt routing and DMA remain
+    unimplemented. Direct AML `_CRS` evaluation remains necessary for
+    non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status

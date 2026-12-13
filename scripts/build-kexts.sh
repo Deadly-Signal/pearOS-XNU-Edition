@@ -182,8 +182,7 @@ if want PearBootStub; then
     fi
 fi
 
-# Read-only q35 PCI inventory. This is an initial transport-validation step;
-# it does not own devices or modify BARs/command registers.
+# q35 PCI root enumerator, resource owner and device-nub publisher.
 if want PearPCIScan; then
     PCI_SRC=$OUT/.src/PearPCIScan
     rm -rf "$PCI_SRC"

@@ -573,8 +573,14 @@ provides the firmware's active `_CRS`-equivalent view on UEFI boots, not general
 AML `_CRS` evaluation. The scanner still logs assigned BAR bases without
 probing sizes or writing configuration, validates BAR base addresses against
 the decoded windows, and publishes each discovered function as a
-`PearPCIDevice` IOKit service nub. Child-visible config access, BAR sizing and
-mapping, resource arbitration, interrupts, and DMA remain outstanding.
+`PearPCIDevice` IOKit service nub. During its exclusive startup window the
+enumerator disables decode, sizes only assigned BARs, restores their original
+register values, checks the full ranges against root windows and conflicts, and
+adds safe MMIO ranges to each nub's `IODeviceMemory` list. QEMU verifies the
+VirtIO network's 64-bit common-config BAR at `0x800000000` with size `0x4000`,
+two mapped MMIO descriptors on its IOKit nub, and provider-mediated config
+reads. Config writes/command control, interrupt routing and DMA remain
+outstanding.
 
 ### 5. Bootable UEFI ISO
 

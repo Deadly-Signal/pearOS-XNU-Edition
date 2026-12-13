@@ -166,6 +166,12 @@ wait_for {pearos-pci: bridge buses primary=0 secondary=1 subordinate=1} \
     "PearPCIScan did not follow the configured PCIe root-port bus window"
 wait_for {pearos-pci: 01:00.0 1af4:1041} \
     "PearPCIScan did not find the modern VirtIO network device behind a bridge"
+wait_for {pearos-pci: 01:00.0 BAR4 MMIO size 0x0000000000004000} \
+    "the PCI owner did not safely size and claim the VirtIO common-config BAR"
+wait_for {pearos-pci: nub config read verified for 01:00.0} \
+    "the VirtIO nub did not provide serialized PCI config-space reads"
+wait_for {pearos-pci: nub 01:00.0 exposes 2 MMIO resources} \
+    "the VirtIO nub did not expose both validated BAR mappings"
 wait_for {pearos-pci: published IOService nub 01:00.0 1af4:1041} \
     "PearPCIScan did not publish the VirtIO function to the IOKit service plane"
 wait_for {pearos-pci: BAR4 64-bit MMIO base} \
