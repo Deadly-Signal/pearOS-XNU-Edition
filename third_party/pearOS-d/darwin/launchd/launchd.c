@@ -1078,23 +1078,29 @@ main(int argc, char **argv, char **envp)
 			else { out("launchd: cannot start "); out(given[i]); out("\n"); }
 		}
 	} else {
-		/* The system's own jobs: the plists of the launchd directories (the
-		 * Mac's path and pearOS's), then the two services a console needs.
-		 * Both are KeepAlive jobs, so the shell comes back after `exit`. */
-		struct ljob *sh;
+		/* Load packaged system jobs first. Keep built-ins only as a fallback
+		 * for older/minimal root images which do not carry these plists. */
+		int i, have_notifyd = 0, have_console = 0;
 
 		job_load_dir("/System/Library/LaunchDaemons");
 		job_load_dir("/usr/libexec/pearos/jobs");
-		job_builtin("com.apple.notifyd", "/usr/sbin/notifyd", 1);
-		sh = job_builtin("com.apple.console-shell", "/bin/bash", 1);
-		/* PID 1 starts with no environment; a login shell needs one, and the
-		 * serial console is a vt100.  SHLVL and the rest bash sets itself. */
-		job_builtin_env(sh, "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-		job_builtin_env(sh, "HOME", "/var/root");
-		job_builtin_env(sh, "SHELL", "/bin/bash");
-		job_builtin_env(sh, "TERM", "vt100");
-		job_builtin_env(sh, "USER", "root");
-		job_builtin_env(sh, "LOGNAME", "root");
+		for (i = 0; i < nljobs; i++) {
+			if (same(ljobs[i].label, "com.apple.notifyd")) have_notifyd = 1;
+			if (same(ljobs[i].label, "com.apple.console-shell")) have_console = 1;
+		}
+		if (!have_notifyd)
+			job_builtin("com.apple.notifyd", "/usr/sbin/notifyd", 1);
+		if (!have_console) {
+			struct ljob *sh = job_builtin("com.apple.console-shell", "/bin/bash", 1);
+			/* PID 1 starts with no environment; a login shell needs one, and
+			 * the serial console is a vt100. SHLVL and the rest bash sets itself. */
+			job_builtin_env(sh, "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+			job_builtin_env(sh, "HOME", "/var/root");
+			job_builtin_env(sh, "SHELL", "/bin/bash");
+			job_builtin_env(sh, "TERM", "vt100");
+			job_builtin_env(sh, "USER", "root");
+			job_builtin_env(sh, "LOGNAME", "root");
+		}
 	}
 	{
 		int ji;

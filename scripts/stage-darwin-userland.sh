@@ -333,7 +333,11 @@ install_file "$LAUNCHD" /sbin/launchd 0100755
 # The notification service launchd starts by default, when it was built.
 if [ -f "$NOTIFYD" ]; then
     install_file "$NOTIFYD" /usr/sbin/notifyd 0100755
+    install_file "$ROOT/scripts/lib/pearos-notifyd.plist" \
+        /usr/libexec/pearos/jobs/com.apple.notifyd.plist 0100644
 fi
+install_file "$ROOT/scripts/lib/pearos-console-shell.plist" \
+    /usr/libexec/pearos/jobs/com.apple.console-shell.plist 0100644
 
 # The rest of d's daemons and their jobs. launchd scans
 # /usr/libexec/pearos/jobs at the start, so a plist here is a service that

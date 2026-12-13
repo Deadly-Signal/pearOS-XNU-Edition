@@ -144,9 +144,9 @@ for us:
 - it starts a job at load when the plist says `RunAtLoad`, otherwise at the first
   look-up of one of its `MachServices` names (both MIG and XPC look-ups), as on
   a Mac;
-- with no arguments it also starts `/usr/sbin/notifyd` and `/bin/bash` as
-  `KeepAlive` jobs, so the notification service stays up and the console shell
-  is started again after `exit` (like a getty/login pair).
+- loads notifyd and the console shell as `KeepAlive` jobs from
+  `/usr/libexec/pearos/jobs`; both restart after exiting. Built-in definitions
+  remain as a fallback for older/minimal root images.
 
 The daemons that need nothing but libSystem are built by
 `scripts/build-pearos-daemons.sh` from `scripts/lib/pearos-daemons.list`:
@@ -244,7 +244,7 @@ fallback when staging the real userland is not possible.
    CoreFoundation/Foundation/ICU. `cfprefsd` now loads and checks its daemon
    service in from the expanded artifact; exercise CFPreferences read/write
    requests from a guest client next.
-2. Move the built-in notifyd and console-shell jobs into plists too, once a
-   stable login/`getty` job can own the console.
+2. Replace the console-shell job with a stable login/`getty` job that owns the
+   console.
 3. Replace the `lookuptest` diagnostic with a real `launchctl`-like tool for
    listing and starting jobs.

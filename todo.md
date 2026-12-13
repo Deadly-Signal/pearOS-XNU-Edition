@@ -166,6 +166,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `cfprefsd` with its CoreFoundation stub; verified from the expanded CI
       artifact in QEMU that the daemon starts and checks in. Full CFPreferences
       read/write protocol coverage remains future work.
+- [x] Move notifyd and the serial console shell into launchd job plists.
+      Keep built-in definitions as a fallback for older images without the
+      packaged jobs; test plist startup and the shell environment in QEMU.
 - [x] Make launchd PID 1 on the real image (it replaces `/sbin/launchd`);
       `pearinit` stays as the static fallback in `build-rootfs.sh`.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).
