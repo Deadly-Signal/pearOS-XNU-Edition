@@ -25,6 +25,11 @@
 # Environment:
 #   PEAROS_PD_OUT     directory holding store-paths.env from the fetch script
 #                     (default: build/darwin-pd)
+#   PEAROS_USERLAND_TARBALL
+#                     a darwin-userland-x86_64.tar.gz made by the
+#                     "Darwin userland from source" CI workflow; when set, its
+#                     files are installed instead of the Nix store paths, so a
+#                     from-source build can be used without Nix
 #   ROOTFS_IMAGE      image to modify (default: build/kexts/ramdisk.ext4)
 
 set -euo pipefail
@@ -47,40 +52,77 @@ if [ ! -f "$IMAGE" ]; then
     exit 1
 fi
 
-if [ ! -f "$ENVFILE" ]; then
-    echo "stage-darwin-userland.sh: $ENVFILE missing" >&2
-    echo "  run scripts/fetch-puredarwin-userland.sh first" >&2
+# Two sources for the same set of files: a CI-built tarball (from source), or
+# the PureDarwin store paths the fetch script recorded.
+if [ -n "${PEAROS_USERLAND_TARBALL:-}" ]; then
+    TARBALL=$PEAROS_USERLAND_TARBALL
+    if [ ! -f "$TARBALL" ]; then
+        echo "stage-darwin-userland.sh: $TARBALL missing" >&2
+        exit 1
+    fi
+    UNPACK=$PD_OUT/unpacked
+    rm -rf "$UNPACK"
+    mkdir -p "$UNPACK"
+    tar -xzf "$TARBALL" -C "$UNPACK"
+    USE_TARBALL=1
+elif [ -f "$ENVFILE" ]; then
+    USE_TARBALL=0
+else
+    echo "stage-darwin-userland.sh: no userland found" >&2
+    echo "  either run scripts/fetch-puredarwin-userland.sh," >&2
+    echo "  or set PEAROS_USERLAND_TARBALL to the CI artifact" >&2
     exit 1
 fi
-
-# The fetch script records real store paths (content hashes), so nothing here
-# depends on a particular PureDarwin revision.
-# shellcheck disable=SC1090
-. "$ENVFILE"
-
-LIBSYSTEM=$PD_LIBSYSTEM
-LIBOBJC=$PD_LIBOBJC
-LIBCXX=$PD_LIBCXX
-LIBCXXABI=$PD_LIBCXXABI
-BASH=$PD_BASH
-ZSH=$PD_ZSH
 
 # launchd comes from pearOS's own d repository. It is built on the host (it is
 # C, a few dozen syscalls, no SDK) unless a prebuilt one is supplied.
 LAUNCHD=${PEAROS_LAUNCHD:-$ROOT/build/darwin/launchd}
 
-for f in "$LIBSYSTEM/usr/lib/dyld" "$LIBSYSTEM/usr/lib/libSystem.B.dylib" \
-         "$LIBOBJC/usr/lib/libobjc.A.dylib" \
-         "$LIBCXX/usr/lib/libc++.1.dylib" \
-         "$LIBCXXABI/usr/lib/libc++abi.dylib" \
-         "$ZSH/bin/zsh" "$BASH/bin/bash" "$LAUNCHD"; do
+if [ "$USE_TARBALL" = 0 ]; then
+    # The fetch script records real store paths (content hashes), so nothing
+    # here depends on a particular PureDarwin revision.
+    # shellcheck disable=SC1090
+    . "$ENVFILE"
+    LIBSYSTEM=$PD_LIBSYSTEM
+    LIBOBJC=$PD_LIBOBJC
+    LIBCXX=$PD_LIBCXX
+    LIBCXXABI=$PD_LIBCXXABI
+    BASH=$PD_BASH
+    ZSH=$PD_ZSH
+fi
+
+if [ "$USE_TARBALL" = 1 ]; then
+    DYLD=$UNPACK/usr/lib/dyld
+    LIBSYSTEM_DYLIB=$UNPACK/usr/lib/libSystem.B.dylib
+    LIBDYLD=$UNPACK/usr/lib/system/libdyld.dylib
+    LIBOBJC_F=$UNPACK/usr/lib/libobjc.A.dylib
+    LIBCXX_F=$UNPACK/usr/lib/libc++.1.dylib
+    LIBCXXABI_F=$UNPACK/usr/lib/libc++abi.dylib
+    BASH_BIN=$UNPACK/bin/bash
+    ZSH_BIN=$UNPACK/bin/zsh
+    SOURCE_DESC="CI tarball $TARBALL"
+else
+    DYLD=$LIBSYSTEM/usr/lib/dyld
+    LIBSYSTEM_DYLIB=$LIBSYSTEM/usr/lib/libSystem.B.dylib
+    LIBDYLD=$LIBSYSTEM/usr/lib/system/libdyld.dylib
+    LIBOBJC_F=$LIBOBJC/usr/lib/libobjc.A.dylib
+    LIBCXX_F=$LIBCXX/usr/lib/libc++.1.dylib
+    LIBCXXABI_F=$LIBCXXABI/usr/lib/libc++abi.dylib
+    BASH_BIN=$BASH/bin/bash
+    ZSH_BIN=$ZSH/bin/zsh
+    SOURCE_DESC="PureDarwin store paths ($ENVFILE)"
+fi
+
+for f in "$DYLD" "$LIBSYSTEM_DYLIB" "$LIBDYLD" \
+         "$LIBOBJC_F" "$LIBCXX_F" "$LIBCXXABI_F" \
+         "$ZSH_BIN" "$BASH_BIN" "$LAUNCHD"; do
     if [ ! -f "$f" ]; then
         echo "stage-darwin-userland.sh: missing $f" >&2
         exit 1
     fi
 done
 
-echo "==> installing the Darwin userland from $PD_OUT"
+echo "==> installing the Darwin userland from $SOURCE_DESC"
 
 # debugfs commands: `write` replaces the inode, `sif` fixes the mode (debugfs
 # keeps the host umask).
@@ -132,29 +174,29 @@ install_link() {
 
 # dyld must be at the path mach_loader.c's DEFAULT_DYLD_PATH names, or exec of
 # a dynamically linked binary fails with "no load command".
-install_file "$LIBSYSTEM/usr/lib/dyld" /usr/lib/dyld 0100755
-install_file "$LIBSYSTEM/usr/lib/libSystem.B.dylib" /usr/lib/libSystem.B.dylib 0100755
-install_file "$LIBSYSTEM/usr/lib/system/libdyld.dylib" /usr/lib/system/libdyld.dylib 0100755
+install_file "$DYLD" /usr/lib/dyld 0100755
+install_file "$LIBSYSTEM_DYLIB" /usr/lib/libSystem.B.dylib 0100755
+install_file "$LIBDYLD" /usr/lib/system/libdyld.dylib 0100755
 
 # dyld loads libobjc while it starts (it needs ___objc_personality_v0 for the
 # exception personality routines it links). libSystem does not pull it in, so
 # without this file dyld dies with "Symbol not found: ___objc_personality_v0".
-install_file "$LIBOBJC/usr/lib/libobjc.A.dylib" /usr/lib/libobjc.A.dylib 0100755
+install_file "$LIBOBJC_F" /usr/lib/libobjc.A.dylib 0100755
 install_link libobjc.A.dylib /usr/lib/libobjc.dylib
 
 # libobjc in turn links the C++ runtime, which is where its exception
 # personality routines come from.
-install_file "$LIBCXX/usr/lib/libc++.1.dylib" /usr/lib/libc++.1.dylib 0100755
+install_file "$LIBCXX_F" /usr/lib/libc++.1.dylib 0100755
 install_link libc++.1.dylib /usr/lib/libc++.dylib
-install_file "$LIBCXXABI/usr/lib/libc++abi.dylib" /usr/lib/libc++abi.dylib 0100755
+install_file "$LIBCXXABI_F" /usr/lib/libc++abi.dylib 0100755
 
 # The compatibility names: binaries link against these, libSystem provides them.
 for compat in libc libm libpthread libdl libinfo libresolv.9 libresolv libbsm.0 libbsm; do
     install_link libSystem.B.dylib "/usr/lib/$compat.dylib"
 done
 
-install_file "$BASH/bin/bash" /bin/bash 0100755
-install_file "$ZSH/bin/zsh" /bin/zsh 0100755
+install_file "$BASH_BIN" /bin/bash 0100755
+install_file "$ZSH_BIN" /bin/zsh 0100755
 
 # pearOS's launchd replaces the bootstrap pearinit as PID 1.
 install_file "$LAUNCHD" /sbin/launchd 0100755

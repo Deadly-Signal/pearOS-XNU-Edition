@@ -1,0 +1,169 @@
+name: Darwin userland from source
+
+# Build dyld, libSystem and the shells from source in CI.
+#
+# Why this exists: the root image needs real x86_64 Mach-O dyld/libSystem and
+# real bash/zsh. Those are Apple/PSL-licensed or large, so they are not in this
+# repository. Two ways to obtain them:
+#
+#   1. scripts/fetch-puredarwin-userland.sh substitutes the prebuilt PureDarwin
+#      artifacts from its binary cache (a few MB, what a normal build does).
+#   2. this workflow, which *compiles* the components from source, so the
+#      from-source path stays known-good and we can ship our own artifacts.
+#
+# The sources are PureDarwin's: it assembles an SDK from open headers (no Apple
+# SDK is downloaded or redistributed) and builds each Apple open-source
+# component against it. Only the dependencies come from the binary cache;
+# `nix build --rebuild` forces the component itself to compile here.
+#
+# Trigger: manually, or on a schedule. Not on every push: it is a long job.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # weekly, so an upstream change is noticed without a manual run
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: darwin-userland-source
+  cancel-in-progress: true
+
+env:
+  # Pinned so the build is reproducible and an upstream change cannot break it
+  # silently. Bump together with scripts/fetch-puredarwin-userland.sh.
+  PUREDARWIN_REV: 0e59641d2b3c676192195c5d7a1b332f41ff1288
+
+jobs:
+  build:
+    name: Compile dyld, libSystem, bash, zsh
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner has ~14 GB free; a from-source userland needs more.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            # PureDarwin's cache: the dependencies (LLVM, migcom, the SDK) are
+            # substituted, so this job compiles the components, not the world.
+            extra-substituters = https://hydra.lab004.dev
+            extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
+            max-jobs = auto
+
+      # `--rebuild` is the point: it compiles the derivation locally even though
+      # a cached output exists, which is what proves the sources still build.
+      - name: Compile libSystem from source
+        run: |
+          nix build -L --rebuild --no-link --print-out-paths \
+            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libSystem" \
+            | tee /tmp/libsystem.path
+
+      # dyld and libdyld.dylib are part of the libSystem output above; these are
+      # the runtime libraries dyld needs to load (ObjC and the C++ runtime).
+      - name: Compile libobjc, libc++ and libc++abi from source
+        run: |
+          nix build -L --rebuild --no-link --print-out-paths \
+            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libobjc" \
+            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libcxx-dylib" \
+            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libcxxabi-dylib" \
+            | tee /tmp/runtime.path
+
+      - name: Compile bash from source
+        run: |
+          nix build -L --rebuild --no-link --print-out-paths \
+            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.bash" \
+            | tee /tmp/bash.path
+
+      - name: Compile zsh from source
+        run: |
+          nix build -L --rebuild --no-link --print-out-paths \
+            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.zsh" \
+            | tee /tmp/zsh.path
+
+      # Verify what we built really is x86_64 Mach-O and the pieces we stage.
+      - name: Verify the outputs
+        run: |
+          set -euo pipefail
+          LIBSYSTEM=$(cat /tmp/libsystem.path)
+          BASH=$(cat /tmp/bash.path)
+          ZSH=$(cat /tmp/zsh.path)
+          test -f "$LIBSYSTEM/usr/lib/dyld"
+          test -f "$LIBSYSTEM/usr/lib/libSystem.B.dylib"
+          test -f "$LIBSYSTEM/usr/lib/system/libdyld.dylib"
+          test -x "$BASH/bin/bash"
+          test -x "$ZSH/bin/zsh"
+          fail=0
+          for f in "$LIBSYSTEM/usr/lib/dyld" \
+                   "$LIBSYSTEM/usr/lib/libSystem.B.dylib" \
+                   "$BASH/bin/bash" "$ZSH/bin/zsh"; do
+            if file "$f" | grep -q 'Mach-O 64-bit x86_64'; then
+              echo "ok: $f"
+            else
+              echo "NOT x86_64 Mach-O: $f" >&2
+              fail=1
+            fi
+          done
+          exit $fail
+
+      # Package exactly what scripts/stage-darwin-userland.sh installs, so the
+      # artifact can be used without Nix.
+      - name: Package the userland
+        run: |
+          set -euo pipefail
+          LIBSYSTEM=$(cat /tmp/libsystem.path)
+          BASH=$(cat /tmp/bash.path)
+          ZSH=$(cat /tmp/zsh.path)
+          OUT=darwin-userland
+          mkdir -p "$OUT/usr/lib/system" "$OUT/bin"
+          cp "$LIBSYSTEM/usr/lib/dyld" "$OUT/usr/lib/"
+          cp "$LIBSYSTEM/usr/lib/libSystem.B.dylib" "$OUT/usr/lib/"
+          cp "$LIBSYSTEM/usr/lib/system/libdyld.dylib" "$OUT/usr/lib/system/"
+          # libobjc / libc++ / libc++abi come from the runtime build above
+          for p in $(cat /tmp/runtime.path); do
+            cp "$p"/usr/lib/*.dylib "$OUT/usr/lib/"
+          done
+          cp "$BASH/bin/bash" "$OUT/bin/"
+          cp "$ZSH/bin/zsh" "$OUT/bin/"
+          tar -czf darwin-userland-x86_64.tar.gz -C "$OUT" .
+          ls -l darwin-userland-x86_64.tar.gz
+          sha256sum darwin-userland-x86_64.tar.gz | tee darwin-userland-x86_64.tar.gz.sha256
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-userland-x86_64
+          path: |
+            darwin-userland-x86_64.tar.gz
+            darwin-userland-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+      # A release makes the artifact usable without a login, which is what
+      # fetch-puredarwin-userland.sh needs later. Tagged by the run number so
+      # the assets of a release are never overwritten.
+      - name: Publish a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="userland-src-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          gh release create "$tag" \
+            --repo "${{ github.repository }}" \
+            --title "Darwin userland from source ($tag)" \
+            --notes "dyld, libSystem, libobjc, libc++, libc++abi, bash and zsh, compiled from source by $(basename "$0") at PureDarwin $PUREDARWIN_REV." \
+            darwin-userland-x86_64.tar.gz darwin-userland-x86_64.tar.gz.sha256
+          echo "published $tag"
