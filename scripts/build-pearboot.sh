@@ -63,6 +63,7 @@ fi
 if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
     for bundle_exe in PearBootStub/PearBootStub \
                       PearPCIScan/PearPCIScan \
+                      PearVirtIO/PearVirtIO \
                       IOStorageFamily/IOStorageFamily \
                       ext4/ext4; do
         if [ ! -f "$KEXT_DIR/${bundle_exe%%/*}.kext/Contents/MacOS/${bundle_exe##*/}" ]; then
@@ -73,6 +74,7 @@ if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
 fi
 for bundle_exe in PearBootStub/PearBootStub \
                   PearPCIScan/PearPCIScan \
+                  PearVirtIO/PearVirtIO \
                   IOStorageFamily/IOStorageFamily \
                   ext4/ext4; do
     bundle=${bundle_exe%%/*}

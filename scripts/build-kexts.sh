@@ -5,7 +5,8 @@
 # Produces, under build/kexts:
 #
 #   PearBootStub.kext        the minimal KXLD smoke test (src/kexts)
-#   PearPCIScan.kext         read-only q35 PCI inventory (src/kexts)
+#   PearPCIScan.kext         PCI root enumerator/provider (src/kexts)
+#   PearVirtIO.kext          modern VirtIO PCI transport (src/kexts)
 #   IOStorageFamily.kext     vendored Apple storage family (third_party)
 #   ext4.kext                vendored PureDarwin ext4 filesystem (third_party)
 #
@@ -192,6 +193,19 @@ if want PearPCIScan; then
         build_one PearPCIScan "$PCI_SRC" "$ROOT/src/kexts/pear_pci_scan/Info.plist"
     else
         echo "==> kext already built (PearPCIScan.kext); pass --force to rebuild"
+    fi
+fi
+
+# Modern VirtIO PCI transport/device adapters.
+if want PearVirtIO; then
+    VIRTIO_SRC=$OUT/.src/PearVirtIO
+    rm -rf "$VIRTIO_SRC"
+    mkdir -p "$VIRTIO_SRC/srcs"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_pci.cpp" "$VIRTIO_SRC/srcs/"
+    if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVirtIO.kext/Contents/MacOS/PearVirtIO" ]; then
+        build_one PearVirtIO "$VIRTIO_SRC" "$ROOT/src/kexts/pear_virtio/Info.plist"
+    else
+        echo "==> kext already built (PearVirtIO.kext); pass --force to rebuild"
     fi
 fi
 

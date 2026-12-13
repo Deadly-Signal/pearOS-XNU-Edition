@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.pearos.driver.VirtIO</string>
+	<key>CFBundleName</key>
+	<string>PearVirtIO</string>
+	<key>CFBundleExecutable</key>
+	<string>PearVirtIO</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>OSBundleCompatibleVersion</key>
+	<string>0.1.0</string>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.kpi.mach</key>
+		<string>12.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>12.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>12.0</string>
+	</dict>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>PearVirtIONet</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.driver.VirtIO</string>
+			<key>IOClass</key>
+			<string>PearVirtIONet</string>
+			<key>IOProviderClass</key>
+			<string>PearPCIDevice</string>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>vendor-id</key>
+				<integer>6900</integer>
+				<key>device-id</key>
+				<integer>4161</integer>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

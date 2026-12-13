@@ -41,11 +41,13 @@ shared and tested PCI/resource/interrupt layer.
     only. As the exclusive early config-space owner, it probes only
     firmware-assigned BARs with decode disabled, restores all registers, checks
     each full range against root windows and other claims, and publishes
-    validated MMIO ranges as `IODeviceMemory`. Child-visible config-space access,
-    read-only config access is available through the nub's
-    `PearPCIReadConfigDword` platform function. Interrupt routing and DMA remain
-    unimplemented. Direct AML `_CRS` evaluation remains necessary for
-    non-UEFI/fallback paths.
+    validated MMIO ranges as `IODeviceMemory`. Child drivers can use the
+    provider's `PearPCIReadConfigDword` platform function and map a BAR through
+    normal IOKit device-memory APIs. The first `PearVirtIO` network adapter
+    discovers/maps modern capability windows, resets the device, negotiates
+    `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC address.
+    Virtqueues, PCI bus-master control, DMA, interrupts and packet I/O remain.
+    Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status

@@ -54,6 +54,12 @@ const KEXTS: &[KextSpec] = &[
         exec_out: "xnu_pci_scan_exec.bin",
     },
     KextSpec {
+        bundle: "PearVirtIO",
+        executable: "PearVirtIO",
+        info_out: "xnu_virtio_info.bin",
+        exec_out: "xnu_virtio_exec.bin",
+    },
+    KextSpec {
         bundle: "IOStorageFamily",
         executable: "IOStorageFamily",
         info_out: "xnu_iostoragefamily_info.bin",

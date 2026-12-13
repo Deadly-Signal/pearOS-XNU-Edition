@@ -194,8 +194,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `docs/VIRTUAL-DEVICES.md`: PCI command control, direct AML `_CRS`
       fallback, interrupts and DMA;
       then a modern VirtIO PCI/split-ring core. UEFI MCFG/ECAM, bridge
-      traversal, root windows, safe assigned-BAR sizing/mapping and IOKit
-      device nubs are QEMU-tested.
+      traversal, root windows, safe assigned-BAR sizing/mapping, IOKit device
+      nubs, modern capability discovery and VERSION_1/MAC negotiation are
+      QEMU-tested.
 - [ ] Add VirtIO block and network drivers on the shared transport, adapting
       to IOStorageFamily and XNU BSD `ifnet`; start with conservative features.
 - [ ] Write virtio-gpu 2D display support (single software-backed scanout first;

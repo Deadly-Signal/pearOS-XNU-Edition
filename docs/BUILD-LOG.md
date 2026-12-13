@@ -580,7 +580,11 @@ adds safe MMIO ranges to each nub's `IODeviceMemory` list. QEMU verifies the
 VirtIO network's 64-bit common-config BAR at `0x800000000` with size `0x4000`,
 two mapped MMIO descriptors on its IOKit nub, and provider-mediated config
 reads. Config writes/command control, interrupt routing and DMA remain
-outstanding.
+outstanding. The first `PearVirtIO` network transport validates the modern
+capability chain, maps BAR4, resets the function, negotiates `VERSION_1` and
+`MAC`, and reads QEMU's `52:54:00:12:34:57` address. QEMU asserts that feature
+negotiation reaches status `0x0b`; queue setup, DMA, interrupts and packet I/O
+are not implemented yet.
 
 ### 5. Bootable UEFI ISO
 

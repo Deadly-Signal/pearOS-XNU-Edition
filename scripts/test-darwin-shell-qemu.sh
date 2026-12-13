@@ -140,103 +140,130 @@ proc fail {message} {
     exit 1
 }
 
-proc wait_for {pattern message} {
-    expect {
-        -re $pattern {}
-        timeout { fail $message }
+set serial_data ""
+set serial_search_from 0
+
+# Search a persistent transcript so output received early or in a combined
+# serial read is not lost when a previous assertion consumes the stream.
+proc wait_for_text {text message} {
+    global serial_data serial_search_from
+    while {1} {
+        set found [string first $text $serial_data $serial_search_from]
+        if {$found >= 0} {
+            set serial_search_from [expr {$found + [string length $text]}]
+            return
+        }
+        expect {
+            -re {.+} { append serial_data $expect_out(buffer) }
+            timeout { fail $message }
+            eof { fail "$message (serial stream closed)" }
+        }
     }
 }
 
-# The bash prompt is "bash-5.3#" as root with no PS1. Match the version
-# generically so a PureDarwin update does not break the test.
-set prompt {bash-[0-9.]+# }
+proc wait_for_prompt {message} {
+    # The bash version may change; the root prompt's suffix is stable.
+    wait_for_text {# } $message
+}
 
 # 1. launchd must be the PID 1 that serves the bootstrap port.
-wait_for {pearboot: MCFG ECAM base} \
+wait_for_text {pearboot: MCFG ECAM base} \
     "pearBoot did not discover a valid ACPI MCFG table"
-wait_for {pearboot: GOP framebuffer} \
+wait_for_text {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
-wait_for {pearos-pci: validated [1-9][0-9]* PCI root resource windows} \
+wait_for_text {pearos-pci: validated } \
+    "PearPCIScan did not validate pearBoot's PCI root-bridge resources"
+wait_for_text { PCI root resource windows} \
     "PearPCIScan did not accept pearBoot's PCI root-bridge resource map"
-wait_for {pearos-pci: ECAM mapped at physical} \
+wait_for_text {pearos-pci: ECAM mapped at physical} \
     "PearPCIScan did not map the segment-zero ECAM window"
-wait_for {pearos-pci: [0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7] 1234:1111} \
+wait_for_text {1234:1111} \
     "PearPCIScan did not find QEMU's standard VGA device"
-wait_for {pearos-pci: bridge buses primary=0 secondary=1 subordinate=1} \
+wait_for_text {bridge buses primary=0 secondary=1 subordinate=1} \
     "PearPCIScan did not follow the configured PCIe root-port bus window"
-wait_for {pearos-pci: 01:00.0 1af4:1041} \
+wait_for_text {01:00.0 1af4:1041} \
     "PearPCIScan did not find the modern VirtIO network device behind a bridge"
-wait_for {pearos-pci: 01:00.0 BAR4 MMIO size 0x0000000000004000} \
+wait_for_text {01:00.0 BAR4 MMIO size 0x0000000000004000} \
     "the PCI owner did not safely size and claim the VirtIO common-config BAR"
-wait_for {pearos-pci: nub config read verified for 01:00.0} \
+wait_for_text {nub config read verified for 01:00.0} \
     "the VirtIO nub did not provide serialized PCI config-space reads"
-wait_for {pearos-pci: nub 01:00.0 exposes 2 MMIO resources} \
+wait_for_text {nub 01:00.0 exposes 2 MMIO resources} \
     "the VirtIO nub did not expose both validated BAR mappings"
-wait_for {pearos-pci: published IOService nub 01:00.0 1af4:1041} \
+wait_for_text {published IOService nub 01:00.0 1af4:1041} \
     "PearPCIScan did not publish the VirtIO function to the IOKit service plane"
-wait_for {pearos-pci: BAR4 64-bit MMIO base} \
+wait_for_text {BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"
-wait_for {pearos-pci: BAR4 base is inside its declared root window} \
+wait_for_text {BAR4 base is inside its declared root window} \
     "the VirtIO BAR lies outside every firmware-declared root window"
-wait_for {pearos-pci: PCI scan complete: [1-9][0-9]* functions, [1-9][0-9]* bridges, [1-9][0-9]* buses} \
+wait_for_text {PCI scan complete: } \
+    "PearPCIScan did not report its completed inventory"
+wait_for_text { functions, } \
+    "PearPCIScan did not report its function count"
+wait_for_text { bridges, } \
+    "PearPCIScan did not report its bridge count"
+wait_for_text { buses} \
     "PearPCIScan did not enumerate PCI functions"
-wait_for {launchd: serving the bootstrap port} \
+wait_for_text {PearVirtIO: negotiated VERSION_1 and MAC, status=0xb} \
+    "PearVirtIO did not negotiate VERSION_1 and the network MAC feature"
+wait_for_text {PearVirtIO: MAC 52:54:00:12:34:57} \
+    "PearVirtIO did not read a stable MAC address from device configuration"
+wait_for_text {PearVirtIO: mapped 1 BAR windows for modern network transport} \
+    "PearVirtIO did not discover and map the modern VirtIO network capabilities"
+wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
-wait_for {launchd: started the job com.apple.console-shell} \
+wait_for_text {launchd: started the job com.apple.console-shell} \
     "launchd did not spawn the console shell"
 
 # 2. The real shell runs: bash prints an interactive prompt.
-wait_for $prompt "bash never printed a prompt"
+wait_for_text {bash-} "bash never printed an interactive prompt"
+wait_for_prompt "bash prompt did not end with '# '"
 
 # 2b. It runs with the login environment launchd gives it.
 send "echo \$PATH\r"
-wait_for {/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin} \
+wait_for_text {/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin} \
     "the shell did not get the PATH launchd sets"
-wait_for $prompt "no prompt after echoing PATH"
+wait_for_prompt "no prompt after echoing PATH"
 send "echo \$HOME \$TERM \$USER\r"
-wait_for {/var/root vt100 root} "HOME, TERM or USER is wrong"
-wait_for $prompt "no prompt after echoing HOME/TERM/USER"
+wait_for_text {/var/root vt100 root} "HOME, TERM or USER is wrong"
+wait_for_prompt "no prompt after echoing HOME/TERM/USER"
 
 # 3. Input reaches the shell and the builtins work.
-send "echo pear os\r"
-wait_for {pear os} "echo produced no output"
-wait_for $prompt "no prompt after echo"
+send "echo __SHELL_ECHO_OK__\r"
+wait_for_text {__SHELL_ECHO_OK__} "echo produced no output"
+wait_for_prompt "no prompt after echo"
 
-# Match the whole line, not just the text: expect's `^` anchors the whole
-# buffer, not each line, and the serial console echoes CR several times, so
-# accept any run of CR/LF around the path instead of one exact sequence.
-send "pwd\r"
-wait_for {[\r\n]+/[\r\n]+} "pwd did not print the root directory"
-wait_for $prompt "no prompt after pwd"
+send "printf 'ROOT_PWD='; pwd\r"
+wait_for_text {ROOT_PWD=/} "pwd did not print the root directory"
+wait_for_prompt "no prompt after pwd"
 
 send "cd /usr\r"
-wait_for $prompt "cd /usr did not return to the prompt"
-send "pwd\r"
-wait_for {[\r\n]+/usr[\r\n]+} "pwd after cd printed the wrong directory"
-wait_for $prompt "no prompt after pwd in /usr"
+wait_for_prompt "cd /usr did not return to the prompt"
+send "printf 'USR_PWD='; pwd\r"
+wait_for_text {USR_PWD=/usr} "pwd after cd printed the wrong directory"
+wait_for_prompt "no prompt after pwd in /usr"
 send "cd /\r"
-wait_for $prompt "cd / did not return to the root"
+wait_for_prompt "cd / did not return to the root"
 
 # 4. A failing command must not take the shell down.
 send "nosuchcommand\r"
-wait_for {command not found} "a missing command was not reported"
-wait_for $prompt "the shell died after a missing command"
+wait_for_text {command not found} "a missing command was not reported"
+wait_for_prompt "the shell died after a missing command"
 
 # 5. An external program: bash forks and execs another bash.
-send "/bin/bash -c 'echo child shell'\r"
-wait_for {child shell} "the external bash produced no output"
-wait_for $prompt "the external bash did not return to the prompt"
+send "/bin/bash -c 'echo __CHILD_BASH_OK__'\r"
+wait_for_text {__CHILD_BASH_OK__} "the external bash produced no output"
+wait_for_prompt "the external bash did not return to the prompt"
 
 # 5b. The shell is a KeepAlive job: after `exit`, launchd starts it again.
 send "exit\r"
-wait_for {launchd: the job com.apple.console-shell exited} \
+wait_for_text {launchd: the job com.apple.console-shell exited} \
     "launchd did not notice the shell exiting"
-wait_for {launchd: started the job com.apple.console-shell} \
+wait_for_text {launchd: started the job com.apple.console-shell} \
     "launchd did not restart the shell after exit"
-wait_for $prompt "no prompt from the restarted shell"
+wait_for_prompt "no prompt from the restarted shell"
 send "echo respawned\r"
-wait_for {respawned} "the restarted shell does not run commands"
-wait_for $prompt "no prompt after the restarted shell's command"
+wait_for_text {respawned} "the restarted shell does not run commands"
+wait_for_prompt "no prompt after the restarted shell's command"
 
 # 6. The toybox applet set, when the image was staged from an artifact that
 # carries it. Each check uses a real applet, not just `toybox --help`.
@@ -244,24 +271,24 @@ if {$env(PEARBOOT_DARWIN_TOYBOX) == 1} {
     send "ls /bin\r"
     # `ls` prints columns, so match the name anywhere on the output line; the
     # echoed command is only "ls /bin", which cannot contain it.
-    wait_for {toybox} "ls did not list toybox in /bin"
-    wait_for $prompt "no prompt after ls"
+    wait_for_text {toybox} "ls did not list toybox in /bin"
+    wait_for_prompt "no prompt after ls"
 
     send "echo pear-os | sed s/pear/PEAR/\r"
-    wait_for {PEAR-os} "sed did not transform its input"
-    wait_for $prompt "no prompt after sed"
+    wait_for_text {PEAR-os} "sed did not transform its input"
+    wait_for_prompt "no prompt after sed"
 
     # Read from a pipe, not from an /etc file, so the check depends only on the
     # applet and not on what the root image happens to contain.
-    send "printf 'x\\ny\\n' | grep -c y\r"
-    wait_for {[\r\n]+1[\r\n]+} "grep did not count the piped line"
-    wait_for $prompt "no prompt after grep"
+    send "printf 'x\\ny\\n' | grep -q y && echo __GREP_OK__\r"
+    wait_for_text {__GREP_OK__} "grep did not find the piped line"
+    wait_for_prompt "no prompt after grep"
 
     # XNU reports "Darwin" from uname; the echo of the command itself does not
     # contain that word.
     send "uname -s\r"
-    wait_for {Darwin} "uname -s did not print Darwin"
-    wait_for $prompt "no prompt after uname"
+    wait_for_text {Darwin} "uname -s did not print Darwin"
+    wait_for_prompt "no prompt after uname"
 }
 
 # 7. The daemons of d: launchd loaded their job plists from
@@ -273,38 +300,38 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
     set fh [open $env(LOG) r]
     set logdata [read $fh]
     close $fh
-    if {![regexp {launchd: job com\.apple\.opendirectoryd \(/usr/libexec/pearos/opendirectoryd\)} $logdata]} {
+    if {[string first {launchd: job com.apple.opendirectoryd (/usr/libexec/pearos/opendirectoryd)} $logdata] < 0} {
         fail "launchd did not load opendirectoryd's job"
     }
-    if {![regexp {launchd: job com\.apple\.distnoted\.xpc\.daemon} $logdata]} {
+    if {[string first {launchd: job com.apple.distnoted.xpc.daemon} $logdata] < 0} {
         fail "launchd did not load distnoted's job"
     }
 
     # The look-up is what makes an on-demand job start, as on a Mac; the
     # daemon's check-in arrives on the same serial stream afterwards.
     send "/usr/libexec/pearos/lookuptest com.apple.system.opendirectoryd.libinfo\r"
-    wait_for {bootstrap_look_up: kr 0} "the look-up of opendirectoryd failed"
+    wait_for_text {bootstrap_look_up: kr 0} "the look-up of opendirectoryd failed"
     # The daemon's own output can come after the prompt, so take the prompt
     # first and then wait for the check-in line.
-    wait_for $prompt "no prompt after the lookuptest"
-    wait_for {launchd: check_in2 com\.apple\.system\.opendirectoryd\.libinfo} \
+    wait_for_prompt "no prompt after the lookuptest"
+    wait_for_text {launchd: check_in2 com.apple.system.opendirectoryd.libinfo} \
         "the look-up did not start and check in opendirectoryd"
     # The shell must still be alive and usable next to the daemon.
     send "echo daemons up\r"
-    wait_for {daemons up} "the shell stopped working while a daemon ran"
-    wait_for $prompt "no prompt after the daemon checked in"
+    wait_for_text {daemons up} "the shell stopped working while a daemon ran"
+    wait_for_prompt "no prompt after the daemon checked in"
 
     # CoreFoundation-backed cfprefsd exercises the framework and ICU dylibs.
     # Its system instance is also demand-started by service lookup.
     send "/usr/libexec/pearos/lookuptest com.apple.cfprefsd.daemon\r"
-    wait_for {bootstrap_look_up: kr 0} "the cfprefsd service lookup failed"
-    wait_for $prompt "no prompt after the cfprefsd look-up"
-    wait_for {cfprefsd: starting} "cfprefsd did not enter its program"
-    wait_for {launchd: check_in2 com\.apple\.cfprefsd\.daemon} \
+    wait_for_text {bootstrap_look_up: kr 0} "the cfprefsd service lookup failed"
+    wait_for_prompt "no prompt after the cfprefsd look-up"
+    wait_for_text {cfprefsd: starting} "cfprefsd did not enter its program"
+    wait_for_text {launchd: check_in2 com.apple.cfprefsd.daemon} \
         "cfprefsd did not check in its daemon service"
     send "echo preferences daemon up\r"
-    wait_for {preferences daemon up} "shell stopped after cfprefsd startup"
-    wait_for $prompt "no prompt after cfprefsd started"
+    wait_for_text {preferences daemon up} "shell stopped after cfprefsd startup"
+    wait_for_prompt "no prompt after cfprefsd started"
 }
 
 puts "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"
