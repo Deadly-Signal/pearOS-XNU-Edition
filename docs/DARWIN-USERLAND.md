@@ -240,10 +240,10 @@ fallback when staging the real userland is not possible.
 
 ## Next
 
-1. Bring up the Foundation-based daemons of `d` after the CI artifact includes
-   CoreFoundation/Foundation/ICU; `cfprefsd` now builds and is staged when those
-   framework runtimes are available, but needs a guest boot with that artifact
-   to verify its launch and preferences protocol.
+1. Verify the Foundation-based daemons of `d` after the CI artifact includes
+   CoreFoundation/Foundation/ICU. `cfprefsd` now loads and checks its daemon
+   service in from the expanded artifact; exercise CFPreferences read/write
+   requests from a guest client next.
 2. Move the built-in notifyd and console-shell jobs into plists too, once a
    stable login/`getty` job can own the console.
 3. Replace the `lookuptest` diagnostic with a real `launchctl`-like tool for

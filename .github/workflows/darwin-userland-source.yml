@@ -200,7 +200,10 @@ jobs:
           cp "$FOUNDATION/usr/lib/libFoundation.dylib" "$OUT/usr/lib/"
           # CoreFoundation links the ICU core dylib; include the package's
           # runtime dylibs so dyld can resolve it without the Nix store.
-          cp "$ICU"/usr/lib/*.dylib "$OUT/usr/lib/"
+          # Preserve the ICU ABI symlinks: copying through them duplicates
+          # tens of MiB and makes the default root image run out of space.
+          cp -a "$ICU"/usr/lib/libicu*.dylib "$OUT/usr/lib/"
+          test -L "$OUT/usr/lib/libicuuc.dylib"
           mkdir -p "$OUT/System/Library/Frameworks"
           cp -a "$COREF/System/Library/Frameworks/CoreFoundation.framework" \
             "$OUT/System/Library/Frameworks/"

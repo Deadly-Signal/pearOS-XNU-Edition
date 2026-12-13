@@ -161,10 +161,11 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       The Foundation/CoreFoundation daemons wait for those frameworks.
 - [x] Add CoreFoundation, Foundation and ICU runtime outputs to the
       PureDarwin userland cache and from-source CI artifact; stage their
-      install-name dylibs into `/usr/lib`. Build `cfprefsd` with its
-      CoreFoundation stub and stage its daemon job only when the framework
-      runtimes are present. Runtime QEMU verification remains pending an
-      artifact containing the newly added framework outputs.
+      install-name dylibs into `/usr/lib`, preserving/deduplicating ICU aliases
+      and providing framework executable paths used by Mach-O clients. Build
+      `cfprefsd` with its CoreFoundation stub; verified from the expanded CI
+      artifact in QEMU that the daemon starts and checks in. Full CFPreferences
+      read/write protocol coverage remains future work.
 - [x] Make launchd PID 1 on the real image (it replaces `/sbin/launchd`);
       `pearinit` stays as the static fallback in `build-rootfs.sh`.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).

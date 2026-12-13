@@ -534,9 +534,16 @@ CoreFoundation. `build-pearos-daemons.sh` also builds `cfprefsd` against the
 repository's CoreFoundation stub and installs its system-daemon plist only when
 the selected userland artifact has both framework runtimes.
 
-The cfprefsd Mach-O build succeeds locally. Its runtime and preferences
-protocol are not yet claimed as guest-verified: that requires staging the
-expanded CI artifact and booting that image.
+The cfprefsd Mach-O build succeeds locally. The expanded CI artifact was then
+staged into a 128 MiB root image and booted in QEMU. The first run exposed two
+packaging/runtime issues: dereferenced ICU aliases exhausted the original
+64 MiB image, and cfprefsd's framework load command needs the versioned
+`/System/Library/Frameworks/CoreFoundation.framework` executable path. Staging
+now deduplicates ICU aliases, keeps the root image large enough, creates
+minimal framework runtime symlinks, and bounds the optional host-UUID lookup.
+Verified: launchd starts cfprefsd on lookup and it checks in
+`com.apple.cfprefsd.daemon`; full preference read/write requests are not yet
+tested in the guest.
 
 ### 5. Bootable UEFI ISO
 

@@ -18,13 +18,13 @@
 #
 # Environment:
 #   ROOTFS_IMAGE   output image (default: build/kexts/ramdisk.ext4)
-#   ROOTFS_SIZE_MB image size in MiB (default: 64; must be at least 32)
+#   ROOTFS_SIZE_MB image size in MiB (default: 128; must be at least 32)
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 IMAGE=${ROOTFS_IMAGE:-$ROOT/build/kexts/ramdisk.ext4}
-SIZE_MB=${ROOTFS_SIZE_MB:-64}
+SIZE_MB=${ROOTFS_SIZE_MB:-128}
 FORCE=0
 PAD=1
 

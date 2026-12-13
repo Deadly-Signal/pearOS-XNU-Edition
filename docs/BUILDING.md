@@ -131,7 +131,8 @@ kernel. The IOStorageFamily `Info.plist` is unifdef'd and gets the pearOS
 `PearIOStorageBootstrap` anchor at build time; the vendored sources are not
 edited. Requires the kernel build (step 4) for `EXPORT_HDRS`.
 
-The root filesystem image is a 64 MiB ext2 filesystem:
+The root filesystem image defaults to 128 MiB so it can hold the expanded
+Darwin frameworks and ICU runtime. Override with `--size MB` when needed:
 
 ```sh
 ./scripts/build-rootfs.sh --force

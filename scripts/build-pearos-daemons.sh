@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
 # Build the pearOS daemons that the root image runs besides launchd/notifyd:
-# the d repository's distnoted, opendirectoryd, runningboardd and tccd, plus
-# the lookuptest diagnostic.  They are plain C against libSystem, built with
-# the same host toolchain as launchd (clang + ld64.lld, no SDK), so one command
-# produces the whole daemon set reproducibly.
+# the d repository's libSystem daemons plus cfprefsd (CoreFoundation), and
+# the lookuptest diagnostic. They use the same host toolchain as launchd
+# (clang + ld64.lld, no SDK), so one command produces the daemon set
+# reproducibly.
 #
 # The list of daemons (and their job plists) is scripts/lib/pearos-daemons.list.
 #
@@ -44,7 +44,8 @@ LD=$(find_darwin_ld64) || {
 
 # build_one NAME SOURCE TBD-DIR COMPILE-FLAGS LINK-FLAGS
 # The .tbd stubs are the linker's only input beyond the object, so no SDK is
-# needed: they declare the libSystem (and, for tccd, libsqlite3) symbols.
+# needed. Link flags name a stub in the source directory (CoreFoundation) or
+# pass through as ld64 flags (for example tccd's weak sqlite dependency).
 build_one() {
     local name=$1 src=$2 tbddir=$3 cflags=$4 lflags=$5
     local obj=$OUT/.obj/$name
@@ -64,14 +65,16 @@ build_one() {
         -fno-stack-protector -Wall -Wno-unused-function $cflags \
         -c "$src" -o "$obj/$name.o"
     # shellcheck disable=SC2086
-    if [ "$name" = cfprefsd ]; then
-        "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
-            -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem "$obj/CoreFoundation.tbd"
-    else
-        # shellcheck disable=SC2086
-        "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
-            -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem $lflags
-    fi
+    local -a link_args=()
+    local flag
+    for flag in $lflags; do
+        case "$flag" in
+            CoreFoundation) link_args+=("$obj/CoreFoundation.tbd") ;;
+            *) link_args+=("$flag") ;;
+        esac
+    done
+    "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
+        -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem "${link_args[@]}"
     file "$OUT/$name"
 }
 

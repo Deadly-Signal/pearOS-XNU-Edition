@@ -209,7 +209,9 @@ static void
 hostid_init(void)
 {
 	unsigned char u[16];
-	struct timespec w = { 30, 0 };
+	/* Host UUID lookup is optional for the daemon's system preferences. Keep
+	 * service startup bounded when the platform provider is not ready yet. */
+	struct timespec w = { 1, 0 };
 	if (gethostuuid(u, &w) != 0) { snprintf(hostid, sizeof hostid, "00000000-0000-0000-0000-000000000000"); return; }
 	snprintf(hostid, sizeof hostid, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
 	    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
@@ -1041,6 +1043,9 @@ main(int argc, char **argv)
 	const char *rolearg = argc > 1 ? argv[1] : NULL;
 	if (argc < 1) { dprintf(2, "cfprefsd is not intended to be used directly\n"); exit(0); }
 	for (int i = 1; i < argc; i++) if (streq(argv[i], "-v")) verbose = 1;
+	/* Keep a startup marker even without -v: launchd's job can otherwise look
+	 * alive while dyld or an early initializer prevents the service check-in. */
+	dprintf(2, "cfprefsd: starting\n");
 	quarantine_self();
 	testmode = getenv("__CFPreferencesTestDaemon") != NULL;
 	my_euid = geteuid();
@@ -1049,8 +1054,15 @@ main(int argc, char **argv)
 	else role = getuid() == 0 ? ROLE_DAEMON : ROLE_AGENT;
 	svc_agent = testmode ? "com.apple.cfprefsd.agent.test" : "com.apple.cfprefsd.agent";
 	svc_daemon = testmode ? "com.apple.cfprefsd.daemon.test" : "com.apple.cfprefsd.daemon";
-	struct passwd *pw = getpwuid(my_euid);
-	if (pw && pw->pw_name) snprintf(my_user, sizeof my_user, "%s", pw->pw_name);
+	/* The system daemon runs as root. Avoid looking up root through libinfo
+	 * before opendirectoryd has started; the agent still needs its account
+	 * name for its check-in with the daemon. */
+	if (role == ROLE_DAEMON && my_euid == 0) {
+		snprintf(my_user, sizeof my_user, "root");
+	} else {
+		struct passwd *pw = getpwuid(my_euid);
+		if (pw && pw->pw_name) snprintf(my_user, sizeof my_user, "%s", pw->pw_name);
+	}
 	hostid_init();
 	q = dispatch_queue_create("com.apple.cfprefsd", NULL);
 	shmem_init();

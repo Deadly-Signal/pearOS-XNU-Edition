@@ -2,11 +2,11 @@
 #
 #   name | C source (relative to third_party/pearOS-d/darwin) | system job plist | compile flags | link flags
 #
-# Only daemons that link against libSystem alone are listed: the image carries
-# libSystem, libobjc and libc++, but not CoreFoundation or Foundation yet, so
-# the Foundation-based daemons (and cfprefsd, which needs CoreFoundation) stay
-# out until those frameworks are staged.  The plist is the job launchd loads
-# from /usr/libexec/pearos/jobs; the program is installed as
+# Daemons are listed when their runtime dependencies can be staged: most use
+# libSystem alone; cfprefsd also uses CoreFoundation and is staged only when
+# that framework is available. Foundation-based daemons still wait for their
+# dependencies. The plist is the job launchd loads from
+# /usr/libexec/pearos/jobs; the program is installed as
 # /usr/libexec/pearos/<name>, which is the path every plist names.
 #
 # Keep this list in sync with scripts/build-pearos-daemons.sh and

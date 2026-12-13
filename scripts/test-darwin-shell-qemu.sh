@@ -263,8 +263,20 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
     send "echo daemons up\r"
     wait_for {daemons up} "the shell stopped working while a daemon ran"
     wait_for $prompt "no prompt after the daemon checked in"
+
+    # CoreFoundation-backed cfprefsd exercises the framework and ICU dylibs.
+    # Its system instance is also demand-started by service lookup.
+    send "/usr/libexec/pearos/lookuptest com.apple.cfprefsd.daemon\r"
+    wait_for {bootstrap_look_up: kr 0} "the cfprefsd service lookup failed"
+    wait_for $prompt "no prompt after the cfprefsd look-up"
+    wait_for {cfprefsd: starting} "cfprefsd did not enter its program"
+    wait_for {launchd: check_in2 com\.apple\.cfprefsd\.daemon} \
+        "cfprefsd did not check in its daemon service"
+    send "echo preferences daemon up\r"
+    wait_for {preferences daemon up} "shell stopped after cfprefsd startup"
+    wait_for $prompt "no prompt after cfprefsd started"
 }
 
-puts "PASS: launchd -> dyld/libSystem -> bash -> input -> builtins -> exec -> daemons"
+puts "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"
 exit 0
 EXPECT

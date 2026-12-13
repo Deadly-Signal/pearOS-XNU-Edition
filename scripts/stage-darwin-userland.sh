@@ -65,6 +65,11 @@ if [ -n "${PEAROS_USERLAND_TARBALL:-}" ]; then
         exit 1
     fi
     UNPACK=$PD_OUT/unpacked
+    # Archives can preserve read-only framework files and directories. Restore
+    # owner write permission before replacing this generated extraction tree.
+    if [ -d "$UNPACK" ]; then
+        chmod -R u+w "$UNPACK"
+    fi
     rm -rf "$UNPACK"
     mkdir -p "$UNPACK"
     tar -xzf "$TARBALL" -C "$UNPACK"
@@ -215,6 +220,7 @@ install_file() {
 install_link() {
     local target=$1 dest=$2 leaf=${2##*/}
     {
+        ensure_dir "${dest%/*}"
         target_dir "$dest"
         echo "rm $leaf"
         # debugfs spells it `symlink <link name> <target>`.
@@ -249,10 +255,46 @@ if [ -n "$FOUNDATION_F" ] && [ -f "$FOUNDATION_F" ]; then
     install_file "$FOUNDATION_F" /usr/lib/libFoundation.dylib 0100755
 fi
 if [ -n "$ICU_LIBDIR" ] && [ -d "$ICU_LIBDIR" ]; then
+    declare -A icu_canonical=()
     for icu in "$ICU_LIBDIR"/libicu*.dylib; do
-        [ -f "$icu" ] || continue
-        install_file "$icu" "/usr/lib/${icu##*/}" 0100755
+        [ -e "$icu" ] || [ -L "$icu" ] || continue
+        if [ -L "$icu" ]; then
+            # ICU ships version aliases as symlinks. Preserve them in the
+            # guest image instead of copying the 30 MiB data dylib per alias.
+            install_link "$(readlink "$icu")" "/usr/lib/${icu##*/}"
+        else
+            digest=$(sha256sum "$icu")
+            digest=${digest%% *}
+            if [ -n "${icu_canonical[$digest]:-}" ]; then
+                # Some artifact packagers dereference the source symlinks.
+                # Collapse byte-identical aliases back to one image inode.
+                install_link "${icu_canonical[$digest]}" "/usr/lib/${icu##*/}"
+            else
+                icu_canonical[$digest]=${icu##*/}
+                install_file "$icu" "/usr/lib/${icu##*/}" 0100755
+            fi
+        fi
     done
+fi
+
+# Apple binaries commonly record the versioned framework executable path,
+# even when the corresponding dylib also has an /usr/lib install name. Provide
+# the minimal runtime framework layout; headers and build resources are not
+# needed by the guest.
+stage_framework_runtime() {
+    local framework=$1 binary=$2
+    local base="/System/Library/Frameworks/${framework}.framework"
+    local versioned="$base/Versions/A/$framework"
+    install_link "../../../../../../usr/lib/$binary" "$versioned"
+    install_link A "$base/Versions/Current"
+    install_link "Versions/Current/$framework" "$base/$framework"
+}
+
+if [ -n "$COREF_F" ] && [ -f "$COREF_F" ]; then
+    stage_framework_runtime CoreFoundation libCoreFoundation.dylib
+fi
+if [ -n "$FOUNDATION_F" ] && [ -f "$FOUNDATION_F" ]; then
+    stage_framework_runtime Foundation libFoundation.dylib
 fi
 
 # The compatibility names: binaries link against these, libSystem provides them.
