@@ -14,12 +14,16 @@
 #   3. input works: echo, pwd and cd change what the next pwd prints;
 #   4. an external program runs: `/bin/bash -c ...` forks and execs bash again;
 #   5. the shell survives a failing command and launchd keeps serving;
-#   6. with --toybox, the toybox applets work (`ls`, `sed`, `grep`, `uname`),
-#      which is what proves a staged from-source artifact carries the toolbox.
+#   6. the shell has a login environment (PATH, HOME, TERM) and comes back
+#      after `exit` (launchd runs it as a KeepAlive job);
+#   7. with --toybox, the toybox applets work (`ls`, `sed`, `grep`, `uname`),
+#      which is what proves a staged from-source artifact carries the toolbox;
+#   8. with --services, launchd loaded the job plists and a look-up starts
+#      opendirectoryd (the lookuptest diagnostic), which then checks in.
 #
 # Usage:
 #   scripts/test-darwin-shell-qemu.sh [--timeout SECONDS] [--smp COUNT]
-#                                    [--toybox]
+#                                    [--toybox] [--services]
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
@@ -32,6 +36,7 @@ EFI=${PEARBOOT_EFI:-$ROOT/build/pearboot/pearboot.efi}
 TIMEOUT=200
 SMP=2
 TOYBOX=0
+SERVICES=0
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
 
 while [ $# -gt 0 ]; do
@@ -39,7 +44,8 @@ while [ $# -gt 0 ]; do
         --timeout) TIMEOUT=$2; shift 2 ;;
         --smp) SMP=$2; shift 2 ;;
         --toybox) TOYBOX=1; shift ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        --services) SERVICES=1; shift ;;
+        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "test-darwin-shell-qemu.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -116,6 +122,7 @@ fi
 export SOCKET LOG
 export PEARBOOT_DARWIN_TIMEOUT=$TIMEOUT
 export PEARBOOT_DARWIN_TOYBOX=$TOYBOX
+export PEARBOOT_DARWIN_SERVICES=$SERVICES
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -145,10 +152,20 @@ set prompt {bash-[0-9.]+# }
 # 1. launchd must be the PID 1 that serves the bootstrap port.
 wait_for {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
-wait_for {launchd: started /bin/bash} "launchd did not spawn the shell"
+wait_for {launchd: started the job com.apple.console-shell} \
+    "launchd did not spawn the console shell"
 
 # 2. The real shell runs: bash prints an interactive prompt.
 wait_for $prompt "bash never printed a prompt"
+
+# 2b. It runs with the login environment launchd gives it.
+send "echo \$PATH\r"
+wait_for {/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin} \
+    "the shell did not get the PATH launchd sets"
+wait_for $prompt "no prompt after echoing PATH"
+send "echo \$HOME \$TERM \$USER\r"
+wait_for {/var/root vt100 root} "HOME, TERM or USER is wrong"
+wait_for $prompt "no prompt after echoing HOME/TERM/USER"
 
 # 3. Input reaches the shell and the builtins work.
 send "echo pear os\r"
@@ -180,6 +197,17 @@ send "/bin/bash -c 'echo child shell'\r"
 wait_for {child shell} "the external bash produced no output"
 wait_for $prompt "the external bash did not return to the prompt"
 
+# 5b. The shell is a KeepAlive job: after `exit`, launchd starts it again.
+send "exit\r"
+wait_for {launchd: the job com.apple.console-shell exited} \
+    "launchd did not notice the shell exiting"
+wait_for {launchd: started the job com.apple.console-shell} \
+    "launchd did not restart the shell after exit"
+wait_for $prompt "no prompt from the restarted shell"
+send "echo respawned\r"
+wait_for {respawned} "the restarted shell does not run commands"
+wait_for $prompt "no prompt after the restarted shell's command"
+
 # 6. The toybox applet set, when the image was staged from an artifact that
 # carries it. Each check uses a real applet, not just `toybox --help`.
 if {$env(PEARBOOT_DARWIN_TOYBOX) == 1} {
@@ -206,6 +234,37 @@ if {$env(PEARBOOT_DARWIN_TOYBOX) == 1} {
     wait_for $prompt "no prompt after uname"
 }
 
-puts "PASS: launchd -> dyld/libSystem -> bash -> input -> builtins -> exec"
+# 7. The daemons of d: launchd loaded their job plists from
+# /usr/libexec/pearos/jobs, and a bootstrap look-up starts the on-demand one
+# (opendirectoryd), which must then check its service in.
+if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
+    # The load lines were printed during launchd's start, before the later
+    # waits consumed the stream, so they are read from the raw log file.
+    set fh [open $env(LOG) r]
+    set logdata [read $fh]
+    close $fh
+    if {![regexp {launchd: job com\.apple\.opendirectoryd \(/usr/libexec/pearos/opendirectoryd\)} $logdata]} {
+        fail "launchd did not load opendirectoryd's job"
+    }
+    if {![regexp {launchd: job com\.apple\.distnoted\.xpc\.daemon} $logdata]} {
+        fail "launchd did not load distnoted's job"
+    }
+
+    # The look-up is what makes an on-demand job start, as on a Mac; the
+    # daemon's check-in arrives on the same serial stream afterwards.
+    send "/usr/libexec/pearos/lookuptest com.apple.system.opendirectoryd.libinfo\r"
+    wait_for {bootstrap_look_up: kr 0} "the look-up of opendirectoryd failed"
+    # The daemon's own output can come after the prompt, so take the prompt
+    # first and then wait for the check-in line.
+    wait_for $prompt "no prompt after the lookuptest"
+    wait_for {launchd: check_in2 com\.apple\.system\.opendirectoryd\.libinfo} \
+        "the look-up did not start and check in opendirectoryd"
+    # The shell must still be alive and usable next to the daemon.
+    send "echo daemons up\r"
+    wait_for {daemons up} "the shell stopped working while a daemon ran"
+    wait_for $prompt "no prompt after the daemon checked in"
+}
+
+puts "PASS: launchd -> dyld/libSystem -> bash -> input -> builtins -> exec -> daemons"
 exit 0
 EXPECT

@@ -489,6 +489,39 @@ drives the real bash over the serial console and passes:
 launchd -> dyld/libSystem -> bash -> input -> builtins -> exec
 ```
 
+### 3. launchd jobs from plists, and d's daemons
+
+launchd now loads every `*.plist` in `/System/Library/LaunchDaemons` and
+`/usr/libexec/pearos/jobs` at the start (it reads the directory with
+`opendir`/`readdir$INODE64`, the 64-bit inode name libSystem exports), keeps one
+instance per label, and starts on-demand jobs at the first look-up of a
+`MachServices` name. The console shell and `notifyd` became `KeepAlive` jobs, so
+the shell returns after `exit` (verified) and `notifyd` stays up. They get a
+login environment (`PATH`, `HOME`, `SHELL`, `TERM=vt100`, `USER`, `LOGNAME`),
+since PID 1 starts with none.
+
+Legacy `bootstrap_look_up(2)` clients (libinfo's `_od_rpc_call` and our
+`lookuptest`) use the MIG `look_up2` call (0x194), which launchd did not answer;
+it now replies with the exact 40-byte one-port-descriptor complex reply
+(MOVE_SEND) that `___MIG_check__Reply__look_up2_t` validates, and it starts the
+job whose name was looked up.
+
+`scripts/build-pearos-daemons.sh` builds the libSystem-only daemons of `d`
+(`distnoted`, `opendirectoryd`, `runningboardd`, `tccd`) from the list in
+`scripts/lib/pearos-daemons.list`, together with the `lookuptest` diagnostic; the
+staging script installs each binary as `/usr/libexec/pearos/<name>` and its job
+plist into `/usr/libexec/pearos/jobs`. Verified in the guest: a look-up of
+`com.apple.system.opendirectoryd.libinfo` starts `opendirectoryd`, which checks
+its libinfo and membership services in and runs `main` while bash stays usable.
+The daemons that link CoreFoundation/Foundation (cfprefsd and the ObjC ones) stay
+out until those frameworks are staged.
+
+`scripts/test-darwin-shell-qemu.sh --toybox --services` drives all of it:
+
+```
+PASS: launchd -> dyld/libSystem -> bash -> input -> builtins -> exec -> daemons
+```
+
 > Note: the kexts' own `kprintf()` logs are compiled out because the kernel
 > config sets `CONFIG_NO_KPRINTF_STRINGS`, which maps `kprintf()` to a no-op for
 > `KERNEL_PRIVATE` code. Building the kexts with that macro redefined to 0 does

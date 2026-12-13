@@ -1,0 +1,17 @@
+# The daemons of pearOS's d that are built into the root image, one per line:
+#
+#   name | C source (relative to third_party/pearOS-d/darwin) | system job plist | compile flags | link flags
+#
+# Only daemons that link against libSystem alone are listed: the image carries
+# libSystem, libobjc and libc++, but not CoreFoundation or Foundation yet, so
+# the Foundation-based daemons (and cfprefsd, which needs CoreFoundation) stay
+# out until those frameworks are staged.  The plist is the job launchd loads
+# from /usr/libexec/pearos/jobs; the program is installed as
+# /usr/libexec/pearos/<name>, which is the path every plist names.
+#
+# Keep this list in sync with scripts/build-pearos-daemons.sh and
+# scripts/stage-darwin-userland.sh (both read it).
+distnoted|distnoted/distnoted.c|distnoted/launchd/com.apple.distnoted.xpc.daemon.plist|-fblocks|
+opendirectoryd|opendirectoryd/opendirectoryd.c|opendirectoryd/launchd/com.apple.opendirectoryd.plist|-fblocks|
+runningboardd|runningboardd/runningboardd.c|runningboardd/launchd/com.apple.runningboardd.plist|-fblocks|
+tccd|tccd/tccd.c|tccd/launchd/com.apple.tccd.system.plist|-fblocks|-weak-lsqlite3

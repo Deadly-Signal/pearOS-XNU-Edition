@@ -36,6 +36,12 @@ extern int unlink(const char *path);
 extern int close(int fd);
 extern int access(const char *path, int mode);
 extern int mach_port_destroy(u32 task, u32 name);
+extern void *opendir(const char *path);
+/* libSystem exports the 64-bit inode names with the $INODE64 suffix (the
+ * headers map readdir to readdir$INODE64); the plain _readdir is not there.
+ * The symbol is named with __asm because $ is not a C identifier character. */
+extern void *readdir_inode64(void *dir) __asm("_readdir$INODE64");
+extern int closedir(void *dir);
 
 #define	MACH_SEND_MSG	1
 #define	MACH_RCV_MSG	2
@@ -43,6 +49,18 @@ extern int mach_port_destroy(u32 task, u32 name);
 #define	MACH_MSG_TIMEOUT_NONE	0
 
 struct hdr { u32 bits, size, remote, local, voucher, id; };
+
+/*
+ * Darwin's struct dirent (bsd/sys/dirent.h, #pragma pack(4)): the fields after
+ * d_type are not used here, but the layout matters because readdir() returns
+ * the kernel's entries.  d_namlen is the length of d_name.
+ */
+struct dirent64 {
+	u64 d_ino, d_seekoff;
+	unsigned short d_reclen, d_namlen;
+	unsigned char d_type;
+	char d_name[1024];
+} __attribute__((packed));
 
 /*
  * The kernel starts PID 1 with no open file descriptors; on a Mac, launchd
@@ -501,6 +519,15 @@ job_load(const char *path)
 		for (q = 0; q < sizeof(*j); q++) z[q] = 0;
 	}
 	if ((i = pl_value_of(plbuf, "Label")) >= 0) pl_string(plbuf, i, j->label, sizeof(j->label));
+	/* A label names one job: a second plist with the same label (the same job
+	 * in two directories, or one given twice) is ignored, as on the Mac. */
+	if (j->label[0]) {
+		for (i = 0; i < nljobs; i++)
+			if (same(ljobs[i].label, j->label)) {
+				out("launchd: job "); out(j->label); out(" is already loaded, not loaded again\n");
+				return;
+			}
+	}
 	if ((i = pl_value_of(plbuf, "ProgramArguments")) >= 0) {
 		e = pl_find(plbuf, i, "</array>");
 		while (j->nargs < 7 && (i = pl_string(plbuf, i, j->args[j->nargs], sizeof(j->args[0]))) >= 0 && (e < 0 || i < e)) j->nargs++;
@@ -576,6 +603,85 @@ job_load(const char *path)
 		}
 	}
 	out("launchd: job "); out(j->label); out(" ("); out(j->args[0]); out(")\n");
+}
+
+/*
+ * Every *.plist in a launchd directory, as the Mac's launchd loads
+ * /System/Library/LaunchDaemons at the start.  pearOS's own daemons install
+ * their jobs in /usr/libexec/pearos/jobs (that is where the plists of d point),
+ * so both directories are scanned; a label that is already loaded is skipped.
+ */
+static void
+job_load_dir(const char *dir)
+{
+	void *d;
+	struct dirent64 *e;
+	char path[256];
+
+	if ((d = opendir(dir)) == 0)
+		return;
+	while ((e = readdir_inode64(d)) != 0) {
+		int i, n = 0, l = (int)e->d_namlen;
+
+		if (l <= 6 || e->d_name[0] == '.')
+			continue;
+		if (!same(e->d_name + l - 6, ".plist"))
+			continue;
+		for (i = 0; dir[i] && n < 250; i++) path[n++] = dir[i];
+		if (n == 0 || path[n - 1] != '/') path[n++] = '/';
+		for (i = 0; i < l && e->d_name[i] && n < 255; i++) path[n++] = e->d_name[i];
+		path[n] = 0;
+		job_load(path);
+	}
+	closedir(d);
+}
+
+/*
+ * A job that is not from a plist: the notification service and the console
+ * shell.  They are ljobs so that one instance per label holds and reap() can
+ * restart them, which is what keeps a shell that exits (or crashes) alive, the
+ * way a getty/login pair on a Mac does.
+ */
+static struct ljob *
+job_builtin(const char *label, const char *path, int keepalive)
+{
+	struct ljob *j;
+	char *z;
+	unsigned long q;
+	int n;
+
+	if (nljobs >= 64)
+		return (0);
+	j = &ljobs[nljobs];
+	z = (char *)j;
+	for (q = 0; q < sizeof(*j); q++) z[q] = 0;
+	for (n = 0; label[n] && n < (int)sizeof(j->label) - 1; n++) j->label[n] = label[n];
+	j->label[n] = 0;
+	for (n = 0; path[n] && n < (int)sizeof(j->args[0]) - 1; n++) j->args[0][n] = path[n];
+	j->args[0][n] = 0;
+	j->nargs = 1;
+	j->runatload = 1;
+	j->keepalive = keepalive;
+	/* A shell that exits is replaced at once; a daemon that crashes must not
+	 * spin, so it is throttled like any other job. */
+	j->throttle = keepalive ? 1 : 10;
+	nljobs++;
+	return (j);
+}
+
+/* add NAME=value to a built-in job's EnvironmentVariables */
+static void
+job_builtin_env(struct ljob *j, const char *name, const char *value)
+{
+	int i, n = 0;
+
+	if (j == 0 || j->nenv >= 8)
+		return;
+	for (; name[n] && n < 100; n++) j->env[j->nenv][n] = name[n];
+	j->env[j->nenv][n++] = '=';
+	for (i = 0; value[i] && n < (int)sizeof(j->env[0]) - 1; i++) j->env[j->nenv][n++] = value[i];
+	j->env[j->nenv][n] = 0;
+	j->nenv++;
 }
 
 /* A job that ended (or could not be spawned) without having checked in: the requests that wait in the ports of its names will never be answered.  The ports are destroyed
@@ -856,6 +962,37 @@ mig_reply_code(const struct hdr *q, u32 code)
 	mach_msg(&rp.h, MACH_SEND_MSG, 36, 0, 0, MACH_MSG_TIMEOUT_NONE, 0);
 }
 
+/*
+ * The answer to the MIG look-up (msgh_id 0x194): vproc_mig_look_up2, the plain
+ * bootstrap_look_up(2) of libSystem.  Its success reply is a *complex* MIG
+ * message of exactly 0x28 bytes: the 24-byte header, the descriptor count and
+ * one port descriptor of type MACH_MSG_TYPE_MOVE_SEND (17), which moves the
+ * service's send right to the requester.  libSystem's
+ * ___MIG_check__Reply__look_up2_t validates exactly this size, count and
+ * disposition, so this layout has to be exact (an error reply is the simple
+ * 36-byte mig_reply_code).  This is a third protocol on the bootstrap port,
+ * distinct from reply_port (the XPC look-up, 0xcf/0x320) and from
+ * reply_checkin (0x192).
+ */
+static void
+reply_lookup(const struct hdr *q, u32 port)
+{
+	u32 *w = (u32 *)&rp.h;
+
+	if (q->remote == 0)
+		return;
+	rp.h.bits = 0x80000012u;		/* complex, MOVE_SEND_ONCE to the reply port */
+	rp.h.remote = q->remote;
+	rp.h.local = 0;
+	rp.h.voucher = 0;
+	rp.h.id = q->id + 100;			/* the MIG reply id */
+	w[6] = 1;				/* one descriptor */
+	w[7] = port; w[8] = 0;
+	w[9] = (17u << 16) | 0;			/* descriptor: the right, type 0 = port, disposition 17 = MACH_MSG_TYPE_MOVE_SEND */
+	rp.h.size = 10 * 4;
+	mach_msg(&rp.h, MACH_SEND_MSG, rp.h.size, 0, 0, MACH_MSG_TIMEOUT_NONE, 0);
+}
+
 static u32 svc_port;
 static u32 dir_port;
 static int debug_dump = 1;
@@ -901,27 +1038,21 @@ main(int argc, char **argv, char **envp)
 		}
 	}
 	out("launchd: serving the bootstrap port\n");
-	{
-		/* the services of the system that are started with the launchd (on a Mac the plists of /System/Library/LaunchDaemons say which): the programs on the command line, or the notification service and the console shell */
-		static const char *dflt[] = { "/usr/sbin/notifyd", "/bin/bash", 0 };
-		const char **progs = dflt;
-		/* With no arguments the built-in list is used, and it may hold more
-		 * than one program: count it instead of assuming a single entry, or
-		 * every default job after the first would be silently ignored. */
-		int i, n = argc > 1 ? argc - 1 : 0;
+	if (argc > 1) {
+		/* the programs on the command line ("path arg .plist ..."), as
+		 * before: a debugging aid and how the boot scripts can override the
+		 * default jobs */
+		int i, na;
 		static const char *given[100];
 
-		if (argc > 1) {
-			for (i = 0; i < argc - 1 && i < 99; i++) given[i] = argv[i + 1];
-			given[i] = 0; progs = given;
-		} else {
-			while (dflt[n]) n++;
-		}
-		for (i = 0; i < n && progs[i]; i++) {
-			int pid = 0, na = 0, k;
+		for (i = 0; i < argc - 1 && i < 99; i++) given[i] = argv[i + 1];
+		given[i] = 0;
+		for (i = 0; given[i]; i++) {
+			int pid = 0, k;
 			char buf[256], *av[8];
 
-			for (k = 0; progs[i][k] && k < 255; k++) buf[k] = progs[i][k];
+			na = 0;
+			for (k = 0; given[i][k] && k < 255; k++) buf[k] = given[i][k];
 			buf[k] = 0;
 			if (k > 6 && same(buf + k - 6, ".plist")) { job_load(buf); continue; }	/* a launchd property list: a job */
 			for (k = 0; buf[k] && na < 7; ) {		/* "path arg arg": the words are separated by spaces */
@@ -942,10 +1073,28 @@ main(int argc, char **argv, char **envp)
 					for (q = 0; dm[q]; q++) jobs[j].domain[q] = dm[q];
 					jobs[j].domain[q] = 0;
 				}
-				out("launchd: started "); out(progs[i]); out("\n");
+				out("launchd: started "); out(given[i]); out("\n");
 			}
-			else { out("launchd: cannot start "); out(progs[i]); out("\n"); }
+			else { out("launchd: cannot start "); out(given[i]); out("\n"); }
 		}
+	} else {
+		/* The system's own jobs: the plists of the launchd directories (the
+		 * Mac's path and pearOS's), then the two services a console needs.
+		 * Both are KeepAlive jobs, so the shell comes back after `exit`. */
+		struct ljob *sh;
+
+		job_load_dir("/System/Library/LaunchDaemons");
+		job_load_dir("/usr/libexec/pearos/jobs");
+		job_builtin("com.apple.notifyd", "/usr/sbin/notifyd", 1);
+		sh = job_builtin("com.apple.console-shell", "/bin/bash", 1);
+		/* PID 1 starts with no environment; a login shell needs one, and the
+		 * serial console is a vt100.  SHLVL and the rest bash sets itself. */
+		job_builtin_env(sh, "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+		job_builtin_env(sh, "HOME", "/var/root");
+		job_builtin_env(sh, "SHELL", "/bin/bash");
+		job_builtin_env(sh, "TERM", "vt100");
+		job_builtin_env(sh, "USER", "root");
+		job_builtin_env(sh, "LOGNAME", "root");
 	}
 	{
 		int ji;
@@ -1013,6 +1162,32 @@ main(int argc, char **argv, char **envp)
 			continue;
 		}
 		out("launchd: request "); outx(rq.h.id); out(" from pid "); outx(trailer_of(&rq.h)[10]); out("\n");
+		if (rq.h.id == 0x194) {				/* vproc_mig_look_up2: the bootstrap look-up a program makes with bootstrap_look_up(2), e.g. libinfo asking opendirectoryd for a user */
+			const u32 *w = (const u32 *)&rq.h;
+			const char *name = (const char *)&w[8];	/* after the 24-byte header and the NDR record, as in check_in2 */
+			struct svc *sv;
+
+			out("launchd: look_up2 "); out(name); out("\n");
+			if ((sv = svc_find(name)) == 0) {
+				out("launchd:   NOT FOUND\n");
+				mig_reply_code(&rq.h, 1102);	/* BOOTSTRAP_UNKNOWN_SERVICE */
+				continue;
+			}
+			if (sv->job && !ljobs[sv->job - 1].started && ljobs[sv->job - 1].pid == 0) {
+				/* the on-demand start, as the XPC look-up does: a look-up of a
+				 * job's name is what starts the job */
+				out("launchd:   starting the job\n");
+				job_start(sv->job - 1, envp);
+			}
+			/* Give the requester a `move send' of the port: after a daemon
+			 * checked in, sv->port holds a send right; for a MachServices name
+			 * nobody checked in, launchd holds the receive right and the
+			 * descriptor's MAKE_SEND on it yields the requester's send right.
+			 * The MIG reply's descriptor disposition is MOVE_SEND (17) in
+			 * either case, which is what libSystem validates. */
+			reply_lookup(&rq.h, sv->port);
+			continue;
+		}
 		if (rq.h.id == 0x192) {				/* vproc_mig_check_in2: a daemon takes a service name from the bootstrap port */
 			const char *name;
 			struct svc *sv;

@@ -14,6 +14,8 @@
 #   /bin/toybox                   multi-call toolbox (ls, cat, grep, sed, ...)
 #   /sbin/launchd                 pearOS's launchd (Mach bootstrap server)
 #   /usr/sbin/notifyd             the notification service launchd starts
+#   /usr/libexec/pearos/*         d's daemons (distnoted, opendirectoryd, ...)
+#   /usr/libexec/pearos/jobs/*.plist  their jobs, loaded by launchd at boot
 #
 # The binaries are NOT built here and are NOT part of the repository: they are
 # substituted from https://hydra.lab004.dev (PureDarwin's Nix binary cache, the
@@ -82,6 +84,11 @@ LAUNCHD=${PEAROS_LAUNCHD:-$ROOT/build/darwin/launchd}
 # notifyd is launchd's default system service. Optional at staging time so an
 # image can be built from launchd alone, but both are built together normally.
 NOTIFYD=${PEAROS_NOTIFYD:-$ROOT/build/darwin/notifyd}
+# The other daemons of pearOS's d and their job plists come from
+# scripts/build-pearos-daemons.sh; the source tree supplies the plists.
+DAEMONS_OUT=${PEAROS_DAEMONS_OUT:-$ROOT/build/darwin}
+DSRC=${PEAR_D_SRC:-$ROOT/third_party/pearOS-d}
+DAEMON_LIST=$ROOT/scripts/lib/pearos-daemons.list
 
 # Do not let an inherited variable decide the toolset: each branch below sets
 # these from the artifact it actually stages.
@@ -265,6 +272,34 @@ if [ -f "$NOTIFYD" ]; then
     install_file "$NOTIFYD" /usr/sbin/notifyd 0100755
 fi
 
+# The rest of d's daemons and their jobs. launchd scans
+# /usr/libexec/pearos/jobs at the start, so a plist here is a service that
+# comes up on demand (or at load, when it says RunAtLoad).  A daemon that was
+# not built is skipped with a note: an image can still be made from launchd
+# and the shell alone.
+DAEMON_COUNT=0
+if [ -f "$DAEMON_LIST" ]; then
+    while IFS='|' read -r name src plist cflags lflags; do
+        case "$name" in ""|\#*) continue ;; esac
+        bin=$DAEMONS_OUT/$name
+        if [ ! -f "$bin" ]; then
+            echo "==> $name not built; run scripts/build-pearos-daemons.sh to add it" >&2
+            continue
+        fi
+        install_file "$bin" "/usr/libexec/pearos/$name" 0100755
+        if [ -f "$DSRC/darwin/$plist" ]; then
+            install_file "$DSRC/darwin/$plist" "/usr/libexec/pearos/jobs/${plist##*/}" 0100644
+        else
+            echo "==> the job plist of $name is missing ($DSRC/darwin/$plist)" >&2
+        fi
+        DAEMON_COUNT=$((DAEMON_COUNT + 1))
+    done < "$DAEMON_LIST"
+fi
+# The diagnostic the shell test uses to prove a daemon starts and checks in.
+if [ -f "$DAEMONS_OUT/lookuptest" ]; then
+    install_file "$DAEMONS_OUT/lookuptest" /usr/libexec/pearos/lookuptest 0100755
+fi
+
 echo
 echo "installed:"
 echo "  /usr/lib/dyld, /usr/lib/libSystem.B.dylib (+ compat names)"
@@ -275,4 +310,7 @@ fi
 echo "  /sbin/launchd (pearOS d)"
 if [ -f "$NOTIFYD" ]; then
     echo "  /usr/sbin/notifyd"
+fi
+if [ "$DAEMON_COUNT" -gt 0 ]; then
+    echo "  /usr/libexec/pearos/ ($DAEMON_COUNT daemons + job plists)"
 fi

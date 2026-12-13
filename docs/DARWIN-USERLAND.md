@@ -120,6 +120,8 @@ What did **not** work locally, and why CI is unaffected:
 | `/bin/toybox` | one multi-call binary linked as `ls`, `cat`, `grep`, `sed`, `find`, `tar`, … (when the artifact carries it) |
 | `/sbin/launchd` | pearOS's launchd (`pearOS-bsd/d`) |
 | `/usr/sbin/notifyd` | the notification service launchd starts by default |
+| `/usr/libexec/pearos/*` | d's other daemons: `distnoted`, `opendirectoryd`, `runningboardd`, `tccd` |
+| `/usr/libexec/pearos/jobs/*.plist` | their jobs; launchd loads every plist in this directory at boot |
 
 ## pearOS's launchd
 
@@ -133,15 +135,30 @@ for us:
 - it answers the XPC look-up requests libxpc sends there;
 - it answers the `check_in2` MIG call (0x192) that `bootstrap_check_in` sends,
   with a port descriptor that moves the receive right;
-- it starts jobs from `/System/Library/LaunchDaemons` plists on demand;
-- with no arguments it starts `/usr/sbin/notifyd` and `/bin/bash`, giving the
-  system a notification service and a console shell.
+- it answers the legacy MIG look-up (`look_up2`, 0x194) that
+  `bootstrap_look_up(2)` sends, with a one-descriptor complex reply — a
+  different MIG layout from `check_in2`, which libSystem validates exactly;
+- it loads every `*.plist` in `/System/Library/LaunchDaemons` and in
+  `/usr/libexec/pearos/jobs` at the start (a label is loaded once), which is
+  where pearOS's own daemons install their jobs;
+- it starts a job at load when the plist says `RunAtLoad`, otherwise at the first
+  look-up of one of its `MachServices` names (both MIG and XPC look-ups), as on
+  a Mac;
+- with no arguments it also starts `/usr/sbin/notifyd` and `/bin/bash` as
+  `KeepAlive` jobs, so the notification service stays up and the console shell
+  is started again after `exit` (like a getty/login pair).
+
+The daemons that need nothing but libSystem are built by
+`scripts/build-pearos-daemons.sh` from `scripts/lib/pearos-daemons.list`:
+`distnoted`, `opendirectoryd`, `runningboardd`, `tccd`, plus the `lookuptest`
+diagnostic. The Foundation/CoreFoundation daemons of `d` (and `cfprefsd`) wait
+until those frameworks are staged.
 
 `scripts/build-launchd.sh` builds launchd and notifyd with our own toolchain.
-The repo's `Makefile` hardcodes `/usr/local/llvm21`; the script finds `ld64.lld`
-instead and links against the `libSystem.tbd` stubs, so no SDK is needed. Of
-`d`'s 16 Darwin daemons, **all 16 build** with clang + `ld64.lld`; the rest need
-a working libSystem first, which we now have on the image.
+The repo's `Makefile` hardcodes `/usr/local/llvm21`; the scripts find `ld64.lld`
+instead and link against the `libSystem.tbd` stubs, so no SDK is needed. Of
+`d`'s 16 Darwin daemons, **all 16 build** with clang + `ld64.lld`; the ones that
+are not staged need CoreFoundation/Foundation at run time.
 
 ## What is verified
 
@@ -151,11 +168,16 @@ On the QEMU serial console, booting the real userland:
 2. **dyld runs.** It maps itself, sets the comm page, and resolves everything
    libSystem and launchd need — including libobjc and libc++/libc++abi.
 3. launchd is loaded, enters `main`, and serves the bootstrap port.
-4. launchd starts `/usr/sbin/notifyd` and `/bin/bash`; bash prints an
-   interactive prompt on the serial console.
+4. launchd loads the job plists and starts `/usr/sbin/notifyd` and `/bin/bash`;
+   bash prints an interactive prompt on the serial console with the login
+   environment (`PATH`, `HOME`, `SHELL`, `TERM`, `USER`, `LOGNAME`).
 5. Input reaches bash: `echo`, `pwd` and `cd` work, a missing command is
    reported without killing the shell, and `/bin/bash -c ...` forks and execs
-   another bash.
+   another bash. `exit` ends that shell and launchd starts a new one.
+6. A bootstrap look-up of `com.apple.system.opendirectoryd.libinfo` (the
+   `lookuptest` diagnostic) starts `opendirectoryd` on demand; it checks its
+   libinfo and membership services in and its own `main` runs while the shell
+   stays usable.
 
 Getting there needed three fixes to the staged set, each found from a real boot
 failure, not a guess:
@@ -194,16 +216,19 @@ default job was silently skipped. It now counts the list.
 scripts/build-rootfs.sh --force          # image with the bootstrap userland
 scripts/fetch-puredarwin-userland.sh     # real libSystem/dyld/shells (download)
 scripts/build-launchd.sh --force         # pearOS launchd + notifyd
+scripts/build-pearos-daemons.sh --force  # distnoted, opendirectoryd, ...
 scripts/stage-darwin-userland.sh         # replace the bootstrap binaries
 scripts/build-pearboot.sh                # embed kernel + image
-scripts/test-darwin-shell-qemu.sh        # drive the real bash over serial
+scripts/test-darwin-shell-qemu.sh --toybox --services  # drive bash + daemons
 ```
 
 `scripts/test-darwin-shell-qemu.sh` connects QEMU's serial port to a Unix
 socket, boots the real userland and asserts the whole path with `expect`:
-launchd serves the bootstrap port, starts bash, bash accepts input and runs
-builtins, a failing command leaves the shell alive, and an external
-`/bin/bash -c` returns to the prompt.
+launchd serves the bootstrap port, starts the console shell, the shell has its
+login environment and runs builtins, a failing command leaves it alive, an
+external `/bin/bash -c` returns to the prompt, and `exit` makes launchd start
+the shell again. With `--toybox` it drives the toybox applets, and with
+`--services` it uses `lookuptest` to start and check in `opendirectoryd`.
 
 `scripts/boot-serial-test.py` logs the whole serial console to a file and stops
 early on a panic or a missing library, so a failed boot does not wait out the
@@ -215,10 +240,9 @@ fallback when staging the real userland is not possible.
 
 ## Next
 
-1. Run the updated "Darwin userland from source" workflow once so the artifact
-   carries toybox, then stage from that tarball and re-run the shell test.
-2. Start the rest of `d`'s daemons now that launchd serves look-ups, and move
-   their descriptions into `/System/Library/LaunchDaemons` plists instead of the
-   built-in default list.
-3. Give the shell a login-ish environment (`PATH`, `HOME`, `TERM`) and keep it
-   running: launchd starts it once, but does not restart it after `exit`.
+1. Bring up the daemons that need CoreFoundation and Foundation (cfprefsd, the
+   ObjC daemons of `d`) by staging those two frameworks.
+2. Move the built-in notifyd and console-shell jobs into plists too, once a
+   stable login/`getty` job can own the console.
+3. Replace the `lookuptest` diagnostic with a real `launchctl`-like tool for
+   listing and starting jobs.

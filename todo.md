@@ -149,7 +149,15 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       script links the applets. Confirmed with workflow run 49129806051: the
       downloaded artifact stages, and `ls`, `sed`, `grep` and `uname` work in
       the guest (`scripts/test-darwin-shell-qemu.sh --toybox`).
-- [ ] Bring up the rest of `d`'s daemons now that launchd serves look-ups.
+- [x] Bring up the rest of `d`'s daemons now that launchd serves look-ups:
+      launchd scans `/usr/libexec/pearos/jobs` (and the Mac's
+      `/System/Library/LaunchDaemons`) for job plists, starts a job on first
+      look-up of its Mach service, and answers the legacy MIG `look_up2`
+      (`bootstrap_look_up`) as well as the XPC look-up. `distnoted`,
+      `opendirectoryd`, `runningboardd` and `tccd` (the libSystem-only daemons)
+      are built by `scripts/build-pearos-daemons.sh` and staged; verified in the
+      guest: `lookuptest` starts `opendirectoryd`, which checks both services in.
+      The Foundation/CoreFoundation daemons wait for those frameworks.
 - [x] Make launchd PID 1 on the real image (it replaces `/sbin/launchd`);
       `pearinit` stays as the static fallback in `build-rootfs.sh`.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).

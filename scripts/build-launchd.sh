@@ -40,18 +40,15 @@ if [ ! -f "$D/launchd.c" ]; then
     exit 1
 fi
 
-# ld64.lld ships with LLVM; prefer an explicit override, then whatever is on
-# the host, then the versioned Debian path.
-find_ld64() {
-    if [ -n "${LD64_LLD:-}" ]; then echo "$LD64_LLD"; return 0; fi
-    if command -v ld64.lld >/dev/null 2>&1; then command -v ld64.lld; return 0; fi
-    local p
-    p=$(find /usr/lib/llvm-*/bin/ld64.lld /usr/local/llvm*/bin/ld64.lld 2>/dev/null | sort -V | tail -1)
-    [ -n "$p" ] && { echo "$p"; return 0; }
-    return 1
-}
-LD=$(find_ld64) || {
+# ld64.lld and clang come from the shared toolchain helper (see
+# scripts/lib/darwin-toolchain.sh).
+. "$ROOT/scripts/lib/darwin-toolchain.sh"
+LD=$(find_darwin_ld64) || {
     echo "build-launchd.sh: no ld64.lld found; set LD64_LLD" >&2
+    exit 1
+}
+CC=$(find_darwin_cc) || {
+    echo "build-launchd.sh: no clang found; set DARWIN_CC" >&2
     exit 1
 }
 
@@ -60,7 +57,7 @@ mkdir -p "$OUT/.obj"
 
 out=$OUT/launchd
 notifyd_out=$OUT/notifyd
-NOTIFYD=$D/notifyd
+NOTIFYD=$SRC/darwin/notifyd
 if [ "$FORCE" != 1 ] && [ -f "$out" ] && [ "$out" -nt "$D/launchd.c" ] &&
    [ -f "$notifyd_out" ] && [ "$notifyd_out" -nt "$NOTIFYD/notifyd.c" ]; then
     echo "==> launchd and notifyd already built ($OUT); pass --force to rebuild"
@@ -74,7 +71,7 @@ build_daemon() {
     local name=$1 src=$2 tbd=$3 obj=$OUT/.obj/$1.o
     echo "==> $name (pearOS d, x86_64 Mach-O)"
     cp "$tbd" "$OUT/.obj/libSystem.tbd"
-    clang --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
+    "$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
         -fno-stack-protector -c "$src" -o "$obj"
     "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
         -o "$OUT/$name" "$obj" -L"$OUT/.obj" -lSystem

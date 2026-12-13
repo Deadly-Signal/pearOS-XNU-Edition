@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#
+# Build the pearOS daemons that the root image runs besides launchd/notifyd:
+# the d repository's distnoted, opendirectoryd, runningboardd and tccd, plus
+# the lookuptest diagnostic.  They are plain C against libSystem, built with
+# the same host toolchain as launchd (clang + ld64.lld, no SDK), so one command
+# produces the whole daemon set reproducibly.
+#
+# The list of daemons (and their job plists) is scripts/lib/pearos-daemons.list.
+#
+# Usage:
+#   scripts/build-pearos-daemons.sh [--force]
+#
+# Environment:
+#   PEAR_D_SRC       pearOS-bsd/d checkout (default: third_party/pearOS-d)
+#   DAEMONS_OUT      output directory (default: build/darwin)
+#   CC, LD64_LLD     compiler and linker overrides
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SRC=${PEAR_D_SRC:-$ROOT/third_party/pearOS-d}
+OUT=${DAEMONS_OUT:-$ROOT/build/darwin}
+LIST=$ROOT/scripts/lib/pearos-daemons.list
+FORCE=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --force) FORCE=1; shift ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        *) echo "build-pearos-daemons.sh: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+. "$ROOT/scripts/lib/darwin-toolchain.sh"
+CC=$(find_darwin_cc) || {
+    echo "build-pearos-daemons.sh: no clang found; set DARWIN_CC" >&2
+    exit 1
+}
+LD=$(find_darwin_ld64) || {
+    echo "build-pearos-daemons.sh: no ld64.lld found; set LD64_LLD" >&2
+    exit 1
+}
+
+# build_one NAME SOURCE TBD-DIR COMPILE-FLAGS LINK-FLAGS
+# The .tbd stubs are the linker's only input beyond the object, so no SDK is
+# needed: they declare the libSystem (and, for tccd, libsqlite3) symbols.
+build_one() {
+    local name=$1 src=$2 tbddir=$3 cflags=$4 lflags=$5
+    local obj=$OUT/.obj/$name
+    mkdir -p "$obj"
+    # The object and the finished program are rebuilt only when the source
+    # changed, unless --force was given.
+    if [ "$FORCE" != 1 ] && [ -f "$OUT/$name" ] && [ "$OUT/$name" -nt "$src" ]; then
+        echo "==> $name is up to date"
+        return 0
+    fi
+    cp "$tbddir/libSystem.tbd" "$obj/libSystem.tbd"
+    [ -f "$tbddir/libsqlite3.tbd" ] && cp "$tbddir/libsqlite3.tbd" "$obj/libsqlite3.tbd"
+    echo "==> $name (pearOS d, x86_64 Mach-O)"
+    # shellcheck disable=SC2086  # the flag lists are deliberately word-split
+    "$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
+        -fno-stack-protector -Wall -Wno-unused-function $cflags \
+        -c "$src" -o "$obj/$name.o"
+    # shellcheck disable=SC2086
+    "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
+        -o "$OUT/$name" "$obj/$name.o" -L"$obj" -lSystem $lflags
+    file "$OUT/$name"
+}
+
+mkdir -p "$OUT" "$OUT/.obj"
+
+while IFS='|' read -r name src plist cflags lflags; do
+    case "$name" in ""|\#*) continue ;; esac
+    dir=$SRC/darwin/${src%/*}
+    if [ ! -f "$SRC/darwin/$src" ]; then
+        echo "build-pearos-daemons.sh: $src missing (PEAR_D_SRC=$SRC)" >&2
+        exit 1
+    fi
+    build_one "$name" "$SRC/darwin/$src" "$dir" "$cflags" "$lflags"
+done < "$LIST"
+
+# lookuptest: asks the bootstrap port for a service by name, the way a program
+# does.  It is the image's diagnostic for "did launchd start this daemon and
+# did it check in?" and the shell test drives it.
+build_one lookuptest "$SRC/darwin/launchd/lookuptest.c" "$SRC/darwin/launchd" "" ""
