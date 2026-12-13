@@ -562,11 +562,13 @@ safe to support.
 The `PearPCIScan` kext performs a bounded, read-only PCI mechanism-1 scan from
 its kmod start routine and logs function IDs/class codes. The OVMF/q35 shell
 test requires both a non-empty scan and QEMU standard VGA (`1234:1111`); the
-verified inventory contains six functions including VGA and an Intel e1000
-network controller. This is an enumeration smoke milestone only: it does not
-publish per-device IOKit providers, map BARs, parse ACPI `_CRS`, or configure
-interrupts/DMA. The scan deliberately avoids BAR sizing and device
-command-register writes pending resource ownership.
+QEMU adds a modern VirtIO network function (`1af4:1041`) behind a PCIe root
+port and asserts bridge traversal and 64-bit BAR decoding. The scanner starts
+at bus zero, follows validated secondary-bus numbers using a bounded queue,
+and logs firmware-assigned BAR bases without probing sizes or writing config
+space. This remains enumeration only: it does not publish per-device IOKit
+providers, map BARs, parse ACPI `_CRS`, or configure interrupts/DMA. The scan
+deliberately avoids resource-changing writes pending PCI ownership.
 
 ### 5. Bootable UEFI ISO
 

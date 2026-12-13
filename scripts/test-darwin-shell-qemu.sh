@@ -89,12 +89,14 @@ SOCKET=$WORK/serial.sock
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
-echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP"
+echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, modern VirtIO net inventory"
 echo "==> log: $LOG"
 : >"$LOG"
 
 qemu-system-x86_64 \
     -M q35 -m 2G -cpu Haswell -smp "$SMP" \
+    -device pcie-root-port,id=rp1,bus=pcie.0,addr=0x4 \
+    -device virtio-net-pci,disable-legacy=on,bus=rp1 \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \
@@ -154,7 +156,13 @@ wait_for {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
 wait_for {pearos-pci: [0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7] 1234:1111} \
     "PearPCIScan did not find QEMU's standard VGA device"
-wait_for {pearos-pci: PCI scan complete: [1-9][0-9]* functions} \
+wait_for {pearos-pci: bridge buses primary=0 secondary=1 subordinate=1} \
+    "PearPCIScan did not follow the configured PCIe root-port bus window"
+wait_for {pearos-pci: 01:00.0 1af4:1041} \
+    "PearPCIScan did not find the modern VirtIO network device behind a bridge"
+wait_for {pearos-pci: BAR4 64-bit MMIO base} \
+    "PearPCIScan did not decode the VirtIO 64-bit BAR"
+wait_for {pearos-pci: PCI scan complete: [1-9][0-9]* functions, [1-9][0-9]* bridges, [1-9][0-9]* buses} \
     "PearPCIScan did not enumerate PCI functions"
 wait_for {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"

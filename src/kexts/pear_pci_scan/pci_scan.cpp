@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT
  *
- * Read-only PCI configuration-space inventory for the initial q35 bring-up.
- * This deliberately does not size BARs or change command bits: later resource
- * management must coordinate ownership before touching device configuration.
+ * Read-only PCI configuration inventory for early q35 bring-up. The scanner
+ * deliberately does not size BARs or change command registers; a PCI provider
+ * must own those operations before enabling devices.
  */
 #include <mach/kmod.h>
 #include <libkern/libkern.h>
@@ -59,59 +59,118 @@ pci_function_present(uint32_t id)
 	return vendor != 0 && vendor != 0xFFFF;
 }
 
-static uint32_t
+static void
+pci_log_assigned_resources(uint8_t bus, uint8_t device, uint8_t function,
+    uint32_t headerReg, uint8_t classCode, uint8_t subclass)
+{
+	const uint8_t headerType = (uint8_t)(headerReg >> 16) & 0x7F;
+	const uint32_t barCount = headerType == 0 ? 6 : headerType == 1 ? 2 : 0;
+
+	for (uint32_t index = 0; index < barCount; ++index) {
+		const uint8_t offset = (uint8_t)(0x10 + index * 4);
+		const uint32_t low = pci_read(bus, device, function, offset);
+		if (low == 0 || low == 0xFFFFFFFFU) {
+			continue;
+		}
+		if (low & 1) {
+			printf("pearos-pci: BAR%u I/O base 0x%08x\n",
+			    (unsigned)index, (unsigned)(low & ~3U));
+			continue;
+		}
+
+		const uint32_t type = (low >> 1) & 3;
+		uint64_t base = low & ~0xFULL;
+		if (type == 2 && index + 1 < barCount) {
+			const uint32_t high = pci_read(bus, device, function,
+			    (uint8_t)(offset + 4));
+			base |= (uint64_t)high << 32;
+			printf("pearos-pci: BAR%u 64-bit MMIO base 0x%016llx%s\n",
+			    (unsigned)index, (unsigned long long)base,
+			    (low & 8) ? " prefetchable" : "");
+			++index;
+		} else {
+			printf("pearos-pci: BAR%u 32-bit MMIO base 0x%08x%s\n",
+			    (unsigned)index, (unsigned)(uint32_t)base,
+			    (low & 8) ? " prefetchable" : "");
+		}
+	}
+
+	if (classCode == 0x06 && subclass == 0x04) {
+		const uint32_t buses = pci_read(bus, device, function, 0x18);
+		const uint8_t secondary = (uint8_t)(buses >> 8);
+		const uint8_t subordinate = (uint8_t)(buses >> 16);
+		printf("pearos-pci: bridge buses primary=%u secondary=%u subordinate=%u\n",
+		    (unsigned)(uint8_t)buses, (unsigned)secondary,
+		    (unsigned)subordinate);
+	}
+}
+
+/*
+ * The booter extension kmod entry is guaranteed to run; relying on the
+ * catalogue to match an IOKit personality here proved unreliable on this
+ * bare-kernel startup path. Keep this read-only until a proper PCI root nub
+ * and resource ownership path is in place.
+ */
+static void
 pci_scan_inventory()
 {
 	uint32_t functions = 0;
 	uint32_t bridges = 0;
+	uint32_t busesVisited = 0;
+	uint8_t busQueue[256];
+	bool visited[256] = {};
+	uint32_t queueHead = 0;
+	uint32_t queueTail = 0;
+
+	/* PCI segment zero starts at bus zero on the supported q35 platform. */
+	visited[0] = true;
+	busQueue[queueTail++] = 0;
 	printf("pearos-pci: PCI mechanism-1 scan begin (read-only)\n");
 
-	/*
-	 * Scan all buses rather than depending on firmware's bus-number
-	 * programming. This is bounded (256 * 32 * up to 8 functions) and avoids
-	 * probing absent functions unless function zero advertises multifunction.
-	 */
-	for (uint32_t bus = 0; bus < 256; ++bus) {
+	while (queueHead < queueTail) {
+		const uint8_t b = busQueue[queueHead++];
+		++busesVisited;
 		for (uint32_t device = 0; device < 32; ++device) {
-			const uint32_t id0 = pci_read((uint8_t)bus, (uint8_t)device, 0, 0);
+			const uint8_t d = (uint8_t)device;
+			const uint32_t id0 = pci_read(b, d, 0, 0);
 			if (!pci_function_present(id0)) {
 				continue;
 			}
-			const uint32_t header = pci_read((uint8_t)bus, (uint8_t)device, 0, 0x0C);
-			const uint32_t lastFunction = (header & 0x00800000U) ? 7 : 0;
-
+			const uint32_t header0 = pci_read(b, d, 0, 0x0C);
+			const uint32_t lastFunction = (header0 & 0x00800000U) ? 7 : 0;
 			for (uint32_t function = 0; function <= lastFunction; ++function) {
-				const uint32_t id = function == 0
-				    ? id0
-				    : pci_read((uint8_t)bus, (uint8_t)device,
-				          (uint8_t)function, 0);
+				const uint8_t f = (uint8_t)function;
+				const uint32_t id = function == 0 ? id0 : pci_read(b, d, f, 0);
 				if (!pci_function_present(id)) {
 					continue;
 				}
-				const uint32_t classReg = pci_read((uint8_t)bus, (uint8_t)device,
-				    (uint8_t)function, 0x08);
+				const uint32_t classReg = pci_read(b, d, f, 0x08);
+				const uint32_t headerReg = pci_read(b, d, f, 0x0C);
 				const uint8_t classCode = (uint8_t)(classReg >> 24);
 				const uint8_t subclass = (uint8_t)(classReg >> 16);
-				const uint16_t vendor = (uint16_t)id;
-				const uint16_t product = (uint16_t)(id >> 16);
-
 				++functions;
 				if (classCode == 0x06 && subclass == 0x04) {
 					++bridges;
+					const uint32_t buses = pci_read(b, d, f, 0x18);
+					const uint8_t secondary = (uint8_t)(buses >> 8);
+					const uint8_t subordinate = (uint8_t)(buses >> 16);
+					if (secondary > b && subordinate >= secondary &&
+					    !visited[secondary]) {
+						visited[secondary] = true;
+						busQueue[queueTail++] = secondary;
+					}
 				}
-
-				/* Keep the serial log useful while exposing every discovered ID. */
 				printf("pearos-pci: %02x:%02x.%x %04x:%04x class %02x:%02x\n",
-				    (unsigned)bus, (unsigned)device, (unsigned)function,
-				    (unsigned)vendor, (unsigned)product,
+				    (unsigned)b, (unsigned)d, (unsigned)f,
+				    (unsigned)(uint16_t)id, (unsigned)(uint16_t)(id >> 16),
 				    (unsigned)classCode, (unsigned)subclass);
+				pci_log_assigned_resources(b, d, f, headerReg,
+				    classCode, subclass);
 			}
 		}
 	}
-
-	printf("pearos-pci: PCI scan complete: %u functions, %u bridges\n",
-	    (unsigned)functions, (unsigned)bridges);
-	return functions;
+	printf("pearos-pci: PCI scan complete: %u functions, %u bridges, %u buses\n",
+	    (unsigned)functions, (unsigned)bridges, (unsigned)busesVisited);
 }
 
 static kern_return_t
