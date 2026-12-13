@@ -172,14 +172,27 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Make launchd PID 1 on the real image (it replaces `/sbin/launchd`);
       `pearinit` stays as the static fallback in `build-rootfs.sh`.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).
-- [ ] Define the `macdeps` policy: no Apple binaries in the repository; users
-      may supply their own system disk.
+      Initial host-side `.pkg.tar` creation and SHA-256 `Packages` indexing are
+      implemented in `scripts/pkgbuild.sh` and `scripts/pkg-repo-index.sh`;
+      package installation, dependency handling and signature trust remain.
+- [x] Define the `macdeps` policy: no Apple binaries in the repository; users
+      may supply their own system disk. **Policy documented** in
+      `docs/LICENSING.md` and `docs/ARCHITECTURE.md`; any future helper must
+      remain local-only and must never package or publish Apple binaries.
 
 ## Phase 4 — pearOS desktop
 
 - [ ] Bring up `WindowServer` + `SkyLight` from the pearOS BSD stack.
 - [ ] Bring up `AppKit`, `QuartzCore` and `CoreGraphics` equivalents.
-- [ ] Write virtio-gpu display support (framebuffer first, accelerated later).
+- [ ] Implement the device groundwork in `docs/VIRTUAL-DEVICES.md`: preserve a
+      UEFI GOP/RAMFB framebuffer handoff, then PCI enumeration/resource mapping
+      and a modern VirtIO PCI/split-ring core.
+- [ ] Add VirtIO block and network drivers on the shared transport, adapting
+      to IOStorageFamily and XNU BSD `ifnet`; start with conservative features.
+- [ ] Write virtio-gpu 2D display support (single software-backed scanout first;
+      accelerated rendering later).
+- [ ] Add QEMU standard VGA as a diagnostic/fallback path; keep it separate
+      from the long-term VirtIO GPU display interface.
 - [ ] Write virtio keyboard/pointer input support.
 - [ ] Port the pearOS desktop shell: Dock, menu bar, Control Center, Spotlight,
       Finder, Terminal, TextEdit.

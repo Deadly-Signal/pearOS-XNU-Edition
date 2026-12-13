@@ -1,0 +1,100 @@
+# Virtual device driver plan
+
+## Recommendation
+
+Bring devices up in layers, using the x86_64 QEMU `q35` machine as the first
+supported platform. Keep the device protocols and queue code independent from
+the XNU-facing adapters. For first-generation kernel drivers, use C++ kexts:
+the current XNU IOKit/KXLD build path is C/C++ and has no Rust driver ABI or
+IOKit bindings. Keep unsafe DMA/MMIO access small, reviewed and behind typed
+helpers rather than trying to put the whole driver in Rust.
+
+The current tree has an XNU kernel, kext build path and IOStorageFamily, but no
+project-owned PCI bus enumerator, VirtIO core, network interface, or framebuffer
+driver yet. Do not start three independent PCI drivers before providing one
+shared and tested PCI/resource/interrupt layer.
+
+## Order of implementation
+
+1. **Framebuffer handoff first (RAMFB/GOP).** Extend pearBoot's boot protocol
+   and device tree with the UEFI Graphics Output Protocol framebuffer base,
+   dimensions, pixel format, and stride. Reserve those physical pages so XNU
+   cannot reuse them. This gives an early display without a kernel display
+   driver or guest writes to QEMU's `fw_cfg`. QEMU RAMFB is configured by
+   firmware through `fw_cfg`; it is a simple boot framebuffer, not a mode-setting
+   GPU. Add a QEMU graphical smoke test that paints a known pattern before
+   changing modes.
+2. **Establish PCI infrastructure.** Enumerate PCI configuration space and
+   ACPI `_CRS` resources for q35; allocate/map BARs; manage bus mastering,
+   INTx/MSI interrupts, reset, and DMA constraints. Expose a stable provider
+   interface to kexts. The project's XNU-derived tree has low-level x86 PCI
+   configuration hooks, but that is not by itself a complete PCI/IOKit provider.
+3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
+   VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
+   transitional devices. Negotiate only required features; implement status
+   transitions, common/config capability mapping, queue-size discovery, queue
+   allocation, descriptor ownership, memory barriers, notifications and
+   interrupt completion. Initially disable packed rings, indirect descriptors,
+   IOMMU/platform access, hotplug and reset recovery unless a device requires
+   them. Do not assume guest virtual addresses are DMA addresses: define and
+   test the physical/DMA mapping and cache-coherency contract first.
+4. **VirtIO block.** Start with read-only/read-write sector I/O, capacity,
+   flush and request completion; validate against a disposable QEMU disk and
+   error injection. Adapt the device to XNU's storage stack and the existing
+   IOStorageFamily rather than exposing a private disk API. Do this before
+   network because boot/root storage is foundational.
+5. **VirtIO network.** Start with one RX and TX queue pair, MAC configuration
+   and Ethernet frames, with checksum/segmentation offloads disabled. Bridge it
+   to XNU's BSD `ifnet` path; add multi-queue and offloads only after packet
+   tests. Run QEMU's user-mode network backend first, then test a TAP backend.
+6. **VirtIO GPU 2D.** Start with the control queue and a single software-backed
+   2D resource: `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
+   `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D` and
+   `RESOURCE_FLUSH`. Connect it to a kernel framebuffer/IOKit display service.
+   Keep Mesa/virgl, blobs, host sharing and accelerated rendering out of this
+   milestone; QEMU documents 2D as software-rendered in the guest.
+7. **VGA compatibility/fallback.** QEMU standard VGA is useful as an early
+   fallback and diagnostics path, but it is not the long-term graphics API.
+   QEMU's PCI device exposes a framebuffer BAR and a Bochs VBE interface
+   (`0x1ce/0x1cf` on x86); mode programming and legacy VGA ports need careful
+   isolation. Prefer GOP handoff for boot display, then VirtIO GPU for a
+   maintainable VM display path.
+
+The native driver remains in the kernel: a user-space-only block or network
+driver cannot supply early root storage or a BSD interface without a kernel
+transport. A future privileged user-space graphics server can own composition
+and policy, while the kernel driver handles device discovery, DMA/queues,
+interrupts and a minimal scanout interface.
+
+## QEMU validation matrix
+
+Use the same firmware, CPU and `q35` platform as the current smoke boot. Add one
+device at a time and make the device model explicit:
+
+```sh
+# Modern VirtIO PCI (non-transitional) examples; attach a disposable disk.
+-device virtio-blk-pci,disable-legacy=on,drive=vd0
+-device virtio-net-pci,disable-legacy=on
+-device virtio-gpu-pci,disable-legacy=on
+-device ramfb
+-vga std
+```
+
+Automate checks at each layer: PCI IDs/BARs and capabilities; negotiated
+features and queue indices; block read/write/flush against a host-created test
+image; network DHCP/UDP or an explicit packet loopback; GPU clear/blit and
+framebuffer checksum; and no-device/unsupported-feature boot regressions.
+Keep QEMU serial logs as CI artifacts and fail fast on XNU panic markers.
+
+## Sources
+
+- [OASIS VirtIO 1.2 specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) — authoritative device, PCI transport, virtqueue, block, network and GPU protocol.
+- [QEMU VirtIO GPU documentation](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html) — QEMU 2D and accelerated backend behavior and launch options.
+- [QEMU standard VGA specification](https://www.qemu.org/docs/master/specs/standard-vga.html) — QEMU PCI IDs, BARs, MMIO and Bochs VBE register interface.
+- [QEMU fw_cfg specification](https://www.qemu.org/docs/master/specs/fw_cfg.html) and [QEMU RAMFB implementation](https://github.com/qemu/qemu/blob/master/hw/display/ramfb.c) — firmware-config access and RAM framebuffer setup.
+- [Linux VirtIO driver documentation](https://docs.kernel.org/driver-api/virtio/virtio.html) — useful transport/virtqueue architecture reference, not an XNU API.
+- [FreeBSD VirtIO GPU driver](https://cgit.freebsd.org/src/tree/sys/dev/virtio/gpu/virtio_gpu.c) and [FreeBSD virtio_gpu(4)](https://man.freebsd.org/cgi/man.cgi?query=virtio_gpu&sektion=4) — BSD-licensed reference for a 2D framebuffer frontend; adapt protocol ideas, not FreeBSD kernel glue.
+- [XNU IOKit headers](https://github.com/apple-oss-distributions/xnu/tree/main/iokit/IOKit) — kernel service and memory abstractions relevant to kext integration.
+
+Reviewed 2026-12-14. Pin exact upstream revisions and audit each license before
+copying implementation code into `third_party/`.

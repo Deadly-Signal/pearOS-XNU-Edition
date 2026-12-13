@@ -8,6 +8,9 @@ Mach-O kernel. The rationale and references are in
 Everything is built under `build/`, `.cache/` and `.toolchain/`, all
 git-ignored. No Apple SDK or KDK is used.
 
+The initial host-side package archive and repository index tools are described
+in [PACKAGES.md](PACKAGES.md).
+
 ## 0. Host packages
 
 ```sh

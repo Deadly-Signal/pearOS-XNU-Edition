@@ -7,7 +7,9 @@
 | [KERNEL-TOOLCHAIN.md](KERNEL-TOOLCHAIN.md) | Concrete bootstrap steps, prefix layout, environment variables and troubleshooting for the Linux kernel toolchain. |
 | [BUILD-LOG.md](BUILD-LOG.md) | Chronological evidence of what was actually built on the development host, with commands and results. |
 | [BUILDING.md](BUILDING.md) | Step-by-step: toolchain bootstrap, fakeroot staging, kernel build, artifacts. |
+| [PACKAGES.md](PACKAGES.md) | Initial reproducible host package archives and repository index format. |
 | [QEMU.md](QEMU.md) | The current smoke test and the plan to boot XNU in QEMU (x86_64 `-M q35`; the arm64 smoke payload remains a toolchain check). |
+| [VIRTUAL-DEVICES.md](VIRTUAL-DEVICES.md) | Researched implementation order for PCI, VirtIO block/network/GPU, GOP/RAMFB and QEMU VGA support. |
 | [USERSPACE.md](USERSPACE.md) | The bootstrap userspace: pearinit, pearsh, the syscall ABI, why `serial=3`, and the shell QEMU test. |
 | [DARWIN-USERLAND.md](DARWIN-USERLAND.md) | The real Darwin userland: where dyld/libSystem/shells/toybox come from, pearOS's launchd, and the verified boot to an interactive bash. |
 | [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: firmware, `pstart`, `boot_args` v2, and the platform kexts. |
