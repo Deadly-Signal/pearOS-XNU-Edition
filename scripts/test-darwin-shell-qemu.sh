@@ -166,6 +166,8 @@ wait_for {pearos-pci: bridge buses primary=0 secondary=1 subordinate=1} \
     "PearPCIScan did not follow the configured PCIe root-port bus window"
 wait_for {pearos-pci: 01:00.0 1af4:1041} \
     "PearPCIScan did not find the modern VirtIO network device behind a bridge"
+wait_for {pearos-pci: published IOService nub 01:00.0 1af4:1041} \
+    "PearPCIScan did not publish the VirtIO function to the IOKit service plane"
 wait_for {pearos-pci: BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"
 wait_for {pearos-pci: BAR4 base is inside its declared root window} \

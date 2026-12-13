@@ -36,11 +36,12 @@ shared and tested PCI/resource/interrupt layer.
     lists (the active ACPI resource-template view), validates QWord address
     windows and preserves PCI bus addresses separately from host translations.
     XNU receives these in `/chosen/pearOS,pci-root-resources`; the scanner
-    validates but does not yet claim BARs. Direct AML `_CRS` evaluation remains
-    necessary for non-UEFI/fallback paths. Typed IOKit device/resource services,
-    safe BAR sizing/mapping, bus mastering, INTx/MSI interrupts, reset, and DMA
-    constraints remain. Keep BAR probing and device command writes behind
-    resource ownership.
+    validates the BAR base addresses against those windows, and publishes
+    identified PCI functions as IOKit `PearPCIDevice` nubs. This is discovery
+    only: BAR sizes/mappings, config-space access methods for child drivers,
+    resource arbitration, interrupts and DMA are not exposed yet. Direct AML
+    `_CRS` evaluation remains necessary for non-UEFI/fallback paths. Keep BAR
+    probing and device command writes behind explicit resource ownership.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status

@@ -571,8 +571,10 @@ passes segment, bus range, and translation data in
 `/chosen/pearOS,pci-root-resources`; the kext validates the handoff. This
 provides the firmware's active `_CRS`-equivalent view on UEFI boots, not general
 AML `_CRS` evaluation. The scanner still logs assigned BAR bases without
-probing sizes or writing configuration; typed IOKit device/resource providers,
-BAR ownership/mapping, interrupts, and DMA remain outstanding.
+probing sizes or writing configuration, validates BAR base addresses against
+the decoded windows, and publishes each discovered function as a
+`PearPCIDevice` IOKit service nub. Child-visible config access, BAR sizing and
+mapping, resource arbitration, interrupts, and DMA remain outstanding.
 
 ### 5. Bootable UEFI ISO
 

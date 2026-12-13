@@ -21,7 +21,15 @@ public:
 	virtual bool start(IOService *provider) override;
 };
 
+class PearPCIDevice : public IOService {
+	OSDeclareDefaultStructors(PearPCIDevice);
+
+public:
+	virtual bool start(IOService *provider) override;
+};
+
 OSDefineMetaClassAndStructors(PearPCIScan, IOService);
+OSDefineMetaClassAndStructors(PearPCIDevice, IOService);
 
 static volatile uint8_t *gEcamVirtualBase;
 static uint8_t gEcamStartBus;
@@ -47,6 +55,15 @@ bool
 PearPCIScan::start(IOService *provider)
 {
 	return super::start(provider);
+}
+
+bool
+PearPCIDevice::start(IOService *provider)
+{
+	if (!super::start(provider)) {
+		return false;
+	}
+	return true;
 }
 
 static inline void
@@ -315,6 +332,66 @@ pci_log_assigned_resources(uint8_t bus, uint8_t device, uint8_t function,
 	}
 }
 
+static bool
+pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
+    uint32_t id, uint32_t classReg, uint32_t headerReg)
+{
+	IOService *parent = IOService::getServiceRoot();
+	if (!parent) {
+		printf("pearos-pci: service root unavailable; cannot publish PCI nubs\n");
+		return false;
+	}
+
+	OSObject *object = OSMetaClass::allocClassWithName("PearPCIDevice");
+	PearPCIDevice *nub = OSDynamicCast(PearPCIDevice, object);
+	if (!nub) {
+		if (object) {
+			object->release();
+		}
+		printf("pearos-pci: failed to allocate PCI device nub\n");
+		return false;
+	}
+	if (!nub->init()) {
+		nub->release();
+		return false;
+	}
+
+	const uint16_t vendor = (uint16_t)id;
+	const uint16_t product = (uint16_t)(id >> 16);
+	const uint8_t classCode = (uint8_t)(classReg >> 24);
+	const uint8_t subclass = (uint8_t)(classReg >> 16);
+	const uint8_t programmingInterface = (uint8_t)(classReg >> 8);
+	const uint8_t revision = (uint8_t)classReg;
+	const uint8_t headerType = (uint8_t)(headerReg >> 16) & 0x7F;
+	const uint64_t location = ((uint64_t)bus << 16) |
+	    ((uint64_t)device << 8) | function;
+
+	bool propertiesSet =
+	    nub->setProperty("vendor-id", vendor, 16) &&
+	    nub->setProperty("device-id", product, 16) &&
+	    nub->setProperty("class-code", classCode, 8) &&
+	    nub->setProperty("subclass", subclass, 8) &&
+	    nub->setProperty("programming-interface", programmingInterface, 8) &&
+	    nub->setProperty("revision-id", revision, 8) &&
+	    nub->setProperty("header-type", headerType, 8) &&
+	    nub->setProperty("pci-location", location, 32) &&
+	    nub->setProperty("pci-bus", bus, 8) &&
+	    nub->setProperty("pci-device", device, 8) &&
+	    nub->setProperty("pci-function", function, 8);
+	if (!propertiesSet || !nub->attach(parent) || !nub->start(parent)) {
+		nub->release();
+		printf("pearos-pci: could not attach PCI nub %02x:%02x.%x\n",
+		    (unsigned)bus, (unsigned)device, (unsigned)function);
+		return false;
+	}
+	nub->registerService();
+	printf("pearos-pci: published IOService nub %02x:%02x.%x %04x:%04x\n",
+	    (unsigned)bus, (unsigned)device, (unsigned)function,
+	    (unsigned)vendor, (unsigned)product);
+	nub->release();
+	return true;
+}
+
 /*
  * The booter extension kmod entry is guaranteed to run; relying on the
  * catalogue to match an IOKit personality here proved unreliable on this
@@ -374,6 +451,7 @@ pci_scan_inventory()
 				    (unsigned)b, (unsigned)d, (unsigned)f,
 				    (unsigned)(uint16_t)id, (unsigned)(uint16_t)(id >> 16),
 				    (unsigned)classCode, (unsigned)subclass);
+				(void)pci_publish_device(b, d, f, id, classReg, headerReg);
 				pci_log_assigned_resources(b, d, f, headerReg,
 				    classCode, subclass);
 			}
