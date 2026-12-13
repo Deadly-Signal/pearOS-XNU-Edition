@@ -48,8 +48,29 @@ Sequence inside `startAllCPUs()`:
    the released waiters also read `machine_info.logical_cpu_max`.
 5. Start each CPU with `ml_processor_register(..., start = TRUE)`, which
    sorts the topology, calls `processor_boot()`, and on the last CPU calls
-   `ml_cpu_init_completed()`.
+   `ml_cpu_init_completed()`. `PearCPU` calls it once more after its full start
+   loop; the x86 machine routine makes completion idempotent.
 6. Mark `IOService::cpusRunning()` and publish `gIOAllCPUInitializedKey`.
+
+## Lockdown ordering
+
+XNU requests `machine_lockdown()` during generic startup, before this in-kernel
+CPU provider discovers and registers the processors. On x86, lockdown now
+records that request and applies `x86_64_protect_data_const()` only after CPU
+initialization has also completed. This avoids making processor topology's
+`SECURITY_READ_ONLY_LATE` data read-only before `processor_init()` finishes
+updating it, while retaining the normal `__DATA_CONST` protection afterward.
+The two events can arrive in either order; an atomic state gate applies
+protection exactly once.
+
+The QEMU runner accepts `--smp COUNT`. With the default data-const protection
+(no `dataconstro` override), the kernel and Darwin userland were verified to
+reach `notifyd: serving` at 1, 2, 4 and 8 CPUs:
+
+```sh
+scripts/run-pearboot-qemu.sh --smp 4 --timeout 90 \
+    --expect 'notifyd: serving' --log /tmp/pearboot-smp4.log
+```
 
 Interrupts are intentionally not set up here: `smp_init()` already configured
 the local APIC and the IPI handler before IOKit started. The IOAPIC and the

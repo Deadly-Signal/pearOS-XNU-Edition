@@ -103,8 +103,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `IOACPIFamily`, `AppleAPIC`, plus an `AppleACPIPlatform` replacement or
       the historical public source.
 - [ ] Add virtio-blk, virtio-net and a framebuffer (std VGA/ramfb first).
-- [ ] Keep the arm64 smoke payload as an environment check; add the automated
-      x86_64 XNU boot test (timeout + serial log markers).
+- [ ] Keep the arm64 smoke payload as an environment check; add an automated
+      x86_64 XNU boot test to CI (timeout + serial markers; the local runner
+      supports SMP counts with `--smp COUNT`).
 - [ ] Collect panic and fault logs from the QEMU serial console in CI.
 - [ ] Link a bootable kernel collection once the bare kernel reaches
       `bsd_init`.

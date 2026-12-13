@@ -8,6 +8,7 @@
 # Usage:
 #   scripts/run-pearboot-qemu.sh [--timeout SECONDS] [--log FILE]
 #                                [--expect PATTERN] [--cpu MODEL]
+#                                [--smp COUNT]
 #                                [--no-panic-exit] [--panic-marker REGEX]
 #                                [--fail-marker REGEX] [--no-fail-exit]
 #
@@ -34,6 +35,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 EFI=${PEARBOOT_EFI:-$ROOT/build/pearboot/pearboot.efi}
 TIMEOUT=30
 CPU=Haswell
+SMP=1
 LOG=
 EXPECT=
 PANIC_EXIT=1
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
         --log) LOG=$2; shift 2 ;;
         --expect) EXPECT=$2; shift 2 ;;
         --cpu) CPU=$2; shift 2 ;;
+        --smp) SMP=$2; shift 2 ;;
         --no-panic-exit) PANIC_EXIT=0; shift ;;
         --fail-marker) FAIL_MARKERS=$2; shift 2 ;;
         --no-fail-exit) FAIL_EXIT=0; shift ;;
@@ -109,14 +112,14 @@ cp "$OVMF_VARS" "$WORK/vars.fd"
 echo "==> pearBoot: $EFI"
 echo "==> OVMF: $OVMF_CODE"
 echo "==> serial: $LOG"
-echo "==> qemu: q35, 2G, -cpu $CPU"
+echo "==> qemu: q35, 2G, -cpu $CPU, -smp $SMP"
 
 # The log is truncated up front so a stale file can never trigger the panic
 # detector (or --expect) from a previous run.
 : >"$LOG"
 
 qemu-system-x86_64 \
-    -M q35 -m 2G -cpu "$CPU" \
+    -M q35 -m 2G -cpu "$CPU" -smp "$SMP" \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \

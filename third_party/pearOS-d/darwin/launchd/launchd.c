@@ -17,6 +17,7 @@ extern int mach_port_insert_right(u32 task, u32 name, u32 poly, u32 poly_poly);
 extern int mach_port_type(u32 task, u32 name, u32 *ptype);
 extern int task_set_special_port(u32 task, int which, u32 port);
 extern long write(int fd, const void *buf, unsigned long n);
+extern int dup2(int from, int to);
 extern int getpid(void);
 extern int posix_spawn(int *pid, const char *path, const void *fa, const void *attr, char *const argv[], char *const envp[]);
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
@@ -42,6 +43,29 @@ extern int mach_port_destroy(u32 task, u32 name);
 #define	MACH_MSG_TIMEOUT_NONE	0
 
 struct hdr { u32 bits, size, remote, local, voucher, id; };
+
+/*
+ * The kernel starts PID 1 with no open file descriptors; on a Mac, launchd
+ * opens the console and gives it the standard descriptors itself.  Without
+ * this the banner and the request log go nowhere (write(2, ...) returns
+ * EBADF), so a working launchd looks stopped.  /dev/console is in the devfs
+ * the kernel mounts on /dev, so this needs no node in the root image.
+ */
+static void
+init_console(void)
+{
+	int fd = open("/dev/console", 2 /* O_RDWR */, 0);
+
+	if (fd < 0)
+		fd = open("/dev/console", 1 /* O_WRONLY */, 0);
+	if (fd < 0)
+		return;
+	dup2(fd, 0);
+	dup2(fd, 1);
+	dup2(fd, 2);
+	if (fd > 2)
+		close(fd);
+}
 
 static void
 out(const char *s)
@@ -303,6 +327,32 @@ reply_port(const struct hdr *q, u32 svc, u32 disp)
 	xport("port", disp == 16 ? 0x15000 : 0xd000);
 	vouch(q);
 	xsend();
+}
+
+/* the answer of a MIG routine that gives a receive right: the vproc protocol's
+ * check_in2 (msgh_id 0x192).  The client (libSystem's bootstrap_check_in)
+ * expects the MIG reply header, one port descriptor that moves the receive
+ * right, a RetCode and a zero instance UUID, 64 bytes in all; it validates the
+ * size and the descriptor, so this layout has to be exact.  The XPC answer
+ * (reply_port) is a different protocol and must not be used here. */
+static void
+reply_checkin(const struct hdr *q, u32 port)
+{
+	u32 *w = (u32 *)&rp.h;
+
+	if (q->remote == 0)
+		return;
+	rp.h.bits = 0x80000012u;		/* complex, MOVE_SEND_ONCE to the reply port */
+	rp.h.remote = q->remote;
+	rp.h.local = 0;
+	rp.h.voucher = 0;
+	rp.h.id = q->id + 100;			/* the MIG reply id */
+	w[6] = 1;				/* one descriptor */
+	w[7] = port; w[8] = 0; w[9] = (16u << 16) | 0;	/* descriptor: the port, disposition 0x10 (move receive), type 0 */
+	w[10] = 0; w[11] = 0;			/* RetCode and padding */
+	w[12] = 0; w[13] = 0; w[14] = 0; w[15] = 0;	/* instance UUID (none) */
+	rp.h.size = 16 * 4;			/* 0x40: what the MIG client checks */
+	mach_msg(&rp.h, MACH_SEND_MSG, rp.h.size, 0, 0, MACH_MSG_TIMEOUT_NONE, 0);
 }
 
 /* the services: the ones that this task serves (the dirhelper) and the ones that a program checked in (this task keeps a send right for the look-ups) */
@@ -822,6 +872,9 @@ main(int argc, char **argv, char **envp)
 	u32 port = 0, set = 0;
 	int kr;
 
+	init_console();
+	out("launchd: entered main\n");
+
 	if ((kr = mach_port_allocate(mach_task_self_, 1, &port)) != 0 ||
 	    (kr = mach_port_insert_right(mach_task_self_, port, port, 20)) != 0 ||
 	    (kr = mach_port_allocate(mach_task_self_, 1, &dir_port)) != 0 ||
@@ -955,6 +1008,48 @@ main(int argc, char **argv, char **envp)
 			continue;
 		}
 		out("launchd: request "); outx(rq.h.id); out(" from pid "); outx(trailer_of(&rq.h)[10]); out("\n");
+		if (rq.h.id == 0x192) {				/* vproc_mig_check_in2: a daemon takes a service name from the bootstrap port */
+			const char *name;
+			struct svc *sv;
+			u32 p = 0;
+
+			if (rq.h.size < 0xa8) {			/* the name is 128 bytes, the flags 8 */
+				out("launchd: short check_in2 of "); outx(rq.h.size); out(" bytes\n");
+				reply(&rq.h, 1, 1);
+				continue;
+			}
+			name = (const char *)&((const u32 *)&rq.h)[8];	/* after the 24-byte header and the NDR record */
+			sv = svc_find(name);
+			/* A declared name (a MachServices entry) hands its existing port;
+			 * otherwise a root process may create the service, as a Mac's
+			 * launchd allows for a name that its job declared. */
+			if (sv != 0 && sv->claimed) {
+				out("launchd:   check_in2 of "); out(name); out(" is already claimed\n");
+				reply(&rq.h, 1, 1);
+				continue;
+			}
+			if (mach_port_allocate(mach_task_self_, 1, &p) != 0 ||
+			    mach_port_insert_right(mach_task_self_, p, p, 20) != 0) {
+				out("launchd: cannot make the port of "); out(name); out("\n");
+				reply(&rq.h, 1, 1);
+				continue;
+			}
+			if (sv == 0)
+				sv = svc_add(name, p, 1);
+			else {
+				sv->port = p;
+				sv->own = 1;
+			}
+			if (sv == 0) {
+				out("launchd: no room for the service "); out(name); out("\n");
+				reply(&rq.h, 1, 1);
+				continue;
+			}
+			sv->claimed = 1;
+			out("launchd: check_in2 "); out(name); out(" port "); outx(p); out("\n");
+			reply_checkin(&rq.h, p);
+			continue;
+		}
 		if (xpc_start(&rq.h) == 0) {			/* not an XPC message that is in the message itself (the payload may be out of line): an error answer, so that the sender does not wait for ever */
 			out("launchd:   (the body is not in the message: an error answer)\n");
 			reply(&rq.h, 1, 3);
