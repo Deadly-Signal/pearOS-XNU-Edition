@@ -45,12 +45,24 @@ PEAROS_USERLAND_TARBALL=/path/to/darwin-userland-x86_64.tar.gz \
   scripts/stage-darwin-userland.sh
 ```
 
+To fetch the newest CI artifact without leaving the shell:
+
+```sh
+gh run download "$(gh run list --workflow 'Darwin userland from source' \
+    --limit 1 --json databaseId -q '.[0].databaseId')" \
+    --name darwin-userland-x86_64 --dir /tmp/userland
+PEAROS_USERLAND_TARBALL=/tmp/userland/darwin-userland-x86_64.tar.gz \
+  scripts/stage-darwin-userland.sh
+scripts/test-darwin-shell-qemu.sh --toybox
+```
+
 The artifact contains bash, zsh, **toybox** and its `applets.txt`. Toybox is one
 multi-call binary configured with ~90 applets (`ls`, `cat`, `grep`, `sed`,
 `find`, `tar`, `gzip`, `diff`, `sort`, …), which is how PureDarwin ships the
 utilities its own images use; there is no separate package per GNU tool. The
 staging script links every applet that does not shadow an already installed
-program, so `/bin/bash` and `/bin/sh` stay as they are.
+program, so `/bin/bash` and the static `/bin/sh` stay as they are; it also drops
+the `toybox_*` build knobs that `applets.txt` lists as if they were applets.
 
 The job works in two phases. It first fetches the dependencies *and* the
 reference outputs, then runs `nix build --rebuild`, which compiles each

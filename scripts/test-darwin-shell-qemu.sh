@@ -13,10 +13,13 @@
 #   2. launchd starts /bin/bash and bash prints an interactive prompt;
 #   3. input works: echo, pwd and cd change what the next pwd prints;
 #   4. an external program runs: `/bin/bash -c ...` forks and execs bash again;
-#   5. the shell survives a failing command and launchd keeps serving.
+#   5. the shell survives a failing command and launchd keeps serving;
+#   6. with --toybox, the toybox applets work (`ls`, `sed`, `grep`, `uname`),
+#      which is what proves a staged from-source artifact carries the toolbox.
 #
 # Usage:
 #   scripts/test-darwin-shell-qemu.sh [--timeout SECONDS] [--smp COUNT]
+#                                    [--toybox]
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
@@ -28,13 +31,15 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 EFI=${PEARBOOT_EFI:-$ROOT/build/pearboot/pearboot.efi}
 TIMEOUT=200
 SMP=2
+TOYBOX=0
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --timeout) TIMEOUT=$2; shift 2 ;;
         --smp) SMP=$2; shift 2 ;;
-        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+        --toybox) TOYBOX=1; shift ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         *) echo "test-darwin-shell-qemu.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -110,6 +115,7 @@ fi
 
 export SOCKET LOG
 export PEARBOOT_DARWIN_TIMEOUT=$TIMEOUT
+export PEARBOOT_DARWIN_TOYBOX=$TOYBOX
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -173,6 +179,32 @@ wait_for $prompt "the shell died after a missing command"
 send "/bin/bash -c 'echo child shell'\r"
 wait_for {child shell} "the external bash produced no output"
 wait_for $prompt "the external bash did not return to the prompt"
+
+# 6. The toybox applet set, when the image was staged from an artifact that
+# carries it. Each check uses a real applet, not just `toybox --help`.
+if {$env(PEARBOOT_DARWIN_TOYBOX) == 1} {
+    send "ls /bin\r"
+    # `ls` prints columns, so match the name anywhere on the output line; the
+    # echoed command is only "ls /bin", which cannot contain it.
+    wait_for {toybox} "ls did not list toybox in /bin"
+    wait_for $prompt "no prompt after ls"
+
+    send "echo pear-os | sed s/pear/PEAR/\r"
+    wait_for {PEAR-os} "sed did not transform its input"
+    wait_for $prompt "no prompt after sed"
+
+    # Read from a pipe, not from an /etc file, so the check depends only on the
+    # applet and not on what the root image happens to contain.
+    send "printf 'x\\ny\\n' | grep -c y\r"
+    wait_for {[\r\n]+1[\r\n]+} "grep did not count the piped line"
+    wait_for $prompt "no prompt after grep"
+
+    # XNU reports "Darwin" from uname; the echo of the command itself does not
+    # contain that word.
+    send "uname -s\r"
+    wait_for {Darwin} "uname -s did not print Darwin"
+    wait_for $prompt "no prompt after uname"
+}
 
 puts "PASS: launchd -> dyld/libSystem -> bash -> input -> builtins -> exec"
 exit 0

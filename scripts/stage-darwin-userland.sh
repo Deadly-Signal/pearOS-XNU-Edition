@@ -247,6 +247,9 @@ if [ -n "${TOYBOX_BIN:-}" ]; then
                 # Never shadow a real program that is already installed, and
                 # never link an applet over the multi-call binary itself.
                 ""|sh|bash|zsh|toybox|launchd|notifyd) continue ;;
+                # applets.txt is generated from CONFIG_* symbols, so a few
+                # build knobs (toybox_fork, toybox_lsm_none) appear in it too.
+                toybox_*) continue ;;
             esac
             echo "rm $applet"
             echo "symlink $applet toybox"

@@ -146,7 +146,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `scripts/test-darwin-shell-qemu.sh` (interactive bash, builtins, exec).
 - [x] Give the real image a reproducible shell toolbox: the from-source CI
       artifact carries PureDarwin's toybox plus its applet list, and the staging
-      script links the applets. Run the updated workflow once to confirm.
+      script links the applets. Confirmed with workflow run 49129806051: the
+      downloaded artifact stages, and `ls`, `sed`, `grep` and `uname` work in
+      the guest (`scripts/test-darwin-shell-qemu.sh --toybox`).
 - [ ] Bring up the rest of `d`'s daemons now that launchd serves look-ups.
 - [x] Make launchd PID 1 on the real image (it replaces `/sbin/launchd`);
       `pearinit` stays as the static fallback in `build-rootfs.sh`.
