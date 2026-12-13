@@ -156,6 +156,8 @@ wait_for {pearboot: MCFG ECAM base} \
     "pearBoot did not discover a valid ACPI MCFG table"
 wait_for {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
+wait_for {pearos-pci: validated [1-9][0-9]* PCI root resource windows} \
+    "PearPCIScan did not accept pearBoot's PCI root-bridge resource map"
 wait_for {pearos-pci: ECAM mapped at physical} \
     "PearPCIScan did not map the segment-zero ECAM window"
 wait_for {pearos-pci: [0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7] 1234:1111} \
@@ -166,6 +168,8 @@ wait_for {pearos-pci: 01:00.0 1af4:1041} \
     "PearPCIScan did not find the modern VirtIO network device behind a bridge"
 wait_for {pearos-pci: BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"
+wait_for {pearos-pci: BAR4 base is inside its declared root window} \
+    "the VirtIO BAR lies outside every firmware-declared root window"
 wait_for {pearos-pci: PCI scan complete: [1-9][0-9]* functions, [1-9][0-9]* bridges, [1-9][0-9]* buses} \
     "PearPCIScan did not enumerate PCI functions"
 wait_for {launchd: serving the bootstrap port} \

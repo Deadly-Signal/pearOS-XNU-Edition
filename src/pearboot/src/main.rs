@@ -21,7 +21,9 @@ use r_efi::protocols::simple_text_output;
 
 use pearboot_core::bootargs::{self, BootArgs};
 use pearboot_core::clock::Clocks;
-use pearboot_core::acpi::{self, McfgAllocation, MAX_ACPI_TABLE_SIZE};
+use pearboot_core::acpi::{
+    self, McfgAllocation, PciRootResource, MAX_ACPI_TABLE_SIZE, MAX_PCI_ROOT_RESOURCES,
+};
 use pearboot_core::devtree::{self, BooterKextFileInfo, ConfigTable, MemoryMapEntry};
 use pearboot_core::macho::MachO;
 use pearboot_core::plan;
@@ -43,6 +45,29 @@ const CMDLINE: &[u8] = if PEARBOOT_RAMDISK.is_empty() {
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
 const MAX_MCFG_ALLOCATIONS: usize = 256;
+const MAX_PCI_ROOT_BRIDGES: usize = 8;
+const MAX_ALL_PCI_ROOT_RESOURCES: usize = MAX_PCI_ROOT_RESOURCES;
+
+const PCI_ROOT_BRIDGE_IO_GUID: efi::Guid = efi::Guid::from_fields(
+    0x2F70_7EBB,
+    0x4A1A,
+    0x11D4,
+    0x9A,
+    0x38,
+    &[0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D],
+);
+
+/// UEFI PCI Root Bridge I/O protocol prefix through Configuration().
+///
+/// The preceding EFI function pointers are opaque: only the final protocol
+/// method is called, and this layout is pinned to UEFI 2.11.
+#[repr(C)]
+struct EfiPciRootBridgeIo {
+    _methods_before_configuration: [usize; 17],
+    configuration:
+        Option<unsafe extern "efiapi" fn(*mut Self, *mut *mut u8) -> efi::Status>,
+    segment_number: u32,
+}
 const MAP_BUFFER_BYTES: u64 = plan::MAP_MAX_BYTES;
 const KERNEL_BASE: u64 = 0xffff_ff80_0000_0000;
 /// Ceiling on `/chosen/memory-map` properties. The node is tiny; this bounds
@@ -809,6 +834,138 @@ fn find_mcfg(
     Ok(0)
 }
 
+/// Copy the UEFI root bridge's bounded ACPI resource template into owned
+/// storage. `Configuration()` returns a pool allocation terminated by EndTag;
+/// this reads no more than the fixed descriptor limit before requiring it.
+unsafe fn copy_root_resource_template(
+    template: *const u8,
+    segment: u16,
+    output: &mut [PciRootResource],
+) -> Result<usize, acpi::Error> {
+    if template.is_null() {
+        return Err(acpi::Error::InvalidResourceTemplate);
+    }
+    let mut bytes = [0u8; 46 * MAX_PCI_ROOT_RESOURCES + 2];
+    let mut offset = 0usize;
+    loop {
+        if offset + 1 > bytes.len() {
+            return Err(acpi::Error::InvalidResourceTemplate);
+        }
+        // SAFETY: UEFI Configuration() guarantees a descriptor list ending in
+        // EndTag; the parser bounds the maximum number and each descriptor.
+        let tag = unsafe { *template.add(offset) };
+        if tag & 0x80 == 0 {
+            let descriptor_len = 1 + (tag as usize & 7);
+            if offset + descriptor_len > bytes.len() {
+                return Err(acpi::Error::InvalidResourceTemplate);
+            }
+            for index in 0..descriptor_len {
+                bytes[offset + index] = unsafe { *template.add(offset + index) };
+            }
+            offset += descriptor_len;
+            if (tag >> 3) & 0x0F == 0x0F {
+                break;
+            }
+        } else {
+            if offset + 3 > bytes.len() {
+                return Err(acpi::Error::InvalidResourceTemplate);
+            }
+            let low = unsafe { *template.add(offset + 1) };
+            let high = unsafe { *template.add(offset + 2) };
+            let descriptor_len = 3 + u16::from_le_bytes([low, high]) as usize;
+            if tag != 0x8A || descriptor_len != 46 || offset + descriptor_len > bytes.len() {
+                return Err(acpi::Error::InvalidResourceTemplate);
+            }
+            for index in 0..descriptor_len {
+                bytes[offset + index] = unsafe { *template.add(offset + index) };
+            }
+            offset += descriptor_len;
+        }
+    }
+
+    let count = acpi::parse_pci_root_resources(&bytes[..offset], output)?;
+    for resource in output.iter_mut().take(count) {
+        resource.segment = segment;
+    }
+    Ok(count)
+}
+
+/// Snapshot active PCI root-bridge windows from firmware before boot services
+/// are exited. This is the UEFI equivalent of the active `_CRS` resource list;
+/// it avoids pretending that this XNU tree already has an AML interpreter.
+fn collect_pci_root_resources(
+    st: *mut efi::SystemTable,
+    output: &mut [PciRootResource],
+) -> usize {
+    let mut handles: *mut efi::Handle = core::ptr::null_mut();
+    let mut handle_count = 0usize;
+    let bs = unsafe { (*st).boot_services };
+    // SAFETY: `st` and its boot services are valid before ExitBootServices.
+    let status = unsafe {
+        ((*bs).locate_handle_buffer)(
+            efi::BY_PROTOCOL,
+            &PCI_ROOT_BRIDGE_IO_GUID as *const _ as *mut _,
+            core::ptr::null_mut(),
+            &mut handle_count,
+            &mut handles,
+        )
+    };
+    if status != efi::Status::SUCCESS || handles.is_null() {
+        return 0;
+    }
+
+    let mut used = 0usize;
+    for index in 0..handle_count.min(MAX_PCI_ROOT_BRIDGES) {
+        let mut interface: *mut core::ffi::c_void = core::ptr::null_mut();
+        let handle = unsafe { *handles.add(index) };
+        let open_status = unsafe {
+            ((*bs).handle_protocol)(
+                handle,
+                &PCI_ROOT_BRIDGE_IO_GUID as *const _ as *mut _,
+                &mut interface,
+            )
+        };
+        if open_status != efi::Status::SUCCESS || interface.is_null() {
+            continue;
+        }
+        let protocol = interface as *mut EfiPciRootBridgeIo;
+        let Some(configuration) = (unsafe { (*protocol).configuration }) else {
+            continue;
+        };
+        let mut template: *mut u8 = core::ptr::null_mut();
+        if unsafe { configuration(protocol, &mut template) } != efi::Status::SUCCESS
+            || template.is_null()
+        {
+            continue;
+        }
+
+        let segment = unsafe { (*protocol).segment_number as u16 };
+        let remaining = &mut output[used..];
+        let parsed = unsafe { copy_root_resource_template(template, segment, remaining) };
+        let free_status = unsafe { ((*bs).free_pool)(template as *mut core::ffi::c_void) };
+        if free_status.is_error() {
+            // Do not publish resource data if firmware could not release its
+            // temporary allocation cleanly.
+            used = 0;
+            break;
+        }
+        match parsed {
+            Ok(count) => used += count,
+            Err(_) => {
+                // A malformed root bridge invalidates the snapshot as a
+                // whole; partial resource maps must never authorize BARs.
+                used = 0;
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        ((*bs).free_pool)(handles as *mut core::ffi::c_void);
+    }
+    used
+}
+
 /// Firmware vendor as the UTF-16 bytes XNU's device-tree code expects.
 fn firmware_vendor(st: *mut efi::SystemTable, buf: &mut [u8; 128]) -> &[u8] {
     // SAFETY: `firmware_vendor` is a NUL-terminated UCS-2 string in the table.
@@ -909,6 +1066,33 @@ fn try_load(
     // guesses that a virtual platform does not implement would make deadlines
     // fire at the wrong time.
     let bs = unsafe { &mut *(*st).boot_services };
+    let mut pci_root_resources = [PciRootResource {
+        segment: 0,
+        kind: 0,
+        general_flags: 0,
+        type_flags: 0,
+        granularity: 0,
+        minimum: 0,
+        maximum: 0,
+        translation: 0,
+        length: 0,
+    }; MAX_ALL_PCI_ROOT_RESOURCES];
+    let n_pci_resources = collect_pci_root_resources(st, &mut pci_root_resources);
+    if n_pci_resources == 0 {
+        console.puts("pearboot: UEFI PCI root resource map unavailable; BAR assignment remains read-only\n");
+    } else {
+        console.hex("pearboot: PCI root resource descriptors ", n_pci_resources as u64);
+        for resource in &pci_root_resources[..n_pci_resources] {
+            console.hex(
+                "pearboot: PCI root resource kind/segment ",
+                ((resource.kind as u64) << 32) | resource.segment as u64,
+            );
+            console.hex("pearboot: PCI root resource bus minimum ", resource.minimum);
+            console.hex("pearboot: PCI root resource bus maximum ", resource.maximum);
+            console.hex("pearboot: PCI root resource translation ", resource.translation);
+            console.hex("pearboot: PCI root resource length ", resource.length);
+        }
+    }
     let framebuffer = locate_framebuffer(bs);
     if let Some(fb) = framebuffer {
         console.hex("pearboot: GOP framebuffer ", fb.base);
@@ -1033,6 +1217,7 @@ fn try_load(
         pinned_runtime_services,
         framebuffer,
         &mcfg_allocations[..n_mcfg],
+        &pci_root_resources[..n_pci_resources],
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     if dt as u64 > devtree_capacity {

@@ -565,9 +565,14 @@ segment-zero ECAM range through `IODeviceMemory`, falling back to mechanism 1
 when no supported allocation is present. OVMF/q35 testing verifies ECAM at
 `0xe0000000`, standard VGA (`1234:1111`), and modern VirtIO network
 (`1af4:1041`) behind a PCIe root port, including bridge traversal and 64-bit
-BAR decoding. The scanner logs assigned BAR bases without probing sizes or
-writing configuration; typed IOKit device/resource providers, `_CRS`, BAR
-ownership/mapping, interrupts, and DMA remain outstanding.
+BAR decoding. Before `ExitBootServices`, pearBoot also snapshots UEFI PCI root
+bridge `Configuration()` descriptors, validates their QWord windows, and
+passes segment, bus range, and translation data in
+`/chosen/pearOS,pci-root-resources`; the kext validates the handoff. This
+provides the firmware's active `_CRS`-equivalent view on UEFI boots, not general
+AML `_CRS` evaluation. The scanner still logs assigned BAR bases without
+probing sizes or writing configuration; typed IOKit device/resource providers,
+BAR ownership/mapping, interrupts, and DMA remain outstanding.
 
 ### 5. Bootable UEFI ISO
 

@@ -27,6 +27,22 @@ static volatile uint8_t *gEcamVirtualBase;
 static uint8_t gEcamStartBus;
 static uint8_t gEcamEndBus;
 
+struct PciRootResource {
+	uint16_t segment;
+	uint8_t kind;
+	uint8_t generalFlags;
+	uint8_t typeFlags;
+	uint8_t reserved[3];
+	uint64_t granularity;
+	uint64_t minimum;
+	uint64_t maximum;
+	uint64_t translation;
+	uint64_t length;
+};
+
+static PciRootResource gRootResources[64];
+static uint32_t gRootResourceCount;
+
 bool
 PearPCIScan::start(IOService *provider)
 {
@@ -63,6 +79,62 @@ read_le64(const uint8_t *bytes)
 	return value;
 }
 
+/*
+ * Load the prevalidated UEFI root-bridge Configuration() resource windows
+ * handed off by pearBoot. These are the firmware's active _CRS-equivalent
+ * ranges; preserve bus address and translation independently.
+ */
+static bool
+pci_load_root_resources(IORegistryEntry *chosen)
+{
+	OSData *data = OSDynamicCast(OSData,
+	    chosen->getProperty("pearOS,pci-root-resources"));
+	if (!data || data->getLength() == 0 ||
+		    (data->getLength() % sizeof(PciRootResource)) != 0 ||
+		    data->getLength() / sizeof(PciRootResource) > 64) {
+		printf("pearos-pci: no valid PCI root resource handoff\n");
+		return false;
+	}
+
+	const uint8_t *bytes = (const uint8_t *)data->getBytesNoCopy();
+	const uint32_t count = (uint32_t)(data->getLength() / sizeof(PciRootResource));
+	for (uint32_t index = 0; index < count; ++index) {
+		const uint8_t *record = bytes + index * sizeof(PciRootResource);
+		PciRootResource resource = {};
+		resource.segment = read_le16(record);
+		resource.kind = record[2];
+		resource.generalFlags = record[3];
+		resource.typeFlags = record[4];
+		resource.granularity = read_le64(record + 8);
+		resource.minimum = read_le64(record + 16);
+		resource.maximum = read_le64(record + 24);
+		resource.translation = read_le64(record + 32);
+		resource.length = read_le64(record + 40);
+
+		if (resource.segment != 0 || resource.kind > 2 ||
+		    resource.minimum > resource.maximum || resource.length == 0 ||
+		    resource.minimum > UINT64_MAX - (resource.length - 1) ||
+		    resource.minimum + resource.length - 1 > resource.maximum ||
+		    resource.minimum > UINT64_MAX - resource.translation ||
+		    resource.maximum > UINT64_MAX - resource.translation) {
+			printf("pearos-pci: rejected invalid root resource record %u\n",
+			    (unsigned)index);
+			return false;
+		}
+		gRootResources[index] = resource;
+		printf("pearos-pci: root window kind=%u bus=0x%016llx-0x%016llx host=0x%016llx length=0x%016llx\n",
+		    (unsigned)resource.kind,
+		    (unsigned long long)resource.minimum,
+		    (unsigned long long)resource.maximum,
+		    (unsigned long long)(resource.minimum + resource.translation),
+		    (unsigned long long)resource.length);
+	}
+	gRootResourceCount = count;
+	printf("pearos-pci: validated %u PCI root resource windows\n",
+	    (unsigned)gRootResourceCount);
+	return true;
+}
+
 static uint32_t
 pci_read(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
 {
@@ -90,6 +162,35 @@ pci_function_present(uint32_t id)
 	return vendor != 0 && vendor != 0xFFFF;
 }
 
+static bool
+pci_root_window_contains(uint8_t kind, uint64_t busAddress)
+{
+	for (uint32_t index = 0; index < gRootResourceCount; ++index) {
+		const PciRootResource *resource = &gRootResources[index];
+		if (resource->kind == kind &&
+		    busAddress >= resource->minimum &&
+		    busAddress <= resource->maximum) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void
+pci_log_bar_window(uint32_t index, uint8_t kind, uint64_t base)
+{
+	if (gRootResourceCount == 0) {
+		return;
+	}
+	if (pci_root_window_contains(kind, base)) {
+		printf("pearos-pci: BAR%u base is inside its declared root window\n",
+		    (unsigned)index);
+	} else {
+		printf("pearos-pci: BAR%u falls outside declared root windows\n",
+		    (unsigned)index);
+	}
+}
+
 /*
  * The loader passes validated, little-endian MCFG allocations at
  * /chosen/pearOS,pci-mcfg. Map only segment zero's advertised ECAM aperture;
@@ -104,6 +205,7 @@ pci_map_ecam(IODeviceMemory **descriptorOut)
 		printf("pearos-pci: device tree /chosen is not available; using mechanism 1\n");
 		return NULL;
 	}
+	(void)pci_load_root_resources(chosen);
 	OSData *data = OSDynamicCast(OSData, chosen->getProperty("pearOS,pci-mcfg"));
 	if (!data || data->getLength() == 0 ||
 	    (data->getLength() % 16) != 0) {
@@ -177,8 +279,10 @@ pci_log_assigned_resources(uint8_t bus, uint8_t device, uint8_t function,
 			continue;
 		}
 		if (low & 1) {
+			const uint32_t base = low & ~3U;
 			printf("pearos-pci: BAR%u I/O base 0x%08x\n",
-			    (unsigned)index, (unsigned)(low & ~3U));
+			    (unsigned)index, (unsigned)base);
+			pci_log_bar_window(index, 1, base);
 			continue;
 		}
 
@@ -191,11 +295,13 @@ pci_log_assigned_resources(uint8_t bus, uint8_t device, uint8_t function,
 			printf("pearos-pci: BAR%u 64-bit MMIO base 0x%016llx%s\n",
 			    (unsigned)index, (unsigned long long)base,
 			    (low & 8) ? " prefetchable" : "");
+			pci_log_bar_window(index, 0, base);
 			++index;
 		} else {
 			printf("pearos-pci: BAR%u 32-bit MMIO base 0x%08x%s\n",
 			    (unsigned)index, (unsigned)(uint32_t)base,
 			    (low & 8) ? " prefetchable" : "");
+			pci_log_bar_window(index, 0, base);
 		}
 	}
 

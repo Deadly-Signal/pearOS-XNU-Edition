@@ -32,10 +32,15 @@ shared and tested PCI/resource/interrupt layer.
    It follows validated bridge bus numbers and logs assigned BAR bases without
    writes. QEMU requires standard VGA (`1234:1111`), modern VirtIO network
    (`1af4:1041`) behind a PCIe root port, bridge traversal, and 64-bit BAR
-   decoding. The remaining work is ACPI `_CRS`, typed IOKit device/resource
-   services, safe BAR sizing/mapping, bus mastering, INTx/MSI interrupts,
-   reset, and DMA constraints. Keep BAR probing and device command writes
-   behind resource ownership.
+   decoding. pearBoot also snapshots UEFI PCI root-bridge `Configuration()`
+    lists (the active ACPI resource-template view), validates QWord address
+    windows and preserves PCI bus addresses separately from host translations.
+    XNU receives these in `/chosen/pearOS,pci-root-resources`; the scanner
+    validates but does not yet claim BARs. Direct AML `_CRS` evaluation remains
+    necessary for non-UEFI/fallback paths. Typed IOKit device/resource services,
+    safe BAR sizing/mapping, bus mastering, INTx/MSI interrupts, reset, and DMA
+    constraints remain. Keep BAR probing and device command writes behind
+    resource ownership.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status
