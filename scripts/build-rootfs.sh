@@ -83,6 +83,8 @@ ROOTFS_DIRS=(
     System
     System/Library
     System/Library/Extensions
+    bin
+    cores
     dev
     etc
     mnt
@@ -119,11 +121,50 @@ populate_with_debugfs() {
     } | debugfs -w -f - "$IMAGE" >/dev/null 2>&1 || true
 }
 
+# Install the pearOS userspace binaries. They come from scripts/build-userland.sh
+# and are path -> local file pairs; `write` creates or replaces the inode, and
+# the mode is fixed afterwards because debugfs preserves the host umask.
+install_binaries() {
+    local dest src
+    local pairs=(
+        "/sbin/launchd:$USERLAND_BIN/launchd"
+        "/bin/sh:$USERLAND_BIN/sh"
+    )
+    {
+        for pair in "${pairs[@]}"; do
+            dest=${pair%%:*}
+            src=${pair#*:}
+            [ -f "$src" ] || continue
+            echo "cd /"
+            if [ "${dest%/*}" != "$dest" ]; then
+                echo "cd /${dest%/*}"
+            fi
+            echo "rm ${dest##*/}"
+            echo "write $src $dest"
+            echo "cd /"
+            if [ "${dest%/*}" != "$dest" ]; then
+                echo "cd /${dest%/*}"
+            fi
+            echo "sif ${dest##*/} mode 0100755"
+        done
+    } | debugfs -w -f - "$IMAGE" >/dev/null 2>&1 || true
+}
+
+USERLAND_BIN=${USERLAND_BIN:-$ROOT/build/userspace/bin}
+
 if command -v debugfs >/dev/null 2>&1; then
     populate_with_debugfs
     echo "   (populated directories with debugfs)"
 else
     echo "   (debugfs not found; the image has no directories)"
+fi
+
+# After the directory tree exists, install the pearOS userspace binaries.
+if [ -d "$USERLAND_BIN" ] && command -v debugfs >/dev/null 2>&1; then
+    install_binaries
+    echo "   (installed userspace binaries from $USERLAND_BIN)"
+elif [ ! -d "$USERLAND_BIN" ]; then
+    echo "   (no userspace binaries at $USERLAND_BIN; run scripts/build-userland.sh)"
 fi
 
 if [ "$PAD" = 1 ]; then

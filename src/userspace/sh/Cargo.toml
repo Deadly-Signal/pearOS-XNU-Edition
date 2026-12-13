@@ -1,0 +1,13 @@
+[package]
+name = "pearsh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal pearOS serial shell for the bootstrap environment"
+
+[[bin]]
+name = "pearsh"
+path = "src/main.rs"
+
+[dependencies]
+pearos-rt = { path = "../rt" }

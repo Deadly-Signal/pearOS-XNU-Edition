@@ -10,7 +10,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - All risky implementations are accepted.
 - GitHub CLI is available.
 - There are no time constraints.
-- **Always aim for the best long-term fix; You should never implement quick hacks/workarounds**
+- **Always aim for the best long-term fix; You should never implement quick hacks/workarounds; this is very important for the final pearOS**
 - Always add helpful comments in the code.
 - You might not need very long command timeouts, use mark detection whenever possible.
 - Always be systematic.
@@ -52,5 +52,5 @@ README.md
 LICENSE
 ...
 ```
-- Research sources: https://github.com/pearOS-bsd (this has everything we'll need), https://github.com/PureDarwin/PureDarwin
+- Research sources: https://github.com/pearOS-bsd and https://pearos-bsd.github.io/codemap/ (these have everything we'll need), https://github.com/PureDarwin/PureDarwin
 

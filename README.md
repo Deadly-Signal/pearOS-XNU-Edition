@@ -1,16 +1,18 @@
 <h1 align="center">pearOS XNU Edition</h1>
 
 pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
-desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64**.
+desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64** (`ARM64` planned for future).
 
-> **Status: kernel boots under QEMU and mounts a root filesystem.** XNU is
-> pinned, the Linux cross-toolchain and fakeroot are built, and a `DEVELOPMENT`
-> x86_64 Mach-O kernel links (`__TEXT` at `0xffffff8000200000`). The MIT
-> `pearBoot` UEFI loader boots that kernel through `pstart`, `vstart`, ACPI
-> discovery and BSD init; Apple's IOStorageFamily and PureDarwin's ext4 kext
-> load as booter kexts and mount the RAM disk as root. Userland, desktop and a
-> bootable ISO are still ahead; see [todo.md](todo.md) and
-> [docs/](docs/README.md).
+> **Status: kernel boots under QEMU, mounts a root filesystem, and runs an
+> interactive shell.** XNU is pinned, the Linux cross-toolchain and fakeroot are
+> built, and a `DEVELOPMENT` x86_64 Mach-O kernel links (`__TEXT` at
+> `0xffffff8000200000`). The MIT `pearBoot` UEFI loader boots that kernel
+> through `pstart`, `vstart`, ACPI discovery and BSD init; Apple's
+> IOStorageFamily and PureDarwin's ext4 kext load as booter kexts and mount the
+> RAM disk as root. From there the static bootstrap `pearinit` (installed as
+> `/sbin/launchd`) execs `pearsh` at `/bin/sh` on the serial console. A real
+> Darwin userland (dyld, libSystem, launchd), desktop and a bootable ISO are
+> still ahead; see [todo.md](todo.md) and [docs/](docs/README.md).
 
 ## Layout
 
@@ -83,6 +85,20 @@ hands off in 32-bit protected mode:
 See [docs/PEARBOOT.md](docs/PEARBOOT.md). Boot it under OVMF with
 `scripts/run-pearboot-qemu.sh`; see [docs/QEMU.md](docs/QEMU.md).
 
+## Userspace
+
+The image carries a static bootstrap userland: `pearinit` as PID 1
+(`/sbin/launchd`) and `pearsh` (`/bin/sh`), both dependency-free `no_std` Rust
+Mach-O binaries that issue Darwin syscalls directly, since there is no dyld or
+libSystem yet.
+
+```sh
+./scripts/build-userland.sh      # build/userspace/bin/{launchd,sh}
+./scripts/test-shell-qemu.sh     # boot QEMU, drive the shell, assert results
+```
+
+See [docs/USERSPACE.md](docs/USERSPACE.md).
+
 ## Documentation
 
 - [docs/README.md](docs/README.md) — index
@@ -91,6 +107,7 @@ See [docs/PEARBOOT.md](docs/PEARBOOT.md). Boot it under OVMF with
 - [docs/BUILD-LOG.md](docs/BUILD-LOG.md) — what was actually built
 - [docs/PEARBOOT.md](docs/PEARBOOT.md) — the UEFI boot loader
 - [docs/QEMU.md](docs/QEMU.md) — smoke test and XNU boot plan
+- [docs/USERSPACE.md](docs/USERSPACE.md) — bootstrap init, shell and syscall ABI
 - [docs/DECISIONS.md](docs/DECISIONS.md) — ADRs
 
 ## License

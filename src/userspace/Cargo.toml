@@ -1,0 +1,20 @@
+# pearOS userspace
+#
+# Static, dependency-free Darwin binaries for the bootstrap environment. There
+# is no libSystem or dyld in the image yet, so these crates only use `core`
+# and issue syscalls through `pearos-rt`. They are linked by
+# scripts/xnu-userld as static MH_EXECUTE Mach-O images.
+
+[workspace]
+resolver = "2"
+members = ["rt", "init", "sh"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true

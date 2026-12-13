@@ -8,6 +8,7 @@
 | [BUILD-LOG.md](BUILD-LOG.md) | Chronological evidence of what was actually built on the development host, with commands and results. |
 | [BUILDING.md](BUILDING.md) | Step-by-step: toolchain bootstrap, fakeroot staging, kernel build, artifacts. |
 | [QEMU.md](QEMU.md) | The current smoke test and the plan to boot XNU in QEMU (x86_64 `-M q35`; the arm64 smoke payload remains a toolchain check). |
+| [USERSPACE.md](USERSPACE.md) | The bootstrap userspace: pearinit, pearsh, the syscall ABI, why `serial=3`, and the shell QEMU test. |
 | [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: firmware, `pstart`, `boot_args` v2, and the platform kexts. |
 | [PEARBOOT.md](PEARBOOT.md) | The project's Rust UEFI loader: image planning, `boot_args`, device tree and hand-off. |
 | [CLOCKS.md](CLOCKS.md) | How the TSC and local APIC bus clocks are measured in the loader and used by `tsc_init()`. |

@@ -30,3 +30,4 @@ __pycache__/
 
 # Rust / pearBoot
 /src/pearboot/target/
+/src/userspace/target/

@@ -1,0 +1,13 @@
+[package]
+name = "pearinit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "pearOS bootstrap PID 1 for the XNU kernel"
+
+[[bin]]
+name = "pearinit"
+path = "src/main.rs"
+
+[dependencies]
+pearos-rt = { path = "../rt" }

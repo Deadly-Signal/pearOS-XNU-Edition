@@ -1,0 +1,8 @@
+[package]
+name = "pearos-rt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal Darwin syscall runtime for pearOS bootstrap programs"
+
+[dependencies]

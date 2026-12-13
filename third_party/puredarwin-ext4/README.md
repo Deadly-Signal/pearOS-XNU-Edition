@@ -17,10 +17,18 @@ pearOS's note.
 
 ### Local changes
 
-**None to the sources.** Every `.c`/`.h`/`.cpp` is byte-identical to upstream.
-The bundle needs a `_kmod_info` that a kernel-collection build provides from
-`__PRELINK_INFO`, so `src/kexts/ext4/glue.cpp` adds the `KMOD_EXPLICIT_DECL`.
-Build flags live in `scripts/build-kexts.sh`.
+One source change, `ext4_xattr.c` `ibody_area()`: it read `i_extra_isize`
+(offset 128 of the ext4 inode) before checking `em_inode_size > 128`. On a
+classic 128-byte inode that read is past the inode and can cross into the next,
+unmapped page: `ext4_xattr_get()` runs on every `ext4_vget()`, so it panicked
+the kernel the first time an inode landed at the end of its block. The check
+now comes first, which also matches the `em_inode_size <= 128` early return the
+function already had. Upstream should get the same fix.
+
+Everything else is byte-identical to upstream. The bundle needs a `_kmod_info`
+that a kernel-collection build provides from `__PRELINK_INFO`, so
+`src/kexts/ext4/glue.cpp` adds the `KMOD_EXPLICIT_DECL`. Build flags live in
+`scripts/build-kexts.sh`.
 
 `E4LOG` is compiled out: the kernel config sets `CONFIG_NO_KPRINTF_STRINGS`,
 which maps `kprintf()` to a no-op for `KERNEL_PRIVATE` code. The driver is still

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+#
+# Linker driver for pearOS userspace Mach-O binaries.
+#
+# rustc's x86_64-apple-darwin target invokes the host linker (cc) with Darwin
+# driver flags such as -mmacosx-version-min and forwards -Wl,-dead_strip. There
+# is no macOS SDK on this host, so the SDK query rustc performs fails and even
+# if it did not, the system libraries it expects are not built yet. Instead this
+# wrapper links with the project's cctools ld64 straight against the compiled
+# Rust objects, producing a *static* MH_EXECUTE (LC_UNIXTHREAD), which is what
+# XNU's mach loader accepts for a development kernel without a dyld yet.
+#
+# The binaries do not link libSystem: pearOS userspace makes Darwin syscalls
+# through its own runtime (src/userspace), and the static entry point is
+# whatever `_start` the crate defines.
+#
+# Used as:
+#   -C linker=scripts/xnu-userld
+# with `cargo build --target x86_64-apple-darwin`.
+
+set -euo pipefail
+
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+source "$self/xnu-env.sh" >/dev/null 2>&1
+
+args=()
+link=0
+for arg in "$@"; do
+    case "$arg" in
+        # Driver-only flags: ld64 does not know them.
+        -mmacosx-version-min=*) ;;
+        -nodefaultlibs) ;;
+        -Wl,*) args+=("${arg#-Wl,}") ;;
+        *) args+=("$arg") ;;
+    esac
+done
+
+# Everything rustc links here is a final executable. -static keeps ld64 from
+# looking for dyld/libSystem, and -e __start gives the image LC_UNIXTHREAD
+# pointing at the Rust `_start` (Mach-O prepends the leading underscore).
+exec "$XNU_LINUX_PREFIX/bin/ld" -static -arch x86_64 -e __start "${args[@]}"

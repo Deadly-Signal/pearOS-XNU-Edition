@@ -111,18 +111,23 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 
 ## Phase 3 — Darwin userspace
 
-- [ ] Boot an `init` from the mounted root filesystem. The ext4 root now mounts,
-      but the image has no binaries yet, so `load_init_program` panics with
-      `ENOENT` on `/sbin/launchd`. This is the immediate next item.
+- [x] Boot an `init` from the mounted root filesystem. `load_init_program`
+      execs `/sbin/launchd`; the bootstrap `pearinit` is installed there as a
+      static Mach-O (`src/userspace/init`). See `docs/USERSPACE.md`.
+- [x] Get a shell running on the serial console: static `pearsh`
+      (`src/userspace/sh`) at `/bin/sh`, builtins `echo cd pwd help exit`, plus
+      fork/exec/wait for external commands. `scripts/test-shell-qemu.sh` boots
+      QEMU and asserts the whole path (`PASS: kernel -> pearinit -> pearsh ->
+      builtins -> exec -> restart`).
+- [x] Create a minimal root filesystem image with `/System`, `/usr`, `/etc`,
+      `/var`, `/bin`, `/sbin` and a writable `/tmp` (`scripts/build-rootfs.sh`).
 
 - [ ] Write the userspace ABI strategy: reuse open Darwin components
       (dyld, libSystem, libdispatch, libobjc, libc++) and the
       [pearOS BSD](https://github.com/pearOS-bsd) userland where ABI-compatible.
-- [ ] Build dyld and the base runtime libraries for arm64 Darwin.
-- [ ] Bring up `launchd` (or a minimal pearOS `init`) as PID 1.
-- [ ] Create a minimal root filesystem image with `/System`, `/usr`, `/etc`,
-      `/var` and a writable data volume.
-- [ ] Get a shell running on the serial console.
+- [ ] Build dyld and the base runtime libraries for x86_64 Darwin.
+- [ ] Bring up a real `launchd` as PID 1 (needs libSystem, dyld and XPC) to
+      replace the bootstrap `pearinit`.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).
 - [ ] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk.

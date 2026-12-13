@@ -1,0 +1,7 @@
+# Static Mach-O linking for the Darwin target: the linker is the project's
+# cctools ld64 wrapper (see scripts/xnu-userld), and there is no unwinder.
+#
+# These flags are per-target so `cargo test` on the host build is unaffected.
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "panic=abort"]

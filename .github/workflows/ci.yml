@@ -31,6 +31,24 @@ jobs:
       - name: Test
         run: meson test -C build --print-errorlogs
 
+  userspace-rust:
+    name: Userspace Rust (cargo check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust with the Darwin target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      # `cargo check` only type-checks: linking a static Darwin Mach-O needs
+      # the project's cctools ld64 (scripts/xnu-env.sh), which CI does not
+      # build. The full build and the QEMU shell test run on a dev host.
+      - name: Type-check the bootstrap userland
+        run: |
+          cargo check --release --target x86_64-apple-darwin \
+            --manifest-path src/userspace/Cargo.toml
+
   qemu-smoke:
     name: QEMU arm64 smoke test
     runs-on: ubuntu-latest

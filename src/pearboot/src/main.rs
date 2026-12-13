@@ -28,10 +28,14 @@ use pearboot_core::plan;
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_kernel.bin"));
 
 const FSB_FREQUENCY: u64 = 100_000_000;
+/// Boot arguments. `serial=3` enables both serial output (1) and serial input
+/// (2): without the input bit the kernel never starts the serial keyboard poll
+/// thread (`serial_keyboard_init()` checks `SERIALMODE_INPUT`), so
+/// `/dev/console` would never deliver typed characters to userspace.
 const CMDLINE: &[u8] = if PEARBOOT_RAMDISK.is_empty() {
-    b"-v keepsyms=1 serial=1 startup_debug=1"
+    b"-v keepsyms=1 serial=3 startup_debug=1"
 } else {
-    b"-v keepsyms=1 serial=1 startup_debug=1 rd=md0"
+    b"-v keepsyms=1 serial=3 startup_debug=1 rd=md0"
 };
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;

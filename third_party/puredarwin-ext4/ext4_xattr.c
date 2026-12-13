@@ -124,10 +124,21 @@ inode_bytes(struct ext4mount *emp, ino_t ino, buf_t *bpp, uint8_t **out)
 static int
 ibody_area(struct ext4mount *emp, const uint8_t *inode, uint32_t *start, uint32_t *size)
 {
-	uint16_t extra = le16(((const struct ext4_inode *)inode)->i_extra_isize);
-	uint32_t base = 128u + extra;
+	uint16_t extra;
+	uint32_t base;
 
-	if (emp->em_inode_size <= 128 || base + 8 > emp->em_inode_size)
+	/*
+	 * i_extra_isize lives at offset 128, immediately past the end of a
+	 * 128-byte inode (the classic ext2 layout selected by mke2fs -I 128).
+	 * Check the inode size first: reading the field from such an inode
+	 * reads outside the inode table block and can cross into the next
+	 * page, which is not mapped (pearOS keeps 128-byte inodes).
+	 */
+	if (emp->em_inode_size <= 128)
+		return ENOTSUP;
+	extra = le16(((const struct ext4_inode *)inode)->i_extra_isize);
+	base = 128u + extra;
+	if (base + 8 > emp->em_inode_size)
 		return ENOTSUP;
 	*start = base;
 	*size = emp->em_inode_size - base;
