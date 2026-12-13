@@ -36,6 +36,15 @@ env:
   # silently. Bump together with scripts/fetch-puredarwin-userland.sh.
   PUREDARWIN_REV: 0e59641d2b3c676192195c5d7a1b332f41ff1288
 
+  # Everything this job compiles, as flake attributes.
+  ATTRS: >-
+    pd.x86_64.libSystem
+    pd.x86_64.libobjc
+    pd.x86_64.libcxx-dylib
+    pd.x86_64.libcxxabi-dylib
+    pd.x86_64.bash
+    pd.x86_64.zsh
+
 jobs:
   build:
     name: Compile dyld, libSystem, bash, zsh
@@ -65,43 +74,54 @@ jobs:
             extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
             max-jobs = auto
 
-      # `--rebuild` is the point: it compiles the derivation locally even though
-      # a cached output exists, which is what proves the sources still build.
-      - name: Compile libSystem from source
+      # Phase 1: bring in every dependency, and the components themselves, so
+      # the next phase only has the components left to build. Starting with
+      # --rebuild does not work: it errors with "some outputs ... are not valid,
+      # so checking is not possible" when there is nothing to compare against.
+      - name: Fetch dependencies and reference outputs
         run: |
-          nix build -L --rebuild --no-link --print-out-paths \
-            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libSystem" \
-            | tee /tmp/libsystem.path
+          set -euo pipefail
+          : > /tmp/all.paths
+          for a in $ATTRS; do
+            nix build -L --no-link --print-out-paths \
+              "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#$a" >> /tmp/all.paths
+          done
+          sort -u /tmp/all.paths -o /tmp/all.paths
+          cat /tmp/all.paths
 
-      # dyld and libdyld.dylib are part of the libSystem output above; these are
-      # the runtime libraries dyld needs to load (ObjC and the C++ runtime).
-      - name: Compile libobjc, libc++ and libc++abi from source
+      # Phase 2: the components must now be compiled here. Deleting their
+      # outputs and disabling substitution leaves building the derivation as the
+      # only way to get them back. Their inputs are already valid in the store,
+      # so nothing else is rebuilt.
+      - name: Drop the prebuilt outputs
         run: |
-          nix build -L --rebuild --no-link --print-out-paths \
-            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libobjc" \
-            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libcxx-dylib" \
-            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.libcxxabi-dylib" \
-            | tee /tmp/runtime.path
+          set -euo pipefail
+          while read -r p; do
+            nix store delete "$p"
+          done < /tmp/all.paths
 
-      - name: Compile bash from source
+      - name: Compile everything from source
         run: |
-          nix build -L --rebuild --no-link --print-out-paths \
-            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.bash" \
-            | tee /tmp/bash.path
-
-      - name: Compile zsh from source
-        run: |
-          nix build -L --rebuild --no-link --print-out-paths \
-            "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#pd.x86_64.zsh" \
-            | tee /tmp/zsh.path
+          set -euo pipefail
+          : > /tmp/built.paths
+          for a in $ATTRS; do
+            echo "==> compiling $a"
+            nix build -L --no-link --option substituters '' --print-out-paths \
+              "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#$a" | tee -a /tmp/built.paths
+          done
+          test -s /tmp/built.paths
+          cat /tmp/built.paths
 
       # Verify what we built really is x86_64 Mach-O and the pieces we stage.
       - name: Verify the outputs
         run: |
           set -euo pipefail
-          LIBSYSTEM=$(cat /tmp/libsystem.path)
-          BASH=$(cat /tmp/bash.path)
-          ZSH=$(cat /tmp/zsh.path)
+          # One output path per attribute, recorded in the same order as $ATTRS.
+          mapfile -t P < /tmp/built.paths
+          LIBSYSTEM=${P[0]}
+          RUNTIME=("${P[1]}" "${P[2]}" "${P[3]}")
+          BASH=${P[4]}
+          ZSH=${P[5]}
           test -f "$LIBSYSTEM/usr/lib/dyld"
           test -f "$LIBSYSTEM/usr/lib/libSystem.B.dylib"
           test -f "$LIBSYSTEM/usr/lib/system/libdyld.dylib"
@@ -110,6 +130,8 @@ jobs:
           fail=0
           for f in "$LIBSYSTEM/usr/lib/dyld" \
                    "$LIBSYSTEM/usr/lib/libSystem.B.dylib" \
+                   "$LIBSYSTEM/usr/lib/system/libdyld.dylib" \
+                   "${RUNTIME[0]}/usr/lib/libobjc.A.dylib" \
                    "$BASH/bin/bash" "$ZSH/bin/zsh"; do
             if file "$f" | grep -q 'Mach-O 64-bit x86_64'; then
               echo "ok: $f"
@@ -125,16 +147,18 @@ jobs:
       - name: Package the userland
         run: |
           set -euo pipefail
-          LIBSYSTEM=$(cat /tmp/libsystem.path)
-          BASH=$(cat /tmp/bash.path)
-          ZSH=$(cat /tmp/zsh.path)
+          mapfile -t P < /tmp/built.paths
+          LIBSYSTEM=${P[0]}
+          RUNTIME=("${P[1]}" "${P[2]}" "${P[3]}")
+          BASH=${P[4]}
+          ZSH=${P[5]}
           OUT=darwin-userland
           mkdir -p "$OUT/usr/lib/system" "$OUT/bin"
           cp "$LIBSYSTEM/usr/lib/dyld" "$OUT/usr/lib/"
           cp "$LIBSYSTEM/usr/lib/libSystem.B.dylib" "$OUT/usr/lib/"
           cp "$LIBSYSTEM/usr/lib/system/libdyld.dylib" "$OUT/usr/lib/system/"
-          # libobjc / libc++ / libc++abi come from the runtime build above
-          for p in $(cat /tmp/runtime.path); do
+          # libobjc / libc++ / libc++abi: each package's dylibs
+          for p in "${RUNTIME[@]}"; do
             cp "$p"/usr/lib/*.dylib "$OUT/usr/lib/"
           done
           cp "$BASH/bin/bash" "$OUT/bin/"
