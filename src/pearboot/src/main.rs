@@ -21,6 +21,7 @@ use r_efi::protocols::simple_text_output;
 
 use pearboot_core::bootargs::{self, BootArgs};
 use pearboot_core::clock::Clocks;
+use pearboot_core::acpi::{self, McfgAllocation, MAX_ACPI_TABLE_SIZE};
 use pearboot_core::devtree::{self, BooterKextFileInfo, ConfigTable, MemoryMapEntry};
 use pearboot_core::macho::MachO;
 use pearboot_core::plan;
@@ -41,6 +42,7 @@ const CMDLINE: &[u8] = if PEARBOOT_RAMDISK.is_empty() {
 };
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
+const MAX_MCFG_ALLOCATIONS: usize = 256;
 const MAP_BUFFER_BYTES: u64 = plan::MAP_MAX_BYTES;
 const KERNEL_BASE: u64 = 0xffff_ff80_0000_0000;
 /// Ceiling on `/chosen/memory-map` properties. The node is tiny; this bounds
@@ -756,6 +758,57 @@ fn collect_config_tables(st: *mut efi::SystemTable) -> ([ConfigTable; MAX_CONFIG
     (tables, n)
 }
 
+/// View one firmware-owned ACPI SDT after bounding its declared length.
+///
+/// The UEFI address space and firmware-reserved ACPI tables remain available
+/// here, before ExitBootServices.
+unsafe fn acpi_sdt_at(address: u64) -> Option<&'static [u8]> {
+    let address = usize::try_from(address).ok()?;
+    if address == 0 {
+        return None;
+    }
+    let header = unsafe {
+        core::slice::from_raw_parts(address as *const u8, acpi::ACPI_HEADER_SIZE)
+    };
+    let length = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
+    if !(acpi::ACPI_HEADER_SIZE..=MAX_ACPI_TABLE_SIZE).contains(&length) {
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(address as *const u8, length) })
+}
+
+/// Find validated ACPI MCFG allocations through the firmware's XSDT.
+fn find_mcfg(
+    config_tables: &[ConfigTable],
+    out: &mut [McfgAllocation],
+) -> Result<usize, acpi::Error> {
+    let rsdp_address = config_tables
+        .iter()
+        .find(|table| table.guid == devtree::ACPI_20_GUID)
+        .map(|table| table.table)
+        .ok_or(acpi::Error::InvalidSignature)?;
+    // RSDP is the only ACPI root structure without a normal SDT header.
+    let rsdp_address = usize::try_from(rsdp_address).map_err(|_| acpi::Error::InvalidLength)?;
+    if rsdp_address == 0 {
+        return Err(acpi::Error::InvalidLength);
+    }
+    let rsdp = unsafe { core::slice::from_raw_parts(rsdp_address as *const u8, 36) };
+    let xsdt_address = acpi::rsdp_xsdt_address(rsdp)?;
+    let xsdt = unsafe { acpi_sdt_at(xsdt_address) }.ok_or(acpi::Error::InvalidLength)?;
+    let entries = acpi::xsdt_entry_count(xsdt)?;
+
+    for index in 0..entries {
+        let address = acpi::xsdt_entry(xsdt, index)?;
+        let Some(table) = (unsafe { acpi_sdt_at(address) }) else {
+            continue;
+        };
+        if &table[..4] == b"MCFG" {
+            return acpi::parse_mcfg(table, out);
+        }
+    }
+    Ok(0)
+}
+
 /// Firmware vendor as the UTF-16 bytes XNU's device-tree code expects.
 fn firmware_vendor(st: *mut efi::SystemTable, buf: &mut [u8; 128]) -> &[u8] {
     // SAFETY: `firmware_vendor` is a NUL-terminated UCS-2 string in the table.
@@ -821,6 +874,28 @@ fn try_load(
     // The device tree is written in place once the image run is reserved, so
     // its size is not known before planning; reserve its maximum instead.
     let (tables, ntables) = collect_config_tables(st);
+    let mut mcfg_allocations = [McfgAllocation {
+        base: 0,
+        segment: 0,
+        start_bus: 0,
+        end_bus: 0,
+    }; MAX_MCFG_ALLOCATIONS];
+    let n_mcfg = match find_mcfg(&tables[..ntables], &mut mcfg_allocations) {
+        Ok(count) => count,
+        Err(_) => {
+            console.puts("pearboot: no valid ACPI MCFG; PCI will use config mechanism 1\n");
+            0
+        }
+    };
+    for allocation in &mcfg_allocations[..n_mcfg] {
+        console.hex("pearboot: MCFG ECAM base ", allocation.base);
+        console.hex(
+            "pearboot: MCFG segment/bus range ",
+            ((allocation.segment as u64) << 32)
+                | ((allocation.start_bus as u64) << 8)
+                | allocation.end_bus as u64,
+        );
+    }
     // SAFETY: `st` is valid; runtime services is a firmware pointer.
     let runtime_services = unsafe { (*st).runtime_services as u64 };
     // SAFETY: plain system-table field.
@@ -957,6 +1032,7 @@ fn try_load(
         &tables[..ntables],
         pinned_runtime_services,
         framebuffer,
+        &mcfg_allocations[..n_mcfg],
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     if dt as u64 > devtree_capacity {

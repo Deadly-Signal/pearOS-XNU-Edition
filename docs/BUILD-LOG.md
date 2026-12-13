@@ -557,18 +557,17 @@ does not encode channel order. Firmware that places a framebuffer inside
 ordinary usable RAM still needs an explicit memory-map carve-out before it is
 safe to support.
 
-### 7. Initial PCI inventory
+### 7. PCI inventory and ECAM
 
-The `PearPCIScan` kext performs a bounded, read-only PCI mechanism-1 scan from
-its kmod start routine and logs function IDs/class codes. The OVMF/q35 shell
-test requires both a non-empty scan and QEMU standard VGA (`1234:1111`); the
-QEMU adds a modern VirtIO network function (`1af4:1041`) behind a PCIe root
-port and asserts bridge traversal and 64-bit BAR decoding. The scanner starts
-at bus zero, follows validated secondary-bus numbers using a bounded queue,
-and logs firmware-assigned BAR bases without probing sizes or writing config
-space. This remains enumeration only: it does not publish per-device IOKit
-providers, map BARs, parse ACPI `_CRS`, or configure interrupts/DMA. The scan
-deliberately avoids resource-changing writes pending PCI ownership.
+pearBoot validates ACPI RSDP/XSDT/MCFG metadata and publishes bounded MCFG
+allocations at `/chosen/pearOS,pci-mcfg`. The `PearPCIScan` kext maps the
+segment-zero ECAM range through `IODeviceMemory`, falling back to mechanism 1
+when no supported allocation is present. OVMF/q35 testing verifies ECAM at
+`0xe0000000`, standard VGA (`1234:1111`), and modern VirtIO network
+(`1af4:1041`) behind a PCIe root port, including bridge traversal and 64-bit
+BAR decoding. The scanner logs assigned BAR bases without probing sizes or
+writing configuration; typed IOKit device/resource providers, `_CRS`, BAR
+ownership/mapping, interrupts, and DMA remain outstanding.
 
 ### 5. Bootable UEFI ISO
 

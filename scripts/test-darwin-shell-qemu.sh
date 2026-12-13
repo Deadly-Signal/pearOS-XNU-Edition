@@ -152,8 +152,12 @@ proc wait_for {pattern message} {
 set prompt {bash-[0-9.]+# }
 
 # 1. launchd must be the PID 1 that serves the bootstrap port.
+wait_for {pearboot: MCFG ECAM base} \
+    "pearBoot did not discover a valid ACPI MCFG table"
 wait_for {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
+wait_for {pearos-pci: ECAM mapped at physical} \
+    "PearPCIScan did not map the segment-zero ECAM window"
 wait_for {pearos-pci: [0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7] 1234:1111} \
     "PearPCIScan did not find QEMU's standard VGA device"
 wait_for {pearos-pci: bridge buses primary=0 secondary=1 subordinate=1} \

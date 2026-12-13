@@ -6,7 +6,10 @@
  */
 #include <mach/kmod.h>
 #include <libkern/libkern.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
+#include <libkern/c++/OSData.h>
 #include <stdint.h>
 
 #define super IOService
@@ -19,6 +22,10 @@ public:
 };
 
 OSDefineMetaClassAndStructors(PearPCIScan, IOService);
+
+static volatile uint8_t *gEcamVirtualBase;
+static uint8_t gEcamStartBus;
+static uint8_t gEcamEndBus;
 
 bool
 PearPCIScan::start(IOService *provider)
@@ -40,9 +47,33 @@ pci_read_data()
 	return value;
 }
 
+static uint16_t
+read_le16(const uint8_t *bytes)
+{
+	return (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8);
+}
+
+static uint64_t
+read_le64(const uint8_t *bytes)
+{
+	uint64_t value = 0;
+	for (unsigned int i = 0; i < 8; ++i) {
+		value |= (uint64_t)bytes[i] << (i * 8);
+	}
+	return value;
+}
+
 static uint32_t
 pci_read(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
 {
+	if (gEcamVirtualBase && bus >= gEcamStartBus && bus <= gEcamEndBus) {
+		const uint64_t ecamOffset =
+		    ((uint64_t)(bus - gEcamStartBus) << 20) |
+		    ((uint64_t)device << 15) |
+		    ((uint64_t)function << 12) |
+		    ((uint64_t)offset & 0xFC);
+		return *(volatile uint32_t *)(gEcamVirtualBase + ecamOffset);
+	}
 	const uint32_t address = 0x80000000U |
 	    ((uint32_t)bus << 16) |
 	    ((uint32_t)device << 11) |
@@ -57,6 +88,79 @@ pci_function_present(uint32_t id)
 {
 	const uint16_t vendor = (uint16_t)id;
 	return vendor != 0 && vendor != 0xFFFF;
+}
+
+/*
+ * The loader passes validated, little-endian MCFG allocations at
+ * /chosen/pearOS,pci-mcfg. Map only segment zero's advertised ECAM aperture;
+ * other segments remain unsupported and use no fallback config cycles here.
+ */
+static IOMemoryMap *
+pci_map_ecam(IODeviceMemory **descriptorOut)
+{
+	*descriptorOut = NULL;
+	IORegistryEntry *chosen = IORegistryEntry::fromPath("IODeviceTree:/chosen");
+	if (!chosen) {
+		printf("pearos-pci: device tree /chosen is not available; using mechanism 1\n");
+		return NULL;
+	}
+	OSData *data = OSDynamicCast(OSData, chosen->getProperty("pearOS,pci-mcfg"));
+	if (!data || data->getLength() == 0 ||
+	    (data->getLength() % 16) != 0) {
+		chosen->release();
+		printf("pearos-pci: no valid MCFG handoff; using mechanism 1\n");
+		return NULL;
+	}
+
+	const uint8_t *records = (const uint8_t *)data->getBytesNoCopy();
+	uint64_t base = 0;
+	uint8_t startBus = 0;
+	uint8_t endBus = 0;
+	bool found = false;
+	for (unsigned int offset = 0; offset < data->getLength(); offset += 16) {
+		const uint64_t candidateBase = read_le64(records + offset);
+		const uint16_t segment = read_le16(records + offset + 8);
+		const uint8_t candidateStart = records[offset + 10];
+		const uint8_t candidateEnd = records[offset + 11];
+		if (segment == 0 && candidateStart <= candidateEnd &&
+		    (candidateBase & 0xFFFFF) == 0) {
+			base = candidateBase;
+			startBus = candidateStart;
+			endBus = candidateEnd;
+			found = true;
+			break;
+		}
+	}
+	chosen->release();
+	if (!found) {
+		printf("pearos-pci: no segment-zero MCFG range; using mechanism 1\n");
+		return NULL;
+	}
+
+	const uint64_t length =
+	    ((uint64_t)endBus - startBus + 1) * (1ULL << 20);
+	if (base > UINT64_MAX - length) {
+		printf("pearos-pci: invalid MCFG physical range; using mechanism 1\n");
+		return NULL;
+	}
+	IODeviceMemory *descriptor = IODeviceMemory::withRange(base, length);
+	if (!descriptor) {
+		printf("pearos-pci: ECAM descriptor allocation failed; using mechanism 1\n");
+		return NULL;
+	}
+	IOMemoryMap *mapping = descriptor->map(kIOMapDefaultCache);
+	if (!mapping) {
+		descriptor->release();
+		printf("pearos-pci: ECAM mapping failed; using mechanism 1\n");
+		return NULL;
+	}
+	gEcamVirtualBase = (volatile uint8_t *)mapping->getVirtualAddress();
+	gEcamStartBus = startBus;
+	gEcamEndBus = endBus;
+	*descriptorOut = descriptor;
+	printf("pearos-pci: ECAM mapped at physical 0x%016llx buses %u-%u\n",
+	    (unsigned long long)base, (unsigned)startBus, (unsigned)endBus);
+	return mapping;
 }
 
 static void
@@ -177,7 +281,16 @@ static kern_return_t
 pear_pci_scan_start(kmod_info_t *ki, void *data)
 {
 	printf("pearos-pci: PCI scan kext loaded (id %u)\n", ki->id);
+	IODeviceMemory *ecamDescriptor = NULL;
+	IOMemoryMap *ecamMapping = pci_map_ecam(&ecamDescriptor);
 	pci_scan_inventory();
+	gEcamVirtualBase = NULL;
+	if (ecamMapping) {
+		ecamMapping->release();
+	}
+	if (ecamDescriptor) {
+		ecamDescriptor->release();
+	}
 	return KERN_SUCCESS;
 }
 

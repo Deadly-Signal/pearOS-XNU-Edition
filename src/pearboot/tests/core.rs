@@ -4,6 +4,7 @@
 //! synthetic kernel and the exact `boot_args`/device-tree offsets.
 
 use pearboot_core::bootargs::{BootArgs, BOOT_ARGS_SIZE, BOOT_LINE_LENGTH};
+use pearboot_core::acpi::{McfgAllocation, MCFG_ALLOCATION_SIZE};
 use pearboot_core::clock::Clocks;
 use pearboot_core::devtree::{
     self, ConfigTable, MemoryMapEntry, ACPI_10_GUID, ACPI_20_GUID,
@@ -195,6 +196,7 @@ fn devtree_contains_required_properties() {
         &tables,
         0x7f00_2000,
         None,
+        &[],
     )
     .expect("build");
     assert!(len > 0);
@@ -237,6 +239,7 @@ fn devtree_names_are_nul_terminated_and_lookup_works() {
         &tables,
         0x7f00_2000,
         None,
+        &[],
     )
     .expect("build");
     let tree = &buf[..len];
@@ -283,6 +286,7 @@ fn devtree_omits_unmeasured_clocks() {
         &[],
         0x7f00_2000,
         None,
+        &[],
     )
     .expect("build");
     let hay = &buf[..len];
@@ -311,6 +315,7 @@ fn devtree_memory_map_entries() {
         &[],
         0x7f00_2000,
         None,
+        &[],
     )
     .expect("build");
     let tree = &buf[..len];
@@ -349,6 +354,7 @@ fn devtree_memory_map_entries() {
         &[],
         0x7f00_2000,
         None,
+        &[],
     )
     .expect("build");
     let tree = &buf[..len];
@@ -376,6 +382,7 @@ fn devtree_publishes_gop_framebuffer() {
         &[],
         0,
         Some(fb),
+        &[],
     )
     .expect("build");
     let tree = &buf[..len];
@@ -384,6 +391,38 @@ fn devtree_publishes_gop_framebuffer() {
         property_value(tree, chosen, "pearOS,framebuffer").unwrap(),
         &fb.to_device_tree_bytes()
     );
+}
+
+#[test]
+fn devtree_publishes_mcfg_allocations() {
+    let allocation = McfgAllocation {
+        base: 0xe000_0000,
+        segment: 0,
+        start_bus: 0,
+        end_bus: 255,
+    };
+    let mut buf = [0u8; 16384];
+    let len = devtree::build(
+        &mut buf,
+        b"OVMF\0",
+        0x10000,
+        Clocks::default(),
+        &[],
+        &[],
+        0,
+        None,
+        &[allocation],
+    )
+    .expect("build");
+    let tree = &buf[..len];
+    let chosen = find_child(tree, 0, "chosen").expect("/chosen");
+    let property = property_value(tree, chosen, "pearOS,pci-mcfg").unwrap();
+    assert_eq!(property.len(), MCFG_ALLOCATION_SIZE);
+    assert_eq!(
+        u64::from_le_bytes(property[0..8].try_into().unwrap()),
+        allocation.base
+    );
+    assert_eq!(&property[10..12], &[allocation.start_bus, allocation.end_bus]);
 }
 
 fn walk_names(tree: &[u8], node: usize, out: &mut Vec<usize>) {
@@ -460,7 +499,7 @@ fn find_child(tree: &[u8], node: usize, name: &str) -> Option<usize> {
 #[test]
 fn devtree_buffer_too_small_is_error() {
     let mut buf = [0u8; 16];
-    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], &[], 0, None).is_err());
+    assert!(devtree::build(&mut buf, b"x\0", 0, Clocks::default(), &[], &[], 0, None, &[]).is_err());
 }
 
 // ---------------------------------------------------------------------------

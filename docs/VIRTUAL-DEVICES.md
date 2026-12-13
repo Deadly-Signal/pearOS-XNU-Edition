@@ -26,16 +26,16 @@ shared and tested PCI/resource/interrupt layer.
    `fw_cfg`. QEMU RAMFB is configured by firmware through `fw_cfg`; it is a
    simple boot framebuffer, not a mode-setting GPU. Add a graphical smoke test
    that paints a known pattern before changing modes.
-2. **Establish PCI infrastructure.** The first read-only q35 inventory uses
-   PCI configuration mechanism 1 and logs assigned BAR bases and bridge bus
-   windows without changing configuration. QEMU tests require standard VGA
-   (`1234:1111`), modern VirtIO network (`1af4:1041`) behind a PCIe root port,
-   bridge traversal, and 64-bit BAR decoding. This is not yet a PCI provider or
-   resource manager. Next replace the temporary scan path with MCFG/ECAM and
-   legacy-config access, parse ACPI `_CRS`, and expose typed IOKit
-   device/resource services. Then allocate/map BARs and manage bus mastering,
-   INTx/MSI interrupts, reset, and DMA constraints. Do not probe BAR sizes or
-   change command registers until shared resource ownership exists.
+2. **Establish PCI infrastructure.** pearBoot now validates ACPI RSDP/XSDT and
+   MCFG checksums/ranges, passes MCFG allocations in `/chosen`, and the scanner
+   maps segment-zero ECAM through IOKit (falling back to config mechanism 1).
+   It follows validated bridge bus numbers and logs assigned BAR bases without
+   writes. QEMU requires standard VGA (`1234:1111`), modern VirtIO network
+   (`1af4:1041`) behind a PCIe root port, bridge traversal, and 64-bit BAR
+   decoding. The remaining work is ACPI `_CRS`, typed IOKit device/resource
+   services, safe BAR sizing/mapping, bus mastering, INTx/MSI interrupts,
+   reset, and DMA constraints. Keep BAR probing and device command writes
+   behind resource ownership.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status
