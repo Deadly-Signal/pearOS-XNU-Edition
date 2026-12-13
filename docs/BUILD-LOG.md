@@ -538,6 +538,16 @@ The cfprefsd Mach-O build succeeds locally. Its runtime and preferences
 protocol are not yet claimed as guest-verified: that requires staging the
 expanded CI artifact and booting that image.
 
+### 5. Bootable UEFI ISO
+
+`scripts/build-pearos-iso.py` creates a FAT ESP sized from the EFI loader,
+places pearBoot at `EFI/BOOT/BOOTX64.EFI`, and builds a UEFI El Torito ISO with
+xorriso. The image also contains the EFI path in its ISO filesystem. Verified
+locally with `xorriso -report_el_torito` and a QEMU `-cdrom` boot through
+`launchd: serving the bootstrap port` and the bash prompt. The regular pearBoot
+CI job builds a small compile-only loader, packages an ISO, and inspects its
+UEFI El Torito entry and EFI file path.
+
 > Note: the kexts' own `kprintf()` logs are compiled out because the kernel
 > config sets `CONFIG_NO_KPRINTF_STRINGS`, which maps `kprintf()` to a no-op for
 > `KERNEL_PRIVATE` code. Building the kexts with that macro redefined to 0 does

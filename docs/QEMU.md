@@ -78,6 +78,22 @@ scripts/build-pearboot.sh
 scripts/run-pearboot-qemu.sh --timeout 30 --log /tmp/pearboot-serial.log
 ```
 
+To make a distributable UEFI El Torito ISO (the kernel, kexts and root image
+are already embedded in pearBoot), run:
+
+```sh
+scripts/build-pearos-iso.py
+qemu-system-x86_64 -M q35 -m 2G \
+    -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -cdrom build/pearos-x86_64.iso -nographic
+```
+
+The script needs `mtools` and `xorriso`. It creates a dynamically sized FAT
+EFI System Partition, writes `EFI/BOOT/BOOTX64.EFI`, and includes both the ESP
+El Torito entry and a visible EFI file tree in the ISO. The regular CI job
+packages and inspects a UEFI ISO using its compile-only EFI loader; the local
+QEMU boot has been verified with the complete embedded pearBoot image.
+
 Use `--smp COUNT` to select the guest CPU count. For example, this checks that a
 four-CPU boot reaches pearOS's launchd with the real Darwin userland staged:
 

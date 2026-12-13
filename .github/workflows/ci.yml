@@ -81,6 +81,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-uefi
+      - name: Install UEFI ISO tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mtools xorriso
       - name: Test the pure core
         run: ./scripts/test-pearboot.sh
       - name: Build the UEFI application
@@ -91,6 +95,16 @@ jobs:
               --target x86_64-unknown-uefi --features efi
           file src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi \
             | grep -q 'PE32+ executable'
+      - name: Package and inspect a UEFI ISO
+        run: |
+          set -euo pipefail
+          scripts/build-pearos-iso.py \
+            --efi src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi \
+            --output build/pearboot-ci.iso
+          xorriso -indev build/pearboot-ci.iso -report_el_torito plain \
+            2>&1 | grep -q 'UEFI'
+          xorriso -indev build/pearboot-ci.iso -ls /EFI/BOOT 2>&1 \
+            | grep -q 'BOOTX64.EFI'
 
       # Guard the contract the two steps above rely on: a bare host build and
       # an `efi` build without the kernel must not need the image, but an `efi`

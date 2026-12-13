@@ -179,8 +179,9 @@ qemu-system-x86_64 \
   the 32-bit relocator path still has to be validated.
 - Without `/dev/kvm`, QEMU runs under TCG. Boot tests must use serial markers
   and generous timeouts, not wall-clock performance.
-- Prefer a bootable **ISO** (`grub-mkrescue`) as the test artifact: it is easy
-  to attach with `-cdrom` and to publish for manual testing.
+- Use `scripts/build-pearos-iso.py` to package the project's UEFI loader as a
+  UEFI El Torito ISO; it is easy to attach with `-cdrom` and publish for manual
+  testing. GRUB is not part of this loader path.
 
 ## Platform kexts and the first boot
 

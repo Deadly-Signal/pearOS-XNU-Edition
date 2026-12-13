@@ -94,11 +94,16 @@ scripts/build-kexts.sh           # build/kexts/{IOStorageFamily,ext4,PearBootStu
 scripts/build-rootfs.sh          # build/kexts/ramdisk.ext4
 scripts/test-pearboot.sh         # host tests of the pure core
 scripts/build-pearboot.sh        # build/pearboot/pearboot.efi
+scripts/build-pearos-iso.py      # build/pearos-x86_64.iso (UEFI El Torito)
 ```
 
 `scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi` (the kernel and
 the kexts are embedded). It requires the Rust target `x86_64-unknown-uefi`
 (`rustup target add x86_64-unknown-uefi`).
+
+`scripts/build-pearos-iso.py` wraps that EFI application in a dynamically sized
+FAT ESP and a UEFI El Torito ISO. It requires `mtools` and `xorriso`; the ISO
+can be attached directly with QEMU's `-cdrom`.
 
 Environment:
 

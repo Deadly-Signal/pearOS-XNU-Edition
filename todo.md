@@ -97,8 +97,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       and pearBoot publishes it as `/chosen/memory-map` `RAMDisk`/`rd=md0`.
 - [ ] Replace the temporary panic-to-serial diagnostic in `debug.c` with a
       proper early-panic path (or drop it once panics are visible).
-- [ ] Build a bootable ISO containing `pearboot.efi` and the embedded kernel
-      and attach it with `-cdrom`.
+- [x] Build a bootable UEFI El Torito ISO containing `pearboot.efi` and its
+      embedded kernel/kexts/root image (`scripts/build-pearos-iso.py`); booted
+      the image in QEMU from `-cdrom` through the launchd prompt.
 - [ ] Add the minimal platform stack: `AppleI386GenericPlatform`,
       `IOACPIFamily`, `AppleAPIC`, plus an `AppleACPIPlatform` replacement or
       the historical public source.
