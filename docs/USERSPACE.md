@@ -83,7 +83,10 @@ exits.
 
 ## Next step
 
-Replace the bootstrap with the real stack: build dyld and libSystem, then a
-`launchd` (the pearOS BSD `d` repository has a candidate implementation) as PID
-1. Until then, keep pearinit and pearsh small, static and dependency-free: they
-are the reference for what the kernel's user/kernel ABI must support.
+The real stack now boots: dyld + libSystem, pearOS's `launchd` as PID 1, and an
+interactive `/bin/bash` on the console. See [DARWIN-USERLAND.md](DARWIN-USERLAND.md)
+and `scripts/test-darwin-shell-qemu.sh`.
+
+Keep pearinit and pearsh small, static and dependency-free: they are the
+fallback when the PureDarwin userland cannot be staged, and they are the
+reference for what the kernel's user/kernel ABI must support.

@@ -902,15 +902,20 @@ main(int argc, char **argv, char **envp)
 	}
 	out("launchd: serving the bootstrap port\n");
 	{
-		/* the services of the system that are started with the launchd (on a Mac the plists of /System/Library/LaunchDaemons say which): the programs on the command line, or notifyd */
-		static const char *dflt[] = { "/usr/sbin/notifyd", 0 };
+		/* the services of the system that are started with the launchd (on a Mac the plists of /System/Library/LaunchDaemons say which): the programs on the command line, or the notification service and the console shell */
+		static const char *dflt[] = { "/usr/sbin/notifyd", "/bin/bash", 0 };
 		const char **progs = dflt;
-		int i, n = argc > 1 ? argc - 1 : 1;
+		/* With no arguments the built-in list is used, and it may hold more
+		 * than one program: count it instead of assuming a single entry, or
+		 * every default job after the first would be silently ignored. */
+		int i, n = argc > 1 ? argc - 1 : 0;
 		static const char *given[100];
 
 		if (argc > 1) {
 			for (i = 0; i < argc - 1 && i < 99; i++) given[i] = argv[i + 1];
 			given[i] = 0; progs = given;
+		} else {
+			while (dflt[n]) n++;
 		}
 		for (i = 0; i < n && progs[i]; i++) {
 			int pid = 0, na = 0, k;

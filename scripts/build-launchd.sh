@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 #
-# Build pearOS's launchd (from the pearOS-bsd/d repository) as a Mach-O x86_64
-# program, the way pearOS's own darwin/build.sh does, but with this project's
-# host toolchain (clang + ld64.lld) and no /usr/local/llvm21 dependency.
+# Build pearOS's launchd and notifyd (from the pearOS-bsd/d repository) as
+# Mach-O x86_64 programs, the way pearOS's own darwin/build.sh does, but with
+# this project's host toolchain (clang + ld64.lld) and no /usr/local/llvm21
+# dependency.
 #
 # launchd is plain C: it makes a port, sets it as its own TASK_BOOTSTRAP_PORT
-# and answers the XPC requests libxpc sends there. It links against libSystem at
-# run time, which the image provides (see scripts/stage-darwin-userland.sh).
+# and answers the XPC requests libxpc sends there; notifyd is the notification
+# service it starts. Both link against libSystem at run time, which the image
+# provides (see scripts/stage-darwin-userland.sh).
 #
 # Usage:
 #   scripts/build-launchd.sh [--force]
@@ -57,18 +59,34 @@ mkdir -p "$OUT"
 mkdir -p "$OUT/.obj"
 
 out=$OUT/launchd
-if [ "$FORCE" != 1 ] && [ -f "$out" ] && [ "$out" -nt "$D/launchd.c" ]; then
-    echo "==> launchd already built ($out); pass --force to rebuild"
+notifyd_out=$OUT/notifyd
+NOTIFYD=$D/notifyd
+if [ "$FORCE" != 1 ] && [ -f "$out" ] && [ "$out" -nt "$D/launchd.c" ] &&
+   [ -f "$notifyd_out" ] && [ "$notifyd_out" -nt "$NOTIFYD/notifyd.c" ]; then
+    echo "==> launchd and notifyd already built ($OUT); pass --force to rebuild"
     exit 0
 fi
 
-echo "==> launchd (pearOS d, x86_64 Mach-O)"
-# The tbd stub is the linker's only input beyond the object: it declares the
-# libSystem symbols launchd imports, so no SDK is needed to link.
-cp "$D/libSystem.tbd" "$OUT/.obj/libSystem.tbd"
-clang --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
-    -fno-stack-protector -c "$D/launchd.c" -o "$OUT/.obj/launchd.o"
-"$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
-    -o "$out" "$OUT/.obj/launchd.o" -L"$OUT/.obj" -lSystem
+# Both programs are plain C against libSystem. The tbd stub is the linker's
+# only input beyond the object: it declares the libSystem symbols they import,
+# so no SDK is needed to link.
+build_daemon() {
+    local name=$1 src=$2 tbd=$3 obj=$OUT/.obj/$1.o
+    echo "==> $name (pearOS d, x86_64 Mach-O)"
+    cp "$tbd" "$OUT/.obj/libSystem.tbd"
+    clang --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
+        -fno-stack-protector -c "$src" -o "$obj"
+    "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main \
+        -o "$OUT/$name" "$obj" -L"$OUT/.obj" -lSystem
+    file "$OUT/$name"
+}
 
-file "$out"
+build_daemon launchd "$D/launchd.c" "$D/libSystem.tbd"
+
+# notifyd is the system notification service; launchd starts it by default, so
+# it has to be a real, reproducible build and not a locally kept binary.
+if [ -f "$NOTIFYD/notifyd.c" ]; then
+    build_daemon notifyd "$NOTIFYD/notifyd.c" "$NOTIFYD/libSystem.tbd"
+else
+    echo "==> notifyd sources missing ($NOTIFYD); skipping it" >&2
+fi

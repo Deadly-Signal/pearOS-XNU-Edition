@@ -79,11 +79,11 @@ scripts/run-pearboot-qemu.sh --timeout 30 --log /tmp/pearboot-serial.log
 ```
 
 Use `--smp COUNT` to select the guest CPU count. For example, this checks that a
-four-CPU boot reaches the userspace notification service:
+four-CPU boot reaches pearOS's launchd with the real Darwin userland staged:
 
 ```sh
 scripts/run-pearboot-qemu.sh --smp 4 --timeout 90 \
-    --expect 'notifyd: serving' --log /tmp/pearboot-smp4.log
+    --expect 'launchd: serving the bootstrap port' --log /tmp/pearboot-smp4.log
 ```
 
 Notes:

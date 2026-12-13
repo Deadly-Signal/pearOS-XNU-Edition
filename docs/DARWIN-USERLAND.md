@@ -45,6 +45,13 @@ PEAROS_USERLAND_TARBALL=/path/to/darwin-userland-x86_64.tar.gz \
   scripts/stage-darwin-userland.sh
 ```
 
+The artifact contains bash, zsh, **toybox** and its `applets.txt`. Toybox is one
+multi-call binary configured with ~90 applets (`ls`, `cat`, `grep`, `sed`,
+`find`, `tar`, `gzip`, `diff`, `sort`, …), which is how PureDarwin ships the
+utilities its own images use; there is no separate package per GNU tool. The
+staging script links every applet that does not shadow an already installed
+program, so `/bin/bash` and `/bin/sh` stay as they are.
+
 The job works in two phases. It first fetches the dependencies *and* the
 reference outputs, then runs `nix build --rebuild`, which compiles each
 component locally and compares the result with the cached output. That is
@@ -98,7 +105,9 @@ What did **not** work locally, and why CI is unaffected:
 | `/usr/lib/libc++.1.dylib`, `/usr/lib/libc++abi.dylib` | C++ runtime (libobjc needs it) |
 | `/usr/lib/{libc,libm,libdl,libpthread,libinfo}.dylib` | symlinks to libSystem, as on macOS |
 | `/bin/bash`, `/bin/zsh` | the real shells |
+| `/bin/toybox` | one multi-call binary linked as `ls`, `cat`, `grep`, `sed`, `find`, `tar`, … (when the artifact carries it) |
 | `/sbin/launchd` | pearOS's launchd (`pearOS-bsd/d`) |
+| `/usr/sbin/notifyd` | the notification service launchd starts by default |
 
 ## pearOS's launchd
 
@@ -110,13 +119,17 @@ for us:
   so it becomes the system bootstrap server — **XNU already implements this**
   (`ipc_tt.c`, `TASK_BOOTSTRAP_PORT`);
 - it answers the XPC look-up requests libxpc sends there;
-- it starts jobs from `/System/Library/LaunchDaemons` plists on demand.
+- it answers the `check_in2` MIG call (0x192) that `bootstrap_check_in` sends,
+  with a port descriptor that moves the receive right;
+- it starts jobs from `/System/Library/LaunchDaemons` plists on demand;
+- with no arguments it starts `/usr/sbin/notifyd` and `/bin/bash`, giving the
+  system a notification service and a console shell.
 
-`scripts/build-launchd.sh` builds it with our own toolchain. The repo's
-`Makefile` hardcodes `/usr/local/llvm21`; the script finds `ld64.lld` instead and
-links against the `libSystem.tbd` stub, so no SDK is needed. Of `d`'s 16 Darwin
-daemons, **all 16 build** with clang + `ld64.lld`; the rest need a working
-libSystem first, which we now have on the image.
+`scripts/build-launchd.sh` builds launchd and notifyd with our own toolchain.
+The repo's `Makefile` hardcodes `/usr/local/llvm21`; the script finds `ld64.lld`
+instead and links against the `libSystem.tbd` stubs, so no SDK is needed. Of
+`d`'s 16 Darwin daemons, **all 16 build** with clang + `ld64.lld`; the rest need
+a working libSystem first, which we now have on the image.
 
 ## What is verified
 
@@ -125,7 +138,12 @@ On the QEMU serial console, booting the real userland:
 1. `load_init_program` finds `/sbin/launchd`.
 2. **dyld runs.** It maps itself, sets the comm page, and resolves everything
    libSystem and launchd need — including libobjc and libc++/libc++abi.
-3. launchd is loaded and entered.
+3. launchd is loaded, enters `main`, and serves the bootstrap port.
+4. launchd starts `/usr/sbin/notifyd` and `/bin/bash`; bash prints an
+   interactive prompt on the serial console.
+5. Input reaches bash: `echo`, `pwd` and `cd` work, a missing command is
+   reported without killing the shell, and `/bin/bash -c ...` forks and execs
+   another bash.
 
 Getting there needed three fixes to the staged set, each found from a real boot
 failure, not a guess:
@@ -137,49 +155,58 @@ failure, not a guess:
   runtime; without libobjc it dies with `Symbol not found`.
 - libobjc links `libc++.1.dylib` and `libc++abi.dylib`; both are required.
 
-## Known open issue: launchd stops after the comm page
+## Solved: launchd used to stop after the comm page
 
-After dyld finishes, the guest prints `dyld: setting comm page to 0x800000000`
-and then nothing: no launchd banner, no panic, no exit. The control test — a
-dynamically linked `/bin/bash` as PID 1 instead of launchd — reaches the same
-point and fails there with `exit status 126` instead, so **dyld itself
-completes** and the stop is in the program's first few instructions, before it
-calls anything of its own.
+The guest used to print `dyld: setting comm page to 0x800000000` and then
+nothing. dyld completed; the stop was in launchd's own first instructions.
 
-`malformed`/`Library not loaded`/`Symbol not found` are all gone: the remaining
-problem is not a missing image or export. Candidates to check next:
+The cause was the process environment, not the loader: XNU starts PID 1 with no
+open file descriptors, and launchd's `out()` writes to fd 2. Those writes failed
+with `EBADF`, so every banner and request log line silently disappeared and a
+healthy launchd looked stopped. On macOS launchd opens the console itself;
+`init_console()` now does the same (opens `/dev/console` and `dup2`s it onto
+0/1/2) before anything else.
 
-- launchd's very first Mach calls (`mach_port_allocate` on `mach_task_self_`);
-  on Darwin that variable is a dyld-provided pointer that must be initialised, so
-  a wrong value would fault rather than hang;
-- `shared_region: ... vm_shared_region_start_address() returned 0x1` in the boot
-  log, a shared-cache setup the kernel reports as failing;
-- whether the stop is a fault that the kernel does not surface because no
-  exception handler is installed for PID 1 in this configuration.
+With that fixed, `bootstrap_check_in` clients (notifyd) needed a real MIG reply:
+`reply_checkin()` returns the 64-byte `check_in2` answer with the port descriptor
+that moves the receive right. This is a different protocol from the XPC look-up
+reply and must not reuse it.
+
+A third bug was in the default job list: the start loop took its entry count
+from `argc`, assuming the built-in list held exactly one program, so any second
+default job was silently skipped. It now counts the list.
 
 ## Testing
 
 ```sh
 scripts/build-rootfs.sh --force          # image with the bootstrap userland
 scripts/fetch-puredarwin-userland.sh     # real libSystem/dyld/shells (download)
-scripts/build-launchd.sh --force         # pearOS launchd
+scripts/build-launchd.sh --force         # pearOS launchd + notifyd
 scripts/stage-darwin-userland.sh         # replace the bootstrap binaries
 scripts/build-pearboot.sh                # embed kernel + image
-scripts/boot-serial-test.py --timeout 200
+scripts/test-darwin-shell-qemu.sh        # drive the real bash over serial
 ```
 
-`boot-serial-test.py` logs the whole serial console to a file and stops early on
-a panic or a missing library, so a failed boot does not wait out the timeout.
-Use `--expect` to wait for a marker and `--send` to type a line.
+`scripts/test-darwin-shell-qemu.sh` connects QEMU's serial port to a Unix
+socket, boots the real userland and asserts the whole path with `expect`:
+launchd serves the bootstrap port, starts bash, bash accepts input and runs
+builtins, a failing command leaves the shell alive, and an external
+`/bin/bash -c` returns to the prompt.
 
-The bootstrap path (`scripts/test-shell-qemu.sh`, `pearinit` + `pearsh`) still
-works and is the fallback while launchd is being brought up: it is static, so it
-needs neither dyld nor libSystem. Keep it until launchd serves look-ups.
+`scripts/boot-serial-test.py` logs the whole serial console to a file and stops
+early on a panic or a missing library, so a failed boot does not wait out the
+timeout. Use `--expect` to wait for a marker and `--send` to type a line.
+
+The static bootstrap path (`scripts/test-shell-qemu.sh`, `pearinit` + `pearsh`)
+also still works: it needs neither dyld nor libSystem, so keep it as the
+fallback when staging the real userland is not possible.
 
 ## Next
 
-1. Find why launchd stops after dyld sets the comm page (see above).
-2. Once launchd accepts a look-up, start the rest of `d`'s daemons and wire
-   notifyd into `/System/Library/LaunchDaemons`.
-3. Make launchd PID 1 and drop `pearinit` from the real image (keep it as the
-   static fallback).
+1. Run the updated "Darwin userland from source" workflow once so the artifact
+   carries toybox, then stage from that tarball and re-run the shell test.
+2. Start the rest of `d`'s daemons now that launchd serves look-ups, and move
+   their descriptions into `/System/Library/LaunchDaemons` plists instead of the
+   built-in default list.
+3. Give the shell a login-ish environment (`PATH`, `HOME`, `TERM`) and keep it
+   running: launchd starts it once, but does not restart it after `exit`.

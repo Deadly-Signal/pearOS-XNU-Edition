@@ -64,12 +64,12 @@ The two events can arrive in either order; an atomic state gate applies
 protection exactly once.
 
 The QEMU runner accepts `--smp COUNT`. With the default data-const protection
-(no `dataconstro` override), the kernel and Darwin userland were verified to
-reach `notifyd: serving` at 1, 2, 4 and 8 CPUs:
+(no `dataconstro` override) and the real Darwin userland staged, the kernel was
+verified to reach `launchd: serving the bootstrap port` at 1, 2, 4 and 8 CPUs:
 
 ```sh
 scripts/run-pearboot-qemu.sh --smp 4 --timeout 90 \
-    --expect 'notifyd: serving' --log /tmp/pearboot-smp4.log
+    --expect 'launchd: serving the bootstrap port' --log /tmp/pearboot-smp4.log
 ```
 
 Interrupts are intentionally not set up here: `smp_init()` already configured

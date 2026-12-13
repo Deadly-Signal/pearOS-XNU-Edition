@@ -72,6 +72,10 @@ ATTRS=(
     "pd.x86_64.libcxxabi-dylib:PD_LIBCXXABI"
     "pd.x86_64.bash:PD_BASH"
     "pd.x86_64.zsh:PD_ZSH"
+    # One multi-call binary with ~90 applets (ls, cat, grep, sed, find, tar,
+    # gzip, diff, sort, ...): the toolbox a shell needs without pulling in a
+    # separate package per GNU utility.
+    "pd.x86_64.toybox:PD_TOYBOX"
 )
 
 echo "==> substituting from the PureDarwin binary cache"

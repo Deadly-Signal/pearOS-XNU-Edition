@@ -11,7 +11,9 @@
 #   /usr/lib/{libc,libm,libdl,libpthread,libinfo}.dylib -> libSystem.B.dylib
 #   /usr/lib/libobjc.A.dylib      + libc++ / libc++abi
 #   /bin/bash, /bin/zsh           dynamically linked shells
+#   /bin/toybox                   multi-call toolbox (ls, cat, grep, sed, ...)
 #   /sbin/launchd                 pearOS's launchd (Mach bootstrap server)
+#   /usr/sbin/notifyd             the notification service launchd starts
 #
 # The binaries are NOT built here and are NOT part of the repository: they are
 # substituted from https://hydra.lab004.dev (PureDarwin's Nix binary cache, the
@@ -77,6 +79,14 @@ fi
 # launchd comes from pearOS's own d repository. It is built on the host (it is
 # C, a few dozen syscalls, no SDK) unless a prebuilt one is supplied.
 LAUNCHD=${PEAROS_LAUNCHD:-$ROOT/build/darwin/launchd}
+# notifyd is launchd's default system service. Optional at staging time so an
+# image can be built from launchd alone, but both are built together normally.
+NOTIFYD=${PEAROS_NOTIFYD:-$ROOT/build/darwin/notifyd}
+
+# Do not let an inherited variable decide the toolset: each branch below sets
+# these from the artifact it actually stages.
+TOYBOX_BIN=
+TOYBOX_APPLETS=
 
 if [ "$USE_TARBALL" = 0 ]; then
     # The fetch script records real store paths (content hashes), so nothing
@@ -89,6 +99,17 @@ if [ "$USE_TARBALL" = 0 ]; then
     LIBCXXABI=$PD_LIBCXXABI
     BASH=$PD_BASH
     ZSH=$PD_ZSH
+
+    # The recorded store paths are only as durable as the Nix store that holds
+    # them: a garbage collection, or a custom store that was removed, leaves
+    # them dangling. The same artifacts are normally still unpacked next to the
+    # env file (the tarball path extracts them there), so reuse that copy
+    # rather than failing on a stale store-paths.env.
+    if [ ! -d "$LIBSYSTEM" ] && [ -d "$PD_OUT/unpacked/usr/lib" ]; then
+        UNPACK=$PD_OUT/unpacked
+        USE_TARBALL=1
+        SOURCE_DESC="previously unpacked artifact ($UNPACK)"
+    fi
 fi
 
 if [ "$USE_TARBALL" = 1 ]; then
@@ -100,7 +121,10 @@ if [ "$USE_TARBALL" = 1 ]; then
     LIBCXXABI_F=$UNPACK/usr/lib/libc++abi.dylib
     BASH_BIN=$UNPACK/bin/bash
     ZSH_BIN=$UNPACK/bin/zsh
-    SOURCE_DESC="CI tarball $TARBALL"
+    TOYBOX_BIN=$UNPACK/bin/toybox
+    TOYBOX_APPLETS=$UNPACK/share/toybox/applets.txt
+    # SOURCE_DESC is already set when this came from the unpacked fallback.
+    SOURCE_DESC=${SOURCE_DESC:-"CI tarball $TARBALL"}
 else
     DYLD=$LIBSYSTEM/usr/lib/dyld
     LIBSYSTEM_DYLIB=$LIBSYSTEM/usr/lib/libSystem.B.dylib
@@ -110,6 +134,12 @@ else
     LIBCXXABI_F=$LIBCXXABI/usr/lib/libc++abi.dylib
     BASH_BIN=$BASH/bin/bash
     ZSH_BIN=$ZSH/bin/zsh
+    # toybox is optional: an artifact built before it was added still stages a
+    # working bash, just without the utility applets.
+    if [ -n "${PD_TOYBOX:-}" ]; then
+        TOYBOX_BIN=$PD_TOYBOX/bin/toybox
+        TOYBOX_APPLETS=$PD_TOYBOX/applets.txt
+    fi
     SOURCE_DESC="PureDarwin store paths ($ENVFILE)"
 fi
 
@@ -121,6 +151,13 @@ for f in "$DYLD" "$LIBSYSTEM_DYLIB" "$LIBDYLD" \
         exit 1
     fi
 done
+
+# toybox is a nice-to-have toolbox, not a prerequisite for the shell: keep an
+# older artifact (or a hand-made one) usable and just say what is missing.
+if [ -n "${TOYBOX_BIN:-}" ] && { [ ! -f "$TOYBOX_BIN" ] || [ ! -f "$TOYBOX_APPLETS" ]; }; then
+    echo "==> no toybox applet set in this artifact; skipping the utilities" >&2
+    TOYBOX_BIN=
+fi
 
 echo "==> installing the Darwin userland from $SOURCE_DESC"
 
@@ -198,11 +235,41 @@ done
 install_file "$BASH_BIN" /bin/bash 0100755
 install_file "$ZSH_BIN" /bin/zsh 0100755
 
+# toybox: one multi-call binary, linked as every applet it was configured with
+# (ls, cat, grep, sed, find, tar, ...). PureDarwin's own images do the same.
+# The applet list comes from the artifact, so the set follows the build.
+if [ -n "${TOYBOX_BIN:-}" ]; then
+    install_file "$TOYBOX_BIN" /bin/toybox 0100755
+    {
+        echo "cd /bin"
+        while IFS= read -r applet; do
+            case "$applet" in
+                # Never shadow a real program that is already installed, and
+                # never link an applet over the multi-call binary itself.
+                ""|sh|bash|zsh|toybox|launchd|notifyd) continue ;;
+            esac
+            echo "rm $applet"
+            echo "symlink $applet toybox"
+        done < "$TOYBOX_APPLETS"
+    } | run_dbg
+fi
+
 # pearOS's launchd replaces the bootstrap pearinit as PID 1.
 install_file "$LAUNCHD" /sbin/launchd 0100755
+
+# The notification service launchd starts by default, when it was built.
+if [ -f "$NOTIFYD" ]; then
+    install_file "$NOTIFYD" /usr/sbin/notifyd 0100755
+fi
 
 echo
 echo "installed:"
 echo "  /usr/lib/dyld, /usr/lib/libSystem.B.dylib (+ compat names)"
 echo "  /bin/bash, /bin/zsh"
+if [ -n "${TOYBOX_BIN:-}" ]; then
+    echo "  /bin/toybox (+ one symlink per applet)"
+fi
 echo "  /sbin/launchd (pearOS d)"
+if [ -f "$NOTIFYD" ]; then
+    echo "  /usr/sbin/notifyd"
+fi

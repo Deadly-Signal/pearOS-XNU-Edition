@@ -139,11 +139,17 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       (`scripts/build-launchd.sh`); all 16 of `d`'s Darwin daemons build.
 - [x] Boot the real userland: dyld runs and resolves libSystem, libobjc and
       libc++/libc++abi, then loads launchd.
-- [ ] Fix launchd stopping after dyld sets the comm page (no banner, no panic;
-      the dynamic-bash control also stops there). The open issue.
-- [ ] Bring up the rest of `d`'s daemons once launchd serves look-ups.
-- [ ] Make launchd PID 1 on the real image; keep `pearinit` as the static
-      fallback until then.
+- [x] Fix launchd stopping after dyld sets the comm page: PID 1 had no open
+      file descriptors, so launchd's own log writes failed with `EBADF`. It now
+      opens `/dev/console` and `dup2`s it onto 0/1/2, answers `check_in2`, and
+      starts notifyd + `/bin/bash`. Verified by
+      `scripts/test-darwin-shell-qemu.sh` (interactive bash, builtins, exec).
+- [x] Give the real image a reproducible shell toolbox: the from-source CI
+      artifact carries PureDarwin's toybox plus its applet list, and the staging
+      script links the applets. Run the updated workflow once to confirm.
+- [ ] Bring up the rest of `d`'s daemons now that launchd serves look-ups.
+- [x] Make launchd PID 1 on the real image (it replaces `/sbin/launchd`);
+      `pearinit` stays as the static fallback in `build-rootfs.sh`.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).
 - [ ] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk.

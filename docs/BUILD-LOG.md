@@ -458,6 +458,37 @@ panic(cpu 0 ...): Process 1 exec of /sbin/launchd failed, errno 2 @kern_exec.c:8
 That is the next milestone (a userland on the mounted root), not a root-mount
 failure.
 
+## 2026-12-13 — SMP boot and the real Darwin shell
+
+### 1. SMP page fault in `processor_init()`
+
+With `-smp 2` the kernel faulted writing `processor_count` /
+`processor_list_tail` in `__DATA_CONST`: `machine_lockdown()` seals that
+segment during generic startup, while this platform registers its CPUs later,
+from IOKit. x86 lockdown now records the request atomically and applies
+`x86_64_protect_data_const()` once CPU initialization has also completed; the
+two events may arrive in either order and protection is applied exactly once.
+`ml_cpu_init_completed()` is idempotent because both the generic registration
+path and `PearCPU` report completion. Verified at `-smp 1, 2, 4, 8`; see
+[X86-CPU-BRINGUP.md](X86-CPU-BRINGUP.md).
+
+### 2. launchd reached `main` but looked stopped
+
+XNU starts PID 1 with no open descriptors, and launchd logged to fd 2, so every
+write failed with `EBADF` and the boot looked dead after dyld. launchd now opens
+`/dev/console` and `dup2`s it onto 0/1/2, answers the `check_in2` MIG call with
+a proper port descriptor, and counts its built-in job list instead of assuming a
+single entry. It starts `notifyd` and `/bin/bash`.
+
+`scripts/build-launchd.sh` now also builds `notifyd` (previously a one-off local
+binary), and `scripts/stage-darwin-userland.sh` installs both, plus toybox and
+its applet symlinks when the artifact carries them. `scripts/test-darwin-shell-qemu.sh`
+drives the real bash over the serial console and passes:
+
+```
+launchd -> dyld/libSystem -> bash -> input -> builtins -> exec
+```
+
 > Note: the kexts' own `kprintf()` logs are compiled out because the kernel
 > config sets `CONFIG_NO_KPRINTF_STRINGS`, which maps `kprintf()` to a no-op for
 > `KERNEL_PRIVATE` code. Building the kexts with that macro redefined to 0 does
