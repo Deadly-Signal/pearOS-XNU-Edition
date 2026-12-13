@@ -127,8 +127,11 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       [pearOS BSD](https://github.com/pearOS-bsd) userland where ABI-compatible.
 - [x] Get a real dyld + libSystem onto the image, taken from PureDarwin's
       binary cache rather than built (`scripts/fetch-puredarwin-userland.sh`).
-      **This is the approach from now on: substitute the prebuilt artifact.**
+      **Default approach: substitute the prebuilt artifact.**
       See `docs/DARWIN-USERLAND.md`.
+- [ ] Compile dyld/libSystem/bash/zsh from source in CI
+      (`.github/workflows/darwin-userland-source.yml`, pinned PureDarwin rev,
+      `--rebuild`). Feasibility verified; waiting on a successful run.
 - [x] Build pearOS's `launchd` from `pearOS-bsd/d` with our own toolchain
       (`scripts/build-launchd.sh`); all 16 of `d`'s Darwin daemons build.
 - [x] Boot the real userland: dyld runs and resolves libSystem, libobjc and

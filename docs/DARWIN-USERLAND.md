@@ -5,16 +5,21 @@ libSystem, and pearOS's own `launchd` — and what is verified and what is not.
 
 ## Where the binaries come from
 
-We do not build libSystem, dyld, libobjc, libc++ or the shells. They are
-Apple-licensed and a from-source build needs Nix and roughly 60 GB of disk.
+There are two paths, and both are supported:
 
-[PureDarwin](https://github.com/PureDarwin/PureDarwin) builds them from Apple's
-**open-source** trees (its own SDK is assembled from open headers) and publishes
-the results on its binary cache, `https://hydra.lab004.dev`. **Substituting a
-prebuilt artifact is a download of a few MB** and needs no 60 GB build.
+1. **Substitute the prebuilt artifact** (what a normal build does). A few MB.
+2. **Compile from source in CI** (`.github/workflows/darwin-userland-source.yml`).
+   Slower, but it proves the sources still build and gives us our own artifacts.
 
-That is the approach from now on: **take the PureDarwin artifact, do not build
-it**, unless we need to change a library itself.
+Either way the sources are **PureDarwin's**. [PureDarwin](https://github.com/PureDarwin/PureDarwin)
+builds them from Apple's **open-source** trees, and its SDK is assembled from
+open headers, so **no Apple SDK is downloaded or redistributed**. PureDarwin
+publishes the results on its binary cache, `https://hydra.lab004.dev`.
+
+The artifacts are **not** committed: they are Apple/PSL-licensed binaries, and
+both paths reproduce them.
+
+### Path 1: substitute (default)
 
 ```sh
 scripts/fetch-puredarwin-userland.sh   # download; writes build/darwin-pd/store-paths.env
@@ -25,10 +30,46 @@ scripts/stage-darwin-userland.sh       # install into the root image
 at `third_party/PureDarwin` (override with `PEAROS_PD_FLAKE`). Substitution is
 passed with `--option substituters` on the command line, because Nix ignores a
 `substituters` line in `nix.conf` for an untrusted user. A custom store
-(`PEAROS_NIX_STORE`) works and needs no root.
+(`PEAROS_NIX_STORE`) works and needs no root — but see the broken-symlink note
+under path 2 before using one for a from-source build.
 
-The artifacts are **not** committed: they are Apple/PSL-licensed binaries, and
-the fetch script reproduces them from the cache.
+### Path 2: compile from source in CI
+
+`.github/workflows/darwin-userland-source.yml` (manual or weekly) builds at a
+pinned PureDarwin revision, checks the outputs are x86_64 Mach-O, packages them
+as `darwin-userland-x86_64.tar.gz`, uploads the artifact and publishes a release.
+Then:
+
+```sh
+PEAROS_USERLAND_TARBALL=/path/to/darwin-userland-x86_64.tar.gz \
+  scripts/stage-darwin-userland.sh
+```
+
+The job uses `nix build --rebuild`, which compiles the derivation locally even
+when a cached output exists. Only the *dependencies* (LLVM, migcom, the SDK) come
+from the cache, so the components themselves are really built.
+
+**Feasibility, as measured rather than assumed:**
+
+- The SDK is a normal cache artifact (`puredarwin-oss-sdk-26.5`, 40 MB, built
+  from open headers), not an Apple download.
+- A real Apple libSystem source file (`libc/string/bcopy.c`) compiles to x86_64
+  Mach-O against that SDK with a stock clang. A source tree needs its own include
+  roots — `libplatform/private` supplies `platform/string.h`, and libc *generates*
+  `libc_private.h` — which PureDarwin's CMake already enumerates.
+- `ld64.lld -dylib -install_name ...` produces x86_64 dylibs, which is what
+  libSystem needs.
+- A from-source build of the whole tree is ~60 GB and hours; CI runs one
+  component set at a time and relies on the cache for the toolchain.
+
+What did **not** work locally, and why CI is unaffected:
+
+- GNU and GitHub tarball mirrors are unreachable from the development host, so a
+  dependency fetch timed out. Both caches have those tarballs, and CI has normal
+  network access.
+- An untrusted Nix user cannot substitute fixed-output derivations, and a custom
+  `--store` leaves the cross-toolchain's absolute `/nix/store/...` symlinks
+  dangling. CI runs as root with the default store, so neither applies.
 
 | Path in the image | What |
 | --- | --- |
