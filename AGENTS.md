@@ -19,7 +19,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Do not create multiple unnecessary/irrelevant docs.
 - README should be short and concise.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
-- Always keep `docs/` and `todo.md` updated.
+- Always keep `docs/`, GitHub Workflows and `todo.md` updated.
 - Only document what is actually relevant for us.
 - Use subagents (max 5) when needed for audit/implementations (general subagent). Using different worktrees is recommended if subagents are touching the same file.
 - Never include/commit or push this host-specific environment details, internal caveats, current machine limitations, credentials, local paths, or operational notes to this repo.

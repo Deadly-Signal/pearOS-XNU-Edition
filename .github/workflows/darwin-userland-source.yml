@@ -53,6 +53,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The flake takes `corecrypto-src` from ./external/corecrypto, which is a
+      # git submodule. Without it the native-ld build fails at configure with
+      # "include could not find ... corecrypto-src/pd/host-static.cmake".
+      - name: Check out the flake
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none \
+            "https://github.com/PureDarwin/PureDarwin" third_party/PureDarwin
+          git -C third_party/PureDarwin checkout "$PUREDARWIN_REV"
+          git -C third_party/PureDarwin submodule update --init --recursive --depth 1
+
       # The runner has ~14 GB free; a from-source userland needs more.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -84,7 +95,7 @@ jobs:
           : > /tmp/all.paths
           for a in $ATTRS; do
             nix build -L --no-link --print-out-paths \
-              "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#$a" >> /tmp/all.paths
+              "$PWD/third_party/PureDarwin#$a" >> /tmp/all.paths
           done
           sort -u /tmp/all.paths -o /tmp/all.paths
           cat /tmp/all.paths
@@ -107,7 +118,7 @@ jobs:
           for a in $ATTRS; do
             echo "==> compiling $a"
             nix build -L --no-link --option substituters '' --print-out-paths \
-              "github:PureDarwin/PureDarwin/$PUREDARWIN_REV#$a" | tee -a /tmp/built.paths
+              "$PWD/third_party/PureDarwin#$a" | tee -a /tmp/built.paths
           done
           test -s /tmp/built.paths
           cat /tmp/built.paths
