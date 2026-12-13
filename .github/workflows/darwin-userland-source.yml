@@ -100,24 +100,18 @@ jobs:
           sort -u /tmp/all.paths -o /tmp/all.paths
           cat /tmp/all.paths
 
-      # Phase 2: the components must now be compiled here. Deleting their
-      # outputs and disabling substitution leaves building the derivation as the
-      # only way to get them back. Their inputs are already valid in the store,
-      # so nothing else is rebuilt.
-      - name: Drop the prebuilt outputs
-        run: |
-          set -euo pipefail
-          while read -r p; do
-            nix store delete "$p"
-          done < /tmp/all.paths
-
+      # Phase 2: `--rebuild` builds the derivation locally and compares it with
+      # the output phase 1 put there, which is exactly "compile from source and
+      # check that the result matches". Disabling substitution outright does not
+      # work: nixpkgs' bootstrap sources (stage0-posix and friends) exist only as
+      # cache artifacts and cannot be built from nothing here.
       - name: Compile everything from source
         run: |
           set -euo pipefail
           : > /tmp/built.paths
           for a in $ATTRS; do
             echo "==> compiling $a"
-            nix build -L --no-link --option substituters '' --print-out-paths \
+            nix build -L --rebuild --no-link --print-out-paths \
               "$PWD/third_party/PureDarwin#$a" | tee -a /tmp/built.paths
           done
           test -s /tmp/built.paths
