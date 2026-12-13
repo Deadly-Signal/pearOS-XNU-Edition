@@ -125,9 +125,19 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Write the userspace ABI strategy: reuse open Darwin components
       (dyld, libSystem, libdispatch, libobjc, libc++) and the
       [pearOS BSD](https://github.com/pearOS-bsd) userland where ABI-compatible.
-- [ ] Build dyld and the base runtime libraries for x86_64 Darwin.
-- [ ] Bring up a real `launchd` as PID 1 (needs libSystem, dyld and XPC) to
-      replace the bootstrap `pearinit`.
+- [x] Get a real dyld + libSystem onto the image, taken from PureDarwin's
+      binary cache rather than built (`scripts/fetch-puredarwin-userland.sh`).
+      **This is the approach from now on: substitute the prebuilt artifact.**
+      See `docs/DARWIN-USERLAND.md`.
+- [x] Build pearOS's `launchd` from `pearOS-bsd/d` with our own toolchain
+      (`scripts/build-launchd.sh`); all 16 of `d`'s Darwin daemons build.
+- [x] Boot the real userland: dyld runs and resolves libSystem, libobjc and
+      libc++/libc++abi, then loads launchd.
+- [ ] Fix launchd stopping after dyld sets the comm page (no banner, no panic;
+      the dynamic-bash control also stops there). The open issue.
+- [ ] Bring up the rest of `d`'s daemons once launchd serves look-ups.
+- [ ] Make launchd PID 1 on the real image; keep `pearinit` as the static
+      fallback until then.
 - [ ] Bring up the pearOS package tooling (`pkgbuild` / package-repo format).
 - [ ] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk.

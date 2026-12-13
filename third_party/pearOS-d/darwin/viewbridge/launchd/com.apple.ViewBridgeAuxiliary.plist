@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ViewBridgeAuxiliary (github.com/pearOS-bsd/d, darwin/viewbridge): the XPC service of ViewBridge.framework (XPCServices/ViewBridgeAuxiliary.xpc, bundle identifier
+     com.apple.ViewBridgeAuxiliary, XPCService ServiceType User, RunLoopType NSRunLoop) through which a view service (QuickLookUIService, the open and save panel service,
+     the text-input services) and its host find each other: both ask it for the endpoints of the shared listeners 'HostCallsAuxiliary' and 'ClientCallsAuxiliary'.
+     The program is Apple's own, from the Mac's files (macdeps).  The launchd of d has no registry of XPC bundles: the bundle identifier is the name of a job whose
+     program is the bundle's.  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.ViewBridgeAuxiliary</string>
+	<key>Program</key>
+	<string>/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/XPCServices/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/XPCServices/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.ViewBridgeAuxiliary</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>RunLoopType</key>
+		<string>NSRunLoop</string>
+		<key>ServiceType</key>
+		<string>User</string>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/ViewBridgeAuxiliary.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/ViewBridgeAuxiliary.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>

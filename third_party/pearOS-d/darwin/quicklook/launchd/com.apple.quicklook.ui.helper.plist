@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The job of the Mac's /System/Library/LaunchAgents/com.apple.quicklook.ui.helper.plist (github.com/pearOS-bsd/d, darwin/quicklook): QuickLookUIHelper
+     (QuickLookUI.framework/Resources/QuickLookUIHelper.app, Apple's own program from the Mac's files), the helper that keeps the panel's state for all clients.
+     Same label, program and Mach services (.active is hidden until the helper checks in).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.quicklook.ui.helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/Quartz.framework/Frameworks/QuickLookUI.framework/Resources/QuickLookUIHelper.app/Contents/MacOS/QuickLookUIHelper</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.quicklook.ui.helper</key>
+		<true/>
+		<key>com.apple.quicklook.ui.helper.active</key>
+		<dict>
+			<key>HideUntilCheckIn</key>
+			<true/>
+			<key>ResetAtClose</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>StandardErrorPath</key>
+	<string>/tmp/QuickLookUIHelper.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/QuickLookUIHelper.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>

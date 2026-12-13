@@ -24,6 +24,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Use subagents (max 5) when needed for audit/implementations (general subagent). Using different worktrees is recommended if subagents are touching the same file.
 - Never include/commit or push this host-specific environment details, internal caveats, current machine limitations, credentials, local paths, or operational notes to this repo.
 - Always redirect logs to a log file in `/tmp` for long running commands.
+- `/var/tmp` and any other temp files should be cleaned up when done.
 - Always prefer things to be auto-growable over fixed values whenever possible.
 - Default filesystem: `ext4`.
 - Most things (e.g, drivers) might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.

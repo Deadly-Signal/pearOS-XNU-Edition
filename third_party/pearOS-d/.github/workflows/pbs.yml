@@ -1,0 +1,34 @@
+name: pbs
+on:
+  push:
+    paths: ['darwin/pbs/**', 'darwin/common/**', '.github/workflows/pbs.yml']
+  pull_request:
+    paths: ['darwin/pbs/**', 'darwin/common/**', '.github/workflows/pbs.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build pbs
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/pbs/build.sh out
+      - name: Check the binary, the job and the test
+        run: |
+          OD=$(ls /usr/lib/llvm-*/bin/llvm-objdump | tail -1)
+          file out/pbs | grep -q 'Mach-O 64-bit x86_64 executable'
+          $OD --macho --dylibs-used out/pbs | grep -q 'Foundation'
+          # the wire names of Apple's pbs (docs/development/FINDER-PARITY.md, darwin/pbs/README.md)
+          for s in com.apple.pbs.fetch_services get_and_update_services_plist get_services_plist localizations debug_output NSRunningFromLaunchd \
+                   com.apple.nsservicescache.plist NSServicesBuildVersion CFVendedServices com.apple.NSServicesRestrictions.plist \
+                   'user.uid.%lu.com.apple.nsservices.seed' com.apple.LaunchServices.DatabaseChange; do
+            strings out/pbs | grep -qF -- "$s" || { echo "missing: $s"; exit 1; }
+          done
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/pbs/launchd/com.apple.pbs.plist','rb')); assert d['Label']=='com.apple.pbs' and 'com.apple.pbs.fetch_services' in d['MachServices'] and d['EnvironmentVariables']['NSRunningFromLaunchd']=='1'"
+          python3 -m py_compile darwin/pbs/test/check.py
+          sh -n darwin/pbs/test/unit.sh

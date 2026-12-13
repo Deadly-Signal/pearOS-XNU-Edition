@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The job of the Mac's /System/Library/LaunchAgents/com.apple.quicklook.plist (github.com/pearOS-bsd/d, darwin/quicklook): quicklookd, the daemon behind
+     QuickLook.framework (QuickLook.framework/Resources/quicklookd.app, Apple's own program from the Mac's files).  Same label, program and Mach services
+     (com.apple.quicklook, com.apple.quicklookd.xpc).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.quicklook</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/QuickLook.framework/Resources/quicklookd.app/Contents/MacOS/quicklookd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.quicklook</key>
+		<true/>
+		<key>com.apple.quicklookd.xpc</key>
+		<true/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>StandardErrorPath</key>
+	<string>/tmp/quicklookd.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/quicklookd.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>

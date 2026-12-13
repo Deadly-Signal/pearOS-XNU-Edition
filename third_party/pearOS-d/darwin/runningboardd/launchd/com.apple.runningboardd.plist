@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- the job of the Mac's /System/Library/LaunchDaemons/com.apple.runningboardd.plist (Label, MachServices, RunAtLoad false: started at the first look-up) -->
+	<key>Label</key><string>com.apple.runningboardd</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.runningboard</key><true/>
+		<key>com.apple.runningboard.resource_notify</key><true/>
+	</dict>
+	<key>ProgramArguments</key><array><string>/usr/libexec/pearos/runningboardd</string></array>
+	<key>RunAtLoad</key><false/>
+	<key>ThrottleInterval</key><integer>1</integer>
+	<key>StandardErrorPath</key><string>/var/log/runningboardd.log</string>
+</dict>
+</plist>

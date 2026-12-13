@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The pasteboard server: the job of the Mac's /System/Library/LaunchAgents/com.apple.pboard.plist.  The program is Apple's own /usr/libexec/pboard (a 29 KB
+     program that runs CoreFoundation's _CFGeneralPasteboardStore / _CFDragPasteboardStore from the shared cache), taken from the owner's Mac by macdeps
+     (system-resources.sh) and installed by iso's rc script wsbsd_macdeps as /tmp/big/pboard.  Run as the console user (@USER@).  When the program is not there,
+     lsd-stub answers "com.apple.pasteboard.1" with the one reply it knows (the answer to "create"), which is enough for HIToolbox's input source cache but not for
+     NSPasteboard, NSDraggingSession or copy and paste. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.pboard</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/tmp/big/pboard</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.pasteboard.1</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnableTransactions</key>
+	<true/>
+</dict>
+</plist>

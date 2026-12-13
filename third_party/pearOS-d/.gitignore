@@ -1,0 +1,8 @@
+# Build output of the vendored daemons (scripts/build-launchd.sh writes to
+# build/darwin, but d's own darwin/build.sh puts objects next to the sources).
+*.o
+darwin/launchd/launchd
+darwin/notifyd/notifyd
+darwin/wsbridge/wsbridge
+darwin/launchd/lookuptest
+out/

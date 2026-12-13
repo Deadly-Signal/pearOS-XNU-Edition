@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The job of the Mac's /System/Library/LaunchAgents/com.apple.quicklook.ThumbnailsAgent.plist (github.com/pearOS-bsd/d, darwin/quicklook): the thumbnail agent of
+     QuickLookThumbnailing.framework (Support/com.apple.quicklook.ThumbnailsAgent, Apple's own program from the Mac's files).  Same label, program and Mach services; its
+     LaunchEvents (distnoted EmptyTrash / DeleteImmediately, the xpc.activity cleanup) are not read by the launchd of d.  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.quicklook.ThumbnailsAgent</string>
+	<key>Program</key>
+	<string>/System/Library/Frameworks/QuickLookThumbnailing.framework/Support/com.apple.quicklook.ThumbnailsAgent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/QuickLookThumbnailing.framework/Support/com.apple.quicklook.ThumbnailsAgent</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.quicklook.ThumbnailsAgent</key>
+		<true/>
+		<key>com.apple.quicklook.ThumbnailsAgent.CacheDelete</key>
+		<true/>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/ThumbnailsAgent.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/ThumbnailsAgent.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>

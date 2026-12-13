@@ -1,0 +1,24 @@
+name: launchd
+on:
+  push:
+    paths: ['darwin/launchd/**', '.github/workflows/launchd.yml']
+  pull_request:
+    paths: ['darwin/launchd/**', '.github/workflows/launchd.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build launchd and lookuptest (Mach-O programs, cross compiled)
+        run: |
+          cd darwin/launchd
+          make CC=clang LD=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1) launchd lookuptest
+          file launchd lookuptest | grep -c 'Mach-O 64-bit x86_64 executable' | grep -qx 2
+      - name: One instance per job label (the guard is in the source, the test script is valid)
+        run: |
+          # the run-time test (darwin/launchd/test/one-instance.sh) needs a pearOS system with the desktop up: it is run on the ISO test VM (README.md, "One instance per job")
+          sh -n darwin/launchd/test/one-instance.sh
+          grep -q 'runs already' darwin/launchd/launchd.c
+          grep -q 'no second instance' darwin/launchd/launchd.c

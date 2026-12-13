@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- QuickLookUIService (github.com/pearOS-bsd/d, darwin/quicklook): the view service that draws the preview of QLPreviewPanel (QuickLookUI.framework/XPCServices,
+     an NSViewServiceApplication: ViewBridge + remote layer hosting).  On the Mac the XPC service of the framework is found by its bundle identifier: libxpc's
+     xpc_connection_create("com.apple.quicklook.QuickLookUIService") sends launchd the request 0x324 with type 5 (an XPC service of a bundle, not a Mach service) and
+     the Finder's pid as the handle; launchd starts the program from the bundle as the user (XPC_SERVICE_NAME = the bundle identifier, JoinExistingSession).  The launchd
+     of d has no bundle registry: this job gives the bundle identifier as a name with the program of the bundle.  The program is the real one, from the Mac's files
+     (macdeps).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.quicklook.QuickLookUIService</string>
+	<key>Program</key>
+	<string>/System/Library/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.quicklook.QuickLookUIService</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>JoinExistingSession</key>
+		<true/>
+		<key>RunLoopType</key>
+		<string>_NSApplicationMain</string>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/QuickLookUIService.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/QuickLookUIService.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>

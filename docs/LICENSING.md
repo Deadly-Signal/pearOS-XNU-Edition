@@ -15,6 +15,7 @@ components under their own terms.
 | `third_party/trustcache/` | **APSL 2.0** | XNU's `EXTERNAL_HEADERS/TrustCache` from Apple, needed by the kernel build. |
 | `third_party/IOStorageFamily/` | **APSL 2.0** | Apple's I/O Kit storage family (`IOStorageFamily-337.100.1`), built as a booter kext. See its `APPLE_LICENSE`. |
 | `third_party/puredarwin-ext4/` | **BSD-2-Clause** | PureDarwin's ext4 kext, built as a booter kext. See its `LICENSE.txt`. |
+| `third_party/pearOS-d/` | **BSD-2-Clause** | pearOS's daemons (launchd and friends), vendored without history. See its `LICENSE` and `README.pearos.md`. |
 | `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces (and `TargetConditionals.h`) with no open-source release. |
 | `src/pearboot/` Rust crate `r-efi` 5.3.0 | **MIT OR Apache-2.0 OR LGPL-2.1-or-later** | UEFI protocol/table definitions only; pinned in `Cargo.lock`. pearBoot is MIT. |
 
@@ -48,6 +49,12 @@ The repository, release images and CI artifacts must not contain:
 `macdeps`-style scripts may copy files from a user's own Mac for local
 experimentation, but those files must stay local and uncommitted. Builds must
 work from open components; a user-supplied disk is optional.
+
+The real userland follows the same rule. dyld, libSystem, libobjc, libc++ and
+the shells are Apple-licensed and are **not** committed:
+`scripts/fetch-puredarwin-userland.sh` substitutes them from PureDarwin's binary
+cache into the root image at build time. What is committed is the script and the
+store-path record, so the image is reproducible without shipping Apple binaries.
 
 ## Third-party components
 

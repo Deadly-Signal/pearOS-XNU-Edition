@@ -89,8 +89,7 @@ See [docs/PEARBOOT.md](docs/PEARBOOT.md). Boot it under OVMF with
 
 The image carries a static bootstrap userland: `pearinit` as PID 1
 (`/sbin/launchd`) and `pearsh` (`/bin/sh`), both dependency-free `no_std` Rust
-Mach-O binaries that issue Darwin syscalls directly, since there is no dyld or
-libSystem yet.
+Mach-O binaries that issue Darwin syscalls directly.
 
 ```sh
 ./scripts/build-userland.sh      # build/userspace/bin/{launchd,sh}
@@ -98,6 +97,24 @@ libSystem yet.
 ```
 
 See [docs/USERSPACE.md](docs/USERSPACE.md).
+
+### Real Darwin userland
+
+The real stack is staged on top: dyld, libSystem, libobjc, libc++/libc++abi and
+the bash/zsh shells are **substituted from PureDarwin's binary cache** (a few MB,
+not a from-source build), and `/sbin/launchd` is pearOS's own launchd from
+[pearOS-bsd/d](https://github.com/pearOS-bsd/d).
+
+```sh
+./scripts/fetch-puredarwin-userland.sh   # download dyld/libSystem/shells
+./scripts/build-launchd.sh               # pearOS launchd (clang + ld64.lld)
+./scripts/stage-darwin-userland.sh       # install into the root image
+./scripts/boot-serial-test.py            # boot and log the serial console
+```
+
+dyld runs, resolves libSystem/libobjc/libc++ and loads launchd; launchd then
+stops after the comm page — see [docs/DARWIN-USERLAND.md](docs/DARWIN-USERLAND.md)
+for the state and the open issue.
 
 ## Documentation
 

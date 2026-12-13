@@ -97,6 +97,7 @@ ROOTFS_DIRS=(
     usr
     usr/bin
     usr/lib
+    usr/lib/system
     usr/sbin
     var
     var/log

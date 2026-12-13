@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The job of the Mac's /System/Library/LaunchDaemons/com.apple.diskarbitrationd.plist (label, service, KeepAlive); the launchd of d reads it from /usr/libexec/pearos/jobs. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.diskarbitrationd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/diskarbitrationd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.DiskArbitration.diskarbitrationd</key>
+		<true/>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/var/log/diskarbitrationd.err</string>
+</dict>
+</plist>
