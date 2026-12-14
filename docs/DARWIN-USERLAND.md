@@ -213,21 +213,27 @@ default job was silently skipped. It now counts the list.
 ## Testing
 
 ```sh
+scripts/build-userland.sh                # static bootstrap tools, including pearmount
 scripts/build-rootfs.sh --force          # image with the bootstrap userland
 scripts/fetch-puredarwin-userland.sh     # real libSystem/dyld/shells (download)
 scripts/build-launchd.sh --force         # pearOS launchd + notifyd
 scripts/build-pearos-daemons.sh --force  # distnoted, opendirectoryd, ...
 scripts/stage-darwin-userland.sh         # replace the bootstrap binaries
+scripts/build-kexts.sh --only PearVirtIO --force  # rebuild storage/network driver
 scripts/build-pearboot.sh                # embed kernel + image
 scripts/test-darwin-shell-qemu.sh --toybox --services  # drive bash + daemons
 ```
 
-`scripts/test-darwin-shell-qemu.sh` connects QEMU's serial port to a Unix
-socket, boots the real userland and asserts the whole path with `expect`:
+The shell test needs `expect`, `nc`, Rust, QEMU with OVMF, and `e2fsprogs`
+(`mkfs.ext2` and `debugfs`). It connects QEMU's serial port to a Unix socket:
 launchd serves the bootstrap port, starts the console shell, the shell has its
 login environment and runs builtins, a failing command leaves it alive, an
 external `/bin/bash -c` returns to the prompt, and `exit` makes launchd start
-the shell again. With `--toybox` it drives the toybox applets, and with
+the shell again. Commands print an exit-status marker assembled at runtime so
+the serial input echo cannot satisfy a command assertion. The test also mounts
+the disposable VirtIO disk with `/sbin/pearmount`, reads and writes files,
+unmounts it, and checks the host image and QEMU's flush count. With `--toybox`
+it drives the toybox applets, and with
 `--services` it uses `lookuptest` to start and check in `opendirectoryd`.
 
 `scripts/boot-serial-test.py` logs the whole serial console to a file and stops

@@ -1,45 +1,48 @@
 /* SPDX-License-Identifier: MIT
  *
- * Modern VirtIO PCI block driver on the shared split-ring transport.
+ * VirtIO block device adapted to IOStorageFamily.
  *
- * Supports read, write and flush requests against a real virtio-blk device. At
- * boot it runs a self-test: read sector 0 (MBR signature), write a marker to a
- * high sector, flush it to the host, read it back and compare. That covers the
- * three request types a filesystem needs, and the read-back proves the write
- * actually reached QEMU's backing store.
+ * `PearVirtIOBlock` is the IOKit `IOBlockStorageDevice` provider: it owns the
+ * virtio-blk request queue and answers the storage stack's `doAsyncReadWrite`,
+ * size and write-protection queries. IOStorageFamily's existing
+ * `IOBlockStorageDriver` matches this provider and publishes the `IOMedia` that
+ * a filesystem (ext4 here) mounts.
  *
- * The request ring is reused synchronously with monotonically advancing
- * available/used indices; the device owns the used index, so it must never be
- * reset between requests.
+ * The request path is synchronous internally (the split-ring transport has no
+ * interrupt source yet). Accepted requests invoke the storage completion once,
+ * outside the queue lock so that IOStorageFamily can submit another request.
  */
-#include <libkern/libkern.h>
-#include <IOKit/IODeviceMemory.h>
-#include <IOKit/IOLib.h>
-#include <IOKit/IOService.h>
-#include <stdint.h>
-#include <string.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/storage/IOBlockStorageDevice.h>
 #include "virtio_common.h"
 
 using namespace pearvirtio;
 
-#define super IOService
+#define super IOBlockStorageDevice
 
 static constexpr uint64_t kFeatureVersion1 = 1ULL << 32;
+static constexpr uint64_t kFeatureReadOnly = 1ULL << 5;
+static constexpr uint64_t kFeatureFlush = 1ULL << 9;
+static constexpr uintptr_t kPCIBusMaster = 1U << 2;
+static constexpr uint16_t kAvailNoInterrupt = 1;
 static constexpr uint16_t kQueueSize = 8;
 static constexpr uint32_t kSectorSize = 512;
-/* A request payload has to fit one DMA page, one descriptor. */
 static constexpr uint32_t kMaxTransfer = 4096;
 
-/* virtio_blk request types. */
 enum : uint32_t {
 	kBlkRequestIn = 0,
 	kBlkRequestOut = 1,
 	kBlkRequestFlush = 4,
 };
 
-/* Device-specific config offsets. */
 enum : uint32_t {
 	kBlkConfigCapacity = 0,
+};
+
+enum : uint8_t {
+	kBlkStatusOk = 0,
+	kBlkStatusIOError = 1,
+	kBlkStatusUnsupported = 2,
 };
 
 struct VirtioBlkRequest {
@@ -48,30 +51,59 @@ struct VirtioBlkRequest {
 	uint64_t sector;
 };
 
-class PearVirtIOBlock : public IOService {
+class PearVirtIOBlock : public IOBlockStorageDevice {
 	OSDeclareDefaultStructors(PearVirtIOBlock);
 
 	Transport fTransport;
 	SplitQueue fQueue;
 	DmaPage fHeaderPage;
 	DmaPage fDataPage;
+	IOLock *fRequestLock;
+	uint64_t fFeatures;
 	uint64_t fCapacitySectors;
-	uint16_t fAvailIndex;
-	uint16_t fUsedSeen;
+	uint16_t fQueueIndex;
+	bool fOnline;
+	bool fDMAExposed;
 
-	/* Read, write or flush `length` bytes at `sector`. */
 	IOReturn performRequest(uint32_t type, uint64_t sector, uint32_t length);
-	IOReturn waitForUsed(uint8_t *statusOut);
-	bool selfTest();
+	IOReturn multiTransfer(IOMemoryDescriptor *buffer, UInt64 block,
+	    UInt64 length, uint32_t type, UInt64 *transferred);
+	IOReturn flush();
+	bool bringUpTransport(IOService *provider);
+	void tearDown(IOService *provider);
 
 public:
 	virtual bool init(OSDictionary *dictionary = NULL) override;
 	virtual bool start(IOService *provider) override;
 	virtual void stop(IOService *provider) override;
 	virtual void free(void) override;
+
+	/* IOBlockStorageDevice */
+	virtual IOReturn doEjectMedia(void) override;
+	virtual IOReturn doFormatMedia(UInt64 byteCapacity) override;
+	virtual UInt32 doGetFormatCapacities(UInt64 *capacities,
+	    UInt32 capacitiesMaxCount) const override;
+	virtual IOReturn doSynchronizeCache(void) override;
+	virtual IOReturn reportBlockSize(UInt64 *blockSize) override;
+	virtual IOReturn reportEjectability(bool *isEjectable) override;
+	virtual IOReturn reportMaxValidBlock(UInt64 *maxBlock) override;
+	virtual IOReturn reportMediaState(bool *mediaPresent,
+	    bool *changedState = 0) override;
+	virtual IOReturn reportPollRequirements(bool *pollRequired,
+	    bool *pollIsExpensive) override;
+	virtual IOReturn reportRemovability(bool *isRemovable) override;
+	virtual IOReturn reportWriteProtection(bool *isWriteProtected) override;
+	virtual IOReturn getWriteCacheState(bool *enabled) override;
+	virtual char *getVendorString(void) override;
+	virtual char *getProductString(void) override;
+	virtual char *getRevisionString(void) override;
+	virtual char *getAdditionalDeviceInfoString(void) override;
+	virtual IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer,
+	    UInt64 block, UInt64 nblks, IOStorageAttributes *attributes,
+	    IOStorageCompletion *completion) override;
 };
 
-OSDefineMetaClassAndStructors(PearVirtIOBlock, IOService);
+OSDefineMetaClassAndStructors(PearVirtIOBlock, IOBlockStorageDevice);
 
 bool
 PearVirtIOBlock::init(OSDictionary *dictionary)
@@ -82,20 +114,98 @@ PearVirtIOBlock::init(OSDictionary *dictionary)
 	fQueue = {};
 	fHeaderPage = {};
 	fDataPage = {};
+	fRequestLock = IOLockAlloc();
+	fFeatures = 0;
 	fCapacitySectors = 0;
-	fAvailIndex = 0;
-	fUsedSeen = 0;
-	return true;
+	fQueueIndex = 0;
+	fOnline = false;
+	fDMAExposed = false;
+	return fRequestLock != NULL;
+}
+
+bool
+PearVirtIOBlock::bringUpTransport(IOService *provider)
+{
+	if (!fTransport.probe(provider) || !fTransport.reset()) {
+		return false;
+	}
+	volatile uint8_t *common = fTransport.common();
+	common[kCommonDeviceStatus] = kStatusAcknowledge;
+	__asm__ volatile("" ::: "memory");
+	common[kCommonDeviceStatus] = kStatusAcknowledge | kStatusDriver;
+	__asm__ volatile("" ::: "memory");
+
+	if (!fTransport.negotiate(kFeatureVersion1 | kFeatureReadOnly | kFeatureFlush,
+	    kFeatureVersion1, &fFeatures)) {
+		return fTransport.fail("block feature negotiation failed");
+	}
+	if (!fTransport.featuresOk()) {
+		return false;
+	}
+	if (read16(common, kCommonNumQueues) < 1 ||
+	    fTransport.deviceConfigLength() < 8) {
+		return fTransport.fail("block config or request queue is unavailable");
+	}
+	uint8_t capacity[8] = {};
+	if (!fTransport.readDeviceConfig(kBlkConfigCapacity, capacity,
+	    sizeof(capacity))) {
+		return fTransport.fail("block capacity is unavailable");
+	}
+	for (unsigned int index = 0; index < 8; ++index) {
+		fCapacitySectors |= (uint64_t)capacity[index] << (index * 8);
+	}
+	if (fCapacitySectors == 0 ||
+	    fCapacitySectors > UINT64_MAX / kSectorSize ||
+	    !fTransport.allocateQueue(0, &fQueue, kQueueSize) ||
+	    !fTransport.allocatePage(&fHeaderPage) ||
+	    !fTransport.allocatePage(&fDataPage) ||
+	    !fTransport.configureQueue(0, &fQueue)) {
+		return fTransport.fail("block queue setup failed");
+	}
+	/* Completion is polled until the PCI provider can route interrupts. */
+	write16(fQueue.ring.bytes, fQueue.availableOffset, kAvailNoInterrupt);
+	fTransport.synchronize(true);
+
+	fDMAExposed = true;
+	uint32_t command;
+	if (provider->callPlatformFunction("PearPCIUpdateCommand", false,
+	    (void *)kPCIBusMaster, NULL, NULL, NULL) !=
+	    kIOReturnSuccess || !readConfigDword(provider, 0x04, &command) ||
+	    (command & kPCIBusMaster) == 0) {
+		return fTransport.fail("PCI owner could not enable block DMA");
+	}
+	return fTransport.driverOk();
+}
+
+void
+PearVirtIOBlock::tearDown(IOService *provider)
+{
+	fOnline = false;
+	const bool reset = fTransport.reset();
+	if (fDMAExposed && provider &&
+	    provider->callPlatformFunction("PearPCIUpdateCommand", false,
+	    NULL, (void *)kPCIBusMaster, NULL, NULL) != kIOReturnSuccess) {
+		IOLog("PearVirtIOBlock: could not clear PCI bus mastering\n");
+	}
+	if (reset || !fDMAExposed) {
+		fTransport.release();
+		fDMAExposed = false;
+	} else {
+		/* Clearing bus mastering alone cannot retire an in-flight transaction. */
+		IOLog("PearVirtIOBlock: reset unconfirmed, keeping DMA mappings pinned\n");
+	}
 }
 
 IOReturn
 PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 {
-	if (length > kMaxTransfer || sector >= fCapacitySectors ||
-	    (type != kBlkRequestFlush &&
-	    (length == 0 || length % kSectorSize != 0 ||
-	    sector + length / kSectorSize > fCapacitySectors))) {
-		return kIOReturnBadArgument;
+	if (!fOnline) {
+		return kIOReturnOffline;
+	}
+	volatile uint8_t *common = fTransport.common();
+	if (common[kCommonDeviceStatus] & kStatusDeviceNeedsReset) {
+		tearDown(getProvider());
+		return kIOReturnOffline;
 	}
 
 	/*
@@ -107,40 +217,33 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 	header->type = type;
 	header->reserved = 0;
 	header->sector = sector;
-	uint8_t *status = fHeaderPage.bytes + 16;
+	constexpr uint32_t kStatusOffset = sizeof(VirtioBlkRequest);
+	volatile uint8_t *status = fHeaderPage.bytes + kStatusOffset;
 	*status = 0xFF;
 
 	/*
-	 * Each request gets its own descriptor slots. QEMU retires a chain by its
-	 * head id, and reusing one fixed head for successive synchronous requests
-	 * leaves the device tracking a stale chain, so later requests never
-	 * complete. Three descriptors per request and a ring of eight therefore allow
-	 * two in-flight slots; this driver is strictly serial, so a rotating pair of
-	 * chains is enough.
+	 * The lock keeps one chain in flight. Once it appears in the used
+	 * ring, those descriptors and both DMA pages belong to the driver again.
 	 */
-	VirtQueueDescriptor *descriptors = (VirtQueueDescriptor *)fQueue.ring.bytes;
-	const uint16_t chain = (uint16_t)((fAvailIndex & 1U) * 3U);
-	VirtQueueDescriptor *head = &descriptors[chain];
+	VirtQueueDescriptor *head = (VirtQueueDescriptor *)fQueue.ring.bytes;
 
 	head[0].address = fHeaderPage.iova;
 	head[0].length = sizeof(VirtioBlkRequest);
 	head[0].flags = kDescriptorNext;
-	head[0].next = (uint16_t)(chain + 1);
+	head[0].next = 1;
 
 	if (type == kBlkRequestFlush) {
-		/* A flush carries no data descriptor; chain header straight to status. */
-		head[1].address = fHeaderPage.iova + 16;
+		head[1].address = fHeaderPage.iova + kStatusOffset;
 		head[1].length = 1;
 		head[1].flags = kDescriptorWrite;
 		head[1].next = 0;
 	} else {
 		head[1].address = fDataPage.iova;
 		head[1].length = length;
-		/* Device-writable only for reads, and it always chains to status. */
 		head[1].flags = (uint16_t)(kDescriptorNext |
 		    (type == kBlkRequestIn ? kDescriptorWrite : 0));
-		head[1].next = (uint16_t)(chain + 2);
-		head[2].address = fHeaderPage.iova + 16;
+		head[1].next = 2;
+		head[2].address = fHeaderPage.iova + kStatusOffset;
 		head[2].length = 1;
 		head[2].flags = kDescriptorWrite;
 		head[2].next = 0;
@@ -150,174 +253,281 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 	    (uint16_t *)(fQueue.ring.bytes + fQueue.availableOffset + 4);
 	volatile uint16_t *availableIndex =
 	    (volatile uint16_t *)(fQueue.ring.bytes + fQueue.availableOffset + 2);
-	availableRing[fAvailIndex % fQueue.size] = chain;
+	const uint16_t slot = fQueueIndex % fQueue.size;
+	availableRing[slot] = 0;
 	__asm__ volatile("" ::: "memory");
-	*availableIndex = (uint16_t)(fAvailIndex + 1);
+	*availableIndex = ++fQueueIndex;
 	fTransport.synchronize(true);
 	fTransport.notifyQueue(0, &fQueue);
+
+	const volatile uint16_t *used =
+	    (volatile uint16_t *)(fQueue.ring.bytes + fQueue.usedOffset + 2);
+	const volatile VirtQueueUsedElement *elements =
+	    (volatile VirtQueueUsedElement *)(fQueue.ring.bytes + fQueue.usedOffset + 4);
+	const uint32_t expected = type == kBlkRequestIn ? length + 1 : 1;
+	for (unsigned int attempt = 0; attempt < 5000; ++attempt) {
+		fTransport.synchronize(false);
+		if (common[kCommonDeviceStatus] & kStatusDeviceNeedsReset) {
+			tearDown(getProvider());
+			return kIOReturnOffline;
+		}
+		const uint16_t usedIndex = *used;
+		if (usedIndex == fQueueIndex) {
+			/* On x86, the used-index load precedes the device's data/status loads. */
+			__asm__ volatile("" ::: "memory");
+			const uint32_t written = elements[slot].length;
+			if (elements[slot].id != 0 || written == 0 || written > expected) {
+				break;
+			}
+			switch (*status) {
+			case kBlkStatusOk:
+				return written == expected ? kIOReturnSuccess : kIOReturnUnderrun;
+			case kBlkStatusIOError:
+				return kIOReturnIOError;
+			case kBlkStatusUnsupported:
+				return kIOReturnUnsupported;
+			default:
+				break;
+			}
+			break;
+		}
+		if (usedIndex != (uint16_t)(fQueueIndex - 1)) {
+			break;
+		}
+		IOSleep(1);
+	}
+	/* Never reuse pages if the device may still own the pending request. */
+	const IOReturn result = *used == (uint16_t)(fQueueIndex - 1)
+	    ? kIOReturnTimeout : kIOReturnIOError;
+	IOLog("PearVirtIOBlock: invalid or missing completion for request %u\n", type);
+	tearDown(getProvider());
+	return result;
+}
+
+/*
+ * Run one transfer. The data page is one 4 KiB DMA segment, so transfers are
+ * split into kMaxTransfer chunks, each a complete virtio request.
+ */
+IOReturn
+PearVirtIOBlock::multiTransfer(IOMemoryDescriptor *buffer, UInt64 block,
+    UInt64 length, uint32_t type, UInt64 *transferred)
+{
+	while (*transferred < length) {
+		const UInt64 offset = *transferred;
+		const uint32_t chunk = (uint32_t)IOMin(length - offset, kMaxTransfer);
+		if (type == kBlkRequestOut) {
+			/* Writes copy the caller's data into the DMA page first. */
+			const IOByteCount copied = buffer->readBytes(offset,
+			    fDataPage.bytes, chunk);
+			if (copied != chunk) {
+				return kIOReturnVMError;
+			}
+		}
+		const IOReturn result = performRequest(type, block + offset / kSectorSize,
+		    chunk);
+		if (result != kIOReturnSuccess) {
+			return result;
+		}
+		if (type == kBlkRequestIn) {
+			const IOByteCount copied = buffer->writeBytes(offset,
+			    fDataPage.bytes, chunk);
+			*transferred += copied;
+			if (copied != chunk) {
+				return kIOReturnVMError;
+			}
+		} else {
+			*transferred += chunk;
+		}
+	}
 	return kIOReturnSuccess;
 }
 
 IOReturn
-PearVirtIOBlock::waitForUsed(uint8_t *statusOut)
+PearVirtIOBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block,
+    UInt64 nblks, IOStorageAttributes *attributes,
+    IOStorageCompletion *completion)
 {
-	volatile uint16_t *used =
-	    (volatile uint16_t *)(fQueue.ring.bytes + fQueue.usedOffset + 2);
-	for (unsigned int attempt = 0; attempt < 5000; ++attempt) {
-		fTransport.synchronize(false);
-		if (*used != fUsedSeen) {
-			/* The request is retired, so the next one may take the other chain. */
-			++fUsedSeen;
-			++fAvailIndex;
-			const uint8_t status = fHeaderPage.bytes[16];
-			if (statusOut) {
-				*statusOut = status;
-			}
-			return status == 0 ? kIOReturnSuccess : kIOReturnIOError;
-		}
-		IOSleep(1);
+	if (!buffer || !completion || !completion->action || nblks == 0 ||
+	    block >= fCapacitySectors || nblks > fCapacitySectors - block ||
+	    nblks * kSectorSize != buffer->getLength()) {
+		return kIOReturnBadArgument;
 	}
-	return kIOReturnTimeout;
+	const IODirection direction = buffer->getDirection();
+	if (direction != kIODirectionOut && direction != kIODirectionIn) {
+		return kIOReturnBadArgument;
+	}
+	const bool write = direction == kIODirectionOut;
+	if (write && (fFeatures & kFeatureReadOnly)) {
+		return kIOReturnNotWritable;
+	}
+	UInt64 transferred = 0;
+	IOReturn result = kIOReturnOffline;
+	IOLockLock(fRequestLock);
+	if (fOnline) {
+		result = multiTransfer(buffer, block, buffer->getLength(),
+		    write ? kBlkRequestOut : kBlkRequestIn, &transferred);
+		if (result == kIOReturnSuccess && write && attributes &&
+		    (attributes->options & kIOStorageOptionForceUnitAccess)) {
+			result = flush();
+		}
+	}
+	IOLockUnlock(fRequestLock);
+
+	/*
+	 * IOStorageFamily prepares and owns this descriptor before calling us.
+	 * Once we invoke completion, return success even if the I/O itself failed;
+	 * a failing return would make IOBlockStorageDriver complete it a second time.
+	 */
+	completion->action(completion->target, completion->parameter, result, transferred);
+	return kIOReturnSuccess;
 }
 
-bool
-PearVirtIOBlock::selfTest()
+IOReturn
+PearVirtIOBlock::flush()
 {
-	/*
-	 * 1. Read sector 0 and confirm the disk image's MBR signature.
-	 */
-	IOReturn result = performRequest(kBlkRequestIn, 0, kSectorSize);
-	uint8_t status = 0xFF;
-	if (result != kIOReturnSuccess) {
-		return false;
+	if (!fOnline) {
+		return kIOReturnOffline;
 	}
-	result = waitForUsed(&status);
-	if (result != kIOReturnSuccess) {
-		IOLog("PearVirtIOBlock: sector 0 read failed (status %u, %d)\n",
-		    (unsigned)status, result);
-		return false;
-	}
-	const uint8_t *sector = fDataPage.bytes;
-	if (sector[0x1FE] != 0x55 || sector[0x1FF] != 0xAA) {
-		IOLog("PearVirtIOBlock: sector 0 is not the expected disk image\n");
-		return false;
-	}
-	IOLog("PearVirtIOBlock: block read sector 0 (MBR signature 55aa)\n");
+	/* Without FLUSH or CONFIG_WCE, virtio-blk writes are write-through. */
+	return (fFeatures & kFeatureFlush) && !(fFeatures & kFeatureReadOnly)
+	    ? performRequest(kBlkRequestFlush, 0, 0) : kIOReturnSuccess;
+}
 
-	/*
-	 * 2. Write a marker to the last sector, flush, read it back and compare. The
-	 * last sector is chosen so the self-test never disturbs a filesystem that
-	 * starts at sector 0.
-	 */
-	const uint64_t target = fCapacitySectors - 1;
-	static const char marker[] = "PEAROS-VIRTIO-BLK-WRITE";
-	memset(fDataPage.bytes, 0, kSectorSize);
-	memcpy(fDataPage.bytes, marker, sizeof(marker));
-	if (performRequest(kBlkRequestOut, target, kSectorSize) != kIOReturnSuccess) {
-		return false;
-	}
-	result = waitForUsed(&status);
-	if (result != kIOReturnSuccess) {
-		IOLog("PearVirtIOBlock: write to sector %llu failed (status %u, %d)\n",
-		    (unsigned long long)target, (unsigned)status, result);
-		return false;
-	}
-	IOLog("PearVirtIOBlock: block wrote marker to sector %llu\n",
-	    (unsigned long long)target);
+IOReturn
+PearVirtIOBlock::doSynchronizeCache(void)
+{
+	IOLockLock(fRequestLock);
+	const IOReturn result = flush();
+	IOLockUnlock(fRequestLock);
+	return result;
+}
 
-	/* 3. Flush forces the host to persist the write before the read-back. */
-	if (performRequest(kBlkRequestFlush, 0, 0) != kIOReturnSuccess) {
-		return false;
-	}
-	result = waitForUsed(&status);
-	if (result != kIOReturnSuccess) {
-		IOLog("PearVirtIOBlock: flush failed (status %u, %d)\n",
-		    (unsigned)status, result);
-		return false;
-	}
-	IOLog("PearVirtIOBlock: block flush completed\n");
+IOReturn
+PearVirtIOBlock::doEjectMedia(void)
+{
+	/* A fixed virtio disk cannot be physically ejected. */
+	return kIOReturnUnsupported;
+}
 
-	/* 4. Read the sector back and compare against what was written. */
-	memset(fDataPage.bytes, 0xA5, kSectorSize);
-	if (performRequest(kBlkRequestIn, target, kSectorSize) != kIOReturnSuccess) {
-		return false;
+IOReturn
+PearVirtIOBlock::doFormatMedia(UInt64 byteCapacity)
+{
+	(void)byteCapacity;
+	return kIOReturnUnsupported;
+}
+
+UInt32
+PearVirtIOBlock::doGetFormatCapacities(UInt64 *capacities,
+    UInt32 capacitiesMaxCount) const
+{
+	if (capacities && capacitiesMaxCount != 0) {
+		capacities[0] = fCapacitySectors * kSectorSize;
 	}
-	result = waitForUsed(&status);
-	if (result != kIOReturnSuccess) {
-		IOLog("PearVirtIOBlock: read-back failed (status %u, %d)\n",
-		    (unsigned)status, result);
-		return false;
+	return 1;
+}
+
+IOReturn
+PearVirtIOBlock::reportBlockSize(UInt64 *blockSize)
+{
+	if (!blockSize) {
+		return kIOReturnBadArgument;
 	}
-	if (memcmp(fDataPage.bytes, marker, sizeof(marker)) != 0) {
-		IOLog("PearVirtIOBlock: read-back data does not match the write\n");
-		return false;
+	*blockSize = kSectorSize;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::reportEjectability(bool *isEjectable)
+{
+	if (!isEjectable) {
+		return kIOReturnBadArgument;
 	}
-	IOLog("PearVirtIOBlock: block write/read-back verified at sector %llu\n",
-	    (unsigned long long)target);
-	return true;
+	*isEjectable = false;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::reportMaxValidBlock(UInt64 *maxBlock)
+{
+	if (!maxBlock) {
+		return kIOReturnBadArgument;
+	}
+	*maxBlock = fCapacitySectors - 1;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::reportMediaState(bool *mediaPresent, bool *changedState)
+{
+	if (!mediaPresent) {
+		return kIOReturnBadArgument;
+	}
+	IOLockLock(fRequestLock);
+	*mediaPresent = fOnline;
+	IOLockUnlock(fRequestLock);
+	if (changedState) {
+		*changedState = false;
+	}
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::reportPollRequirements(bool *pollRequired,
+    bool *pollIsExpensive)
+{
+	if (!pollRequired || !pollIsExpensive) {
+		return kIOReturnBadArgument;
+	}
+	*pollRequired = false;
+	*pollIsExpensive = false;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::reportRemovability(bool *isRemovable)
+{
+	if (!isRemovable) {
+		return kIOReturnBadArgument;
+	}
+	*isRemovable = false;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::reportWriteProtection(bool *isWriteProtected)
+{
+	if (!isWriteProtected) {
+		return kIOReturnBadArgument;
+	}
+	*isWriteProtected = (fFeatures & kFeatureReadOnly) != 0;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearVirtIOBlock::getWriteCacheState(bool *enabled)
+{
+	if (!enabled) {
+		return kIOReturnBadArgument;
+	}
+	*enabled = (fFeatures & (kFeatureFlush | kFeatureReadOnly)) == kFeatureFlush;
+	return kIOReturnSuccess;
 }
 
 bool
 PearVirtIOBlock::start(IOService *provider)
 {
-	if (!super::start(provider) || !provider) {
+	if (!provider || !super::start(provider)) {
 		return false;
 	}
-	if (!fTransport.probe(provider)) {
+	if (!bringUpTransport(provider)) {
+		tearDown(provider);
 		return false;
 	}
-	volatile uint8_t *common = fTransport.common();
-	fTransport.reset();
-	common[kCommonDeviceStatus] = kStatusAcknowledge;
-	__asm__ volatile("" ::: "memory");
-	common[kCommonDeviceStatus] = kStatusAcknowledge | kStatusDriver;
-	__asm__ volatile("" ::: "memory");
-
-	uint64_t features = 0;
-	if (!fTransport.negotiate(kFeatureVersion1, kFeatureVersion1, &features)) {
-		return fTransport.fail("block feature negotiation failed");
-	}
-	if (!fTransport.featuresOk()) {
-		return false;
-	}
-	if (read16(common, kCommonNumQueues) < 1 ||
-	    fTransport.deviceConfigLength() < 8) {
-		return fTransport.fail("block config or request queue is unavailable");
-	}
-	/* Capacity is a little-endian 64-bit sector count. */
-	uint8_t capacity[8] = {};
-	if (!fTransport.readDeviceConfig(kBlkConfigCapacity, capacity,
-	    sizeof(capacity))) {
-		return fTransport.fail("block capacity is unavailable");
-	}
-	for (unsigned int index = 0; index < 8; ++index) {
-		fCapacitySectors |= (uint64_t)capacity[index] << (index * 8);
-	}
-	IOLog("PearVirtIOBlock: block capacity %llu sectors (%llu bytes)\n",
+	fOnline = true;
+	IOLog("PearVirtIOBlock: block ready %llu sectors (%s, %s)\n",
 	    (unsigned long long)fCapacitySectors,
-	    (unsigned long long)(fCapacitySectors * kSectorSize));
-	if (fCapacitySectors == 0 ||
-	    !fTransport.allocateQueue(0, &fQueue, kQueueSize) ||
-	    !fTransport.allocatePage(&fHeaderPage) ||
-	    !fTransport.allocatePage(&fDataPage) ||
-	    !fTransport.configureQueue(0, &fQueue)) {
-		return fTransport.fail("block queue setup failed");
-	}
-
-	/* Bus mastering is enabled only after every ring mapping is published. */
-	if (provider->callPlatformFunction("PearPCIUpdateCommand", false,
-	    (void *)(uintptr_t)4, (void *)(uintptr_t)0, NULL, NULL) !=
-	    kIOReturnSuccess) {
-		return fTransport.fail("PCI owner could not enable block DMA");
-	}
-	if (!fTransport.driverOk()) {
-		return false;
-	}
-	IOLog("PearVirtIOBlock: block DRIVER_OK with DMA-backed request queue\n");
-
-	if (!selfTest()) {
-		return fTransport.fail("block self-test failed");
-	}
+	    (fFeatures & kFeatureReadOnly) ? "read-only" : "writable",
+	    (fFeatures & kFeatureFlush) ? "flush supported" : "write-through");
 	registerService();
 	return true;
 }
@@ -325,17 +535,43 @@ PearVirtIOBlock::start(IOService *provider)
 void
 PearVirtIOBlock::stop(IOService *provider)
 {
-	if (provider) {
-		(void)provider->callPlatformFunction("PearPCIUpdateCommand", false,
-		    (void *)(uintptr_t)0, (void *)(uintptr_t)4, NULL, NULL);
-	}
-	fTransport.reset();
+	IOLockLock(fRequestLock);
+	tearDown(provider);
+	IOLockUnlock(fRequestLock);
 	super::stop(provider);
+}
+
+char *
+PearVirtIOBlock::getVendorString(void)
+{
+	return (char *)"pearOS";
+}
+
+char *
+PearVirtIOBlock::getProductString(void)
+{
+	return (char *)"VirtIO Block Device";
+}
+
+char *
+PearVirtIOBlock::getRevisionString(void)
+{
+	return (char *)"0.1.0";
+}
+
+char *
+PearVirtIOBlock::getAdditionalDeviceInfoString(void)
+{
+	return (char *)"virtio-blk over the pearOS split-ring transport";
 }
 
 void
 PearVirtIOBlock::free(void)
 {
-	fTransport.release();
+	/* stop() normally did this; release the lock even on partial-start paths. */
+	if (fRequestLock) {
+		IOLockFree(fRequestLock);
+		fRequestLock = NULL;
+	}
 	super::free();
 }

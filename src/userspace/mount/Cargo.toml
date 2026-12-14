@@ -1,0 +1,9 @@
+[package]
+name = "pearmount"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Mount and unmount local ext-family filesystems on Darwin"
+
+[dependencies]
+pearos-rt = { path = "../rt" }

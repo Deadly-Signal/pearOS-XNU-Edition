@@ -7,10 +7,9 @@ asks QEMU for a `screendump` and checks those exact pixels, so a regression in
 the driver's mode programming or framebuffer writes fails the boot test loudly
 instead of only showing up on a screen nobody looks at.
 """
-import os
+import json
 import socket
 import sys
-import time
 
 EXPECTED = (1280, 800)
 # Sampled away from the marker block so each band is unambiguous.
@@ -22,33 +21,40 @@ CHECKS = {
 }
 
 
-def qmp_screendump(port, path):
-    """Ask QEMU's QMP monitor for a PPM scanout dump at `path`."""
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
-    sock.settimeout(5)
-    time.sleep(0.5)
-    try:
-        sock.recv(65536)  # greeting
-    except OSError:
-        pass
-    sock.sendall(b'{"execute":"qmp_capabilities"}\n')
-    time.sleep(0.5)
-    try:
-        sock.recv(65536)
-    except OSError:
-        pass
-    request = '{"execute":"screendump","arguments":{"filename":"%s"}}\n' % path
-    sock.sendall(request.encode())
-    time.sleep(3)
-    try:
-        sock.recv(65536)
-    except OSError:
-        pass
-    sock.close()
+def qmp_execute(sock, replies, command, arguments=None):
+    request = {"execute": command}
+    if arguments is not None:
+        request["arguments"] = arguments
+    sock.sendall(json.dumps(request).encode() + b"\n")
+    # QMP interleaves asynchronous events with replies.
+    for line in replies:
+        response = json.loads(line)
+        if "error" in response:
+            sys.exit(f"QMP {command}: {response['error']['desc']}")
+        if "return" in response:
+            return response["return"]
+    sys.exit(f"QMP disconnected during {command}")
+
+
+def qmp_check(port, path, block_drive):
+    """Dump the scanout and optionally verify that QEMU serviced a disk flush."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        with sock.makefile("rb") as replies:
+            if "QMP" not in json.loads(replies.readline()):
+                sys.exit("missing QMP greeting")
+            qmp_execute(sock, replies, "qmp_capabilities")
+            qmp_execute(sock, replies, "screendump", {"filename": path})
+            if block_drive is not None:
+                for entry in qmp_execute(sock, replies, "query-blockstats"):
+                    if entry.get("device") == block_drive:
+                        stats = entry["stats"]
+                        if (stats["flush_operations"] > 0
+                                and stats["failed_flush_operations"] == 0):
+                            print(f"PASS: QEMU completed {stats['flush_operations']} "
+                                  "VirtIO disk cache flush(es)")
+                            return
+                        break
+                sys.exit(f"FAIL: no successful cache flush for {block_drive}")
 
 
 def parse_ppm(path):
@@ -75,11 +81,11 @@ def parse_ppm(path):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: check-vga-scanout.py QMP-PORT SCREENSHOT")
+    if len(sys.argv) not in (3, 4):
+        sys.exit("usage: check-vga-scanout.py QMP-PORT SCREENSHOT [BLOCK-DRIVE]")
     port = int(sys.argv[1])
     path = sys.argv[2]
-    qmp_screendump(port, path)
+    qmp_check(port, path, sys.argv[3] if len(sys.argv) == 4 else None)
     width, height, pixels = parse_ppm(path)
     if (width, height) != EXPECTED:
         sys.exit("VGA scanout is %dx%d, expected %dx%d" %

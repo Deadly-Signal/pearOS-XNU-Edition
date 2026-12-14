@@ -16,9 +16,10 @@
 #   5. the shell survives a failing command and launchd keeps serving;
 #   6. the shell has a login environment (PATH, HOME, TERM) and comes back
 #      after `exit` (launchd runs it as a KeepAlive job);
-#   7. with --toybox, the toybox applets work (`ls`, `sed`, `grep`, `uname`),
+#   7. the VirtIO block disk mounts, and a guest write survives unmount;
+#   8. with --toybox, the toybox applets work (`ls`, `sed`, `grep`, `uname`),
 #      which is what proves a staged from-source artifact carries the toolbox;
-#   8. with --services, launchd loaded the job plists and a look-up starts
+#   9. with --services, launchd loaded the job plists and a look-up starts
 #      opendirectoryd (the lookuptest diagnostic), which then checks in.
 #
 # Usage:
@@ -81,30 +82,47 @@ if [ -z "${OVMF_VARS:-}" ]; then
     esac
 fi
 
+for tool in mkfs.ext2 debugfs rustc; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "test-darwin-shell-qemu.sh: $tool is required" >&2
+        exit 1
+    fi
+done
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pearboot-darwin.XXXXXX")
+QPID=
+PEER_PID=
+stop_vm() {
+    if [ -n "$QPID" ]; then
+        kill "$QPID" 2>/dev/null || true
+        wait "$QPID" 2>/dev/null || true
+        QPID=
+    fi
+}
+cleanup() {
+    stop_vm
+    if [ -n "$PEER_PID" ]; then
+        kill "$PEER_PID" 2>/dev/null || true
+        wait "$PEER_PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$OVMF_VARS" "$WORK/vars.fd"
 SOCKET=$WORK/serial.sock
 NET_PORT_FILE=$WORK/net.port
-# A byte-exact 1 MiB disk for the VirtIO block smoke test. The region at 0x200
-# holds "PEAROS-BLK-SMOKE" so the read validation has an unambiguous signature.
+# Keep the RAM disk as root; mount this disposable ext2 disk from the shell.
 DISK=$WORK/block.img
-python3 - "$DISK" <<'PY'
-import sys
-image = bytearray(1024 * 1024)
-signature = b"PEAROS-BLK-SMOKE"
-image[0x200:0x200 + len(signature)] = signature
-image[0x1FE:0x200] = b"\x55\xaa"
-open(sys.argv[1], "wb").write(image)
-PY
+mkdir "$WORK/fixture"
+printf 'PEAROS_BLOCK_MOUNTED_FILE_OK\n' > "$WORK/fixture/blockmarker"
+truncate -s 4M "$DISK"
+mkfs.ext2 -q -F -b 1024 -I 128 -O ^resize_inode,^has_journal,^extent,^64bit \
+    -d "$WORK/fixture" "$DISK"
 PEER=$WORK/virtio-net-peer
 PEER_LOG=$WORK/net-peer.log
 
-if ! command -v rustc >/dev/null 2>&1; then
-    echo "test-darwin-shell-qemu.sh: rustc is required for the VirtIO packet peer" >&2
-    exit 1
-fi
 rustc --edition=2021 "$ROOT/scripts/virtio-net-test-peer.rs" -o "$PEER"
 "$PEER" "$NET_PORT_FILE" >"$PEER_LOG" 2>&1 &
 PEER_PID=$!
@@ -148,13 +166,6 @@ qemu-system-x86_64 \
     -no-reboot -no-shutdown \
     >"$WORK/qemu.out" 2>&1 &
 QPID=$!
-cleanup() {
-    kill "$QPID" 2>/dev/null || true
-    wait "$QPID" 2>/dev/null || true
-    kill "$PEER_PID" 2>/dev/null || true
-    wait "$PEER_PID" 2>/dev/null || true
-}
-trap 'cleanup; rm -rf "$WORK"' EXIT
 
 for _ in $(seq 1 100); do
     [ -S "$SOCKET" ] && break
@@ -173,8 +184,6 @@ export PEARBOOT_DARWIN_SERVICES=$SERVICES
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
-# The serial line turns LF into CRLF, and the console echoes CR; strip both so
-# patterns are written the way the program prints them.
 log_user 0
 log_file -a $env(LOG)
 spawn nc -U $env(SOCKET)
@@ -190,11 +199,12 @@ set serial_data ""
 # Search the whole persistent transcript, not only unread data: boot messages
 # from several drivers interleave, so an assertion must not depend on the order
 # in which earlier waits happened to consume the stream.
-proc wait_for_text {text message} {
+proc wait_for_text {text message {start 0}} {
     global serial_data
     while {1} {
-        if {[string first $text $serial_data] >= 0} {
-            return
+        set found [string first $text $serial_data $start]
+        if {$found >= 0} {
+            return [expr {$found + [string length $text]}]
         }
         expect {
             -re {.+} { append serial_data $expect_out(buffer) }
@@ -206,22 +216,36 @@ proc wait_for_text {text message} {
 
 set serial_prompt_from 0
 
-# Prompts are sequential: "no prompt after X" must mean a *new* prompt, so this
-# one consumes the transcript from the last prompt it matched.
+# Bash with Readline enables bracketed paste immediately before the prompt.
+# Look for that prefix rather than treating every "# " in the log as a prompt.
 proc wait_for_prompt {message} {
+    global serial_prompt_from
+    set prefix [wait_for_text "\x1b\[?2004hbash-" $message $serial_prompt_from]
+    set serial_prompt_from [wait_for_text {# } $message $prefix]
+}
+
+proc run_shell {command message {output ""} {expected_status 0}} {
     global serial_data serial_prompt_from
-    while {1} {
-        set found [string first {# } $serial_data $serial_prompt_from]
-        if {$found >= 0} {
-            set serial_prompt_from [expr {$found + 2}]
-            return
-        }
-        expect {
-            -re {.+} { append serial_data $expect_out(buffer) }
-            timeout { fail $message }
-            eof { fail "$message (serial stream closed)" }
-        }
+    if {$output ne "" && [string first $output $command] >= 0} {
+        fail "shell assertion could match echoed input: $command"
     }
+    # Bash and the tty both echo commands. Split the status marker in the
+    # input so only printf's actual output can produce the complete token.
+    set start $serial_prompt_from
+    send -- "$command; printf '\\n%s%s%d\\n' __PEAR_ STATUS__ \"\$?\"\r"
+    set status_start [wait_for_text "\n__PEAR_STATUS__" $message $start]
+    set status_end [wait_for_text "\n" $message $status_start]
+    set status [string trim [string range $serial_data $status_start [expr {$status_end - 1}]]]
+    if {$status ne $expected_status} {
+        fail "$message (exit status $status, expected $expected_status)"
+    }
+    set transcript [string range $serial_data $start [expr {$status_start - 1}]]
+    # The guest TTY and serial relay can add more than one CR per line.
+    if {$output ne "" && [string first $output [string map {"\r" ""} $transcript]] < 0} {
+        fail "$message (missing output: $output)"
+    }
+    set serial_prompt_from $status_end
+    wait_for_prompt $message
 }
 
 # 1. launchd must be the PID 1 that serves the bootstrap port.
@@ -277,18 +301,8 @@ wait_for_text {PearVirtIO: transmitted DHCPDISCOVER (354 bytes)} \
     "VirtIO transmit queue did not complete its DHCP packet"
 wait_for_text {PearVirtIO: received DHCPOFFER for 10.0.2.15} \
     "VirtIO receive queue did not receive the peer's DHCP offer"
-wait_for_text {PearVirtIOBlock: block capacity 2048 sectors} \
+wait_for_text {PearVirtIOBlock: block ready 8192 sectors} \
     "the VirtIO block driver did not read the disk capacity"
-wait_for_text {PearVirtIOBlock: block DRIVER_OK with DMA-backed request queue} \
-    "the VirtIO block request queue was not activated"
-wait_for_text {PearVirtIOBlock: block read sector 0 (MBR signature 55aa)} \
-    "the VirtIO block read of sector 0 did not complete"
-wait_for_text {PearVirtIOBlock: block wrote marker to sector 2047} \
-    "the VirtIO block driver could not write to the disk"
-wait_for_text {PearVirtIOBlock: block flush completed} \
-    "the VirtIO block flush request did not complete"
-wait_for_text {PearVirtIOBlock: block write/read-back verified at sector 2047} \
-    "the VirtIO block write did not survive a flush and read-back"
 wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
     "the VirtIO GPU control queue was not activated"
 wait_for_text {PearVirtIOGpu: 2D scanout active } \
@@ -303,80 +317,69 @@ wait_for_text {launchd: started the job com.apple.console-shell} \
     "launchd did not spawn the console shell"
 
 # 2. The real shell runs: bash prints an interactive prompt.
-wait_for_text {bash-} "bash never printed an interactive prompt"
-wait_for_prompt "bash prompt did not end with '# '"
+wait_for_prompt "bash never printed an interactive root prompt"
+
+# IOStorageFamily publishes /dev/disk0 once IOBlockStorageDriver starts.
+run_shell {test -b /dev/disk0} \
+    "IOStorageFamily did not publish a BSD disk node for the VirtIO block device"
+
+# pearmount uses the VFS's registered ext4 implementation for the ext2 fixture.
+run_shell {/sbin/pearmount /dev/disk0 /mnt} \
+    "the ext2 filesystem did not mount through Darwin VFS"
+run_shell {IFS= read -r marker < /mnt/blockmarker && printf '%s\n' "$marker"} \
+    "the mounted VirtIO filesystem did not return its marker file" \
+    {PEAROS_BLOCK_MOUNTED_FILE_OK}
+run_shell {printf '%s%s\n' PEAROS_GUEST_ WRITE_OK > /mnt/guestwrite} \
+    "the mounted VirtIO filesystem did not complete a guest write"
+run_shell {IFS= read -r marker < /mnt/guestwrite && printf '%s\n' "$marker"} \
+    "the mounted VirtIO filesystem did not read back the guest-written file" \
+    {PEAROS_GUEST_WRITE_OK}
+run_shell {/sbin/pearmount -u /mnt && test ! -e /mnt/blockmarker} \
+    "the mounted VirtIO filesystem did not unmount"
+puts "PASS: VirtIO /dev/disk0 mounted via ext4; fixture and guest-written files read back"
 
 # 2b. It runs with the login environment launchd gives it.
-send "echo \$PATH\r"
-wait_for_text {/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin} \
-    "the shell did not get the PATH launchd sets"
-wait_for_prompt "no prompt after echoing PATH"
-send "echo \$HOME \$TERM \$USER\r"
-wait_for_text {/var/root vt100 root} "HOME, TERM or USER is wrong"
-wait_for_prompt "no prompt after echoing HOME/TERM/USER"
+run_shell {echo "$PATH"} "the shell did not get the PATH launchd sets" \
+    {/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}
+run_shell {echo "$HOME $TERM $USER"} "HOME, TERM or USER is wrong" {/var/root vt100 root}
 
 # 3. Input reaches the shell and the builtins work.
-send "echo __SHELL_ECHO_OK__\r"
-wait_for_text {__SHELL_ECHO_OK__} "echo produced no output"
-wait_for_prompt "no prompt after echo"
-
-send "printf 'ROOT_PWD='; pwd\r"
-wait_for_text {ROOT_PWD=/} "pwd did not print the root directory"
-wait_for_prompt "no prompt after pwd"
-
-send "cd /usr\r"
-wait_for_prompt "cd /usr did not return to the prompt"
-send "printf 'USR_PWD='; pwd\r"
-wait_for_text {USR_PWD=/usr} "pwd after cd printed the wrong directory"
-wait_for_prompt "no prompt after pwd in /usr"
-send "cd /\r"
-wait_for_prompt "cd / did not return to the root"
+run_shell {echo __SHELL_ECHO_''OK__} "echo produced no output" {__SHELL_ECHO_OK__}
+run_shell {printf 'ROOT_PWD='; pwd} "pwd did not print the root directory" "ROOT_PWD=/\n"
+run_shell {cd /usr} "cd /usr failed"
+run_shell {printf 'USR_PWD='; pwd} "pwd after cd printed the wrong directory" "USR_PWD=/usr\n"
+run_shell {cd /} "cd / did not return to the root"
 
 # 4. A failing command must not take the shell down.
-send "nosuchcommand\r"
-wait_for_text {command not found} "a missing command was not reported"
-wait_for_prompt "the shell died after a missing command"
+run_shell {nosuchcommand} "a missing command was not reported" {command not found} 127
 
 # 5. An external program: bash forks and execs another bash.
-send "/bin/bash -c 'echo __CHILD_BASH_OK__'\r"
-wait_for_text {__CHILD_BASH_OK__} "the external bash produced no output"
-wait_for_prompt "the external bash did not return to the prompt"
+run_shell {/bin/bash -c 'printf "%s%s\n" __CHILD_BASH_ OK__'} \
+    "the external bash produced no output" {__CHILD_BASH_OK__}
 
 # 5b. The shell is a KeepAlive job: after `exit`, launchd starts it again.
 send "exit\r"
-wait_for_text {launchd: the job com.apple.console-shell exited} \
-    "launchd did not notice the shell exiting"
+set shell_exited [wait_for_text {launchd: the job com.apple.console-shell exited} \
+    "launchd did not notice the shell exiting" $serial_prompt_from]
 wait_for_text {launchd: started the job com.apple.console-shell} \
-    "launchd did not restart the shell after exit"
+    "launchd did not restart the shell after exit" $shell_exited
 wait_for_prompt "no prompt from the restarted shell"
-send "echo respawned\r"
-wait_for_text {respawned} "the restarted shell does not run commands"
-wait_for_prompt "no prompt after the restarted shell's command"
+run_shell {echo re''spawned} "the restarted shell does not run commands" {respawned}
 
 # 6. The toybox applet set, when the image was staged from an artifact that
 # carries it. Each check uses a real applet, not just `toybox --help`.
 if {$env(PEARBOOT_DARWIN_TOYBOX) == 1} {
-    send "ls /bin\r"
-    # `ls` prints columns, so match the name anywhere on the output line; the
-    # echoed command is only "ls /bin", which cannot contain it.
-    wait_for_text {toybox} "ls did not list toybox in /bin"
-    wait_for_prompt "no prompt after ls"
-
-    send "echo pear-os | sed s/pear/PEAR/\r"
-    wait_for_text {PEAR-os} "sed did not transform its input"
-    wait_for_prompt "no prompt after sed"
+    run_shell {ls /bin/toy''box} "ls did not list toybox in /bin" "/bin/toybox\n"
+    run_shell {echo pear-os | sed s/pear/PEAR/} \
+        "sed did not transform its input" {PEAR-os}
 
     # Read from a pipe, not from an /etc file, so the check depends only on the
     # applet and not on what the root image happens to contain.
-    send "printf 'x\\ny\\n' | grep -q y && echo __GREP_OK__\r"
-    wait_for_text {__GREP_OK__} "grep did not find the piped line"
-    wait_for_prompt "no prompt after grep"
+    run_shell {printf 'x\ny\n' | grep -q y} "grep did not find the piped line"
 
     # XNU reports "Darwin" from uname; the echo of the command itself does not
     # contain that word.
-    send "uname -s\r"
-    wait_for_text {Darwin} "uname -s did not print Darwin"
-    wait_for_prompt "no prompt after uname"
+    run_shell {uname -s} "uname -s did not print Darwin" "Darwin\n"
 }
 
 # 7. The daemons of d: launchd loaded their job plists from
@@ -397,57 +400,44 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
 
     # The look-up is what makes an on-demand job start, as on a Mac; the
     # daemon's check-in arrives on the same serial stream afterwards.
-    send "/usr/libexec/pearos/lookuptest com.apple.system.opendirectoryd.libinfo\r"
-    wait_for_text {bootstrap_look_up: kr 0} "the look-up of opendirectoryd failed"
-    # The daemon's own output can come after the prompt, so take the prompt
-    # first and then wait for the check-in line.
-    wait_for_prompt "no prompt after the lookuptest"
+    set lookup_from $serial_prompt_from
+    run_shell {/usr/libexec/pearos/lookuptest com.apple.system.opendirectoryd.libinfo} \
+        "the look-up of opendirectoryd failed" {bootstrap_look_up: kr 00000000}
+    # The daemon's own output can arrive on either side of the prompt.
     wait_for_text {launchd: check_in2 com.apple.system.opendirectoryd.libinfo} \
-        "the look-up did not start and check in opendirectoryd"
+        "the look-up did not start and check in opendirectoryd" $lookup_from
     # The shell must still be alive and usable next to the daemon.
-    send "echo daemons up\r"
-    wait_for_text {daemons up} "the shell stopped working while a daemon ran"
-    wait_for_prompt "no prompt after the daemon checked in"
+    run_shell {echo dae''mons up} "the shell stopped working while a daemon ran" {daemons up}
 
     # CoreFoundation-backed cfprefsd exercises the framework and ICU dylibs.
     # Its system instance is also demand-started by service lookup.
-    send "/usr/libexec/pearos/lookuptest com.apple.cfprefsd.daemon\r"
-    wait_for_text {bootstrap_look_up: kr 0} "the cfprefsd service lookup failed"
-    wait_for_prompt "no prompt after the cfprefsd look-up"
-    wait_for_text {cfprefsd: starting} "cfprefsd did not enter its program"
+    set lookup_from $serial_prompt_from
+    run_shell {/usr/libexec/pearos/lookuptest com.apple.cfprefsd.daemon} \
+        "the cfprefsd service lookup failed" {bootstrap_look_up: kr 00000000}
+    wait_for_text {cfprefsd: starting} "cfprefsd did not enter its program" $lookup_from
     wait_for_text {launchd: check_in2 com.apple.cfprefsd.daemon} \
-        "cfprefsd did not check in its daemon service"
-    send "echo preferences daemon up\r"
-    wait_for_text {preferences daemon up} "shell stopped after cfprefsd startup"
-    wait_for_prompt "no prompt after cfprefsd started"
+        "cfprefsd did not check in its daemon service" $lookup_from
+    run_shell {echo prefer''ences daemon up} \
+        "shell stopped after cfprefsd startup" {preferences daemon up}
 }
 
 puts "DONE"
 exit 0
 EXPECT
 
-# The block self-test writes a marker to the last sector and flushes it. Check
-# the host image once QEMU has stopped, which proves the write escaped guest
-# memory and reached the backing store rather than a cache.
-assert_disk_marker() {
-    python3 - "$DISK" <<'PY'
-import sys
-image = open(sys.argv[1], "rb").read()
-marker = b"PEAROS-VIRTIO-BLK-WRITE"
-last = image[-512:]
-if marker not in last:
-    sys.exit("test-darwin-shell-qemu.sh: block write did not reach the host disk")
-print("PASS: block write persisted to the host disk image")
-PY
-}
-
 # The shell assertions above end with DONE. The display check runs afterwards
 # from the host side because it needs QEMU's QMP monitor, not the serial line.
-python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT"
+python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT" vd0
 
-# Stop QEMU so the host disk image is closed and its last sector reflects the
-# guest's flush, then assert the marker survived.
-cleanup
-assert_disk_marker
+# QEMU must close the disposable backing file before the host checks persistence.
+stop_vm
+printf 'PEAROS_GUEST_WRITE_OK\n' > "$WORK/expected"
+debugfs -R 'cat /guestwrite' "$DISK" > "$WORK/actual" 2>"$WORK/debugfs.log"
+if ! cmp -s "$WORK/expected" "$WORK/actual"; then
+    echo "FAIL: guest write was not persisted to the VirtIO disk image" >&2
+    cat "$WORK/debugfs.log" >&2
+    exit 1
+fi
+echo "PASS: mounted VirtIO filesystem guest write persisted to the disk image"
 
 echo "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"

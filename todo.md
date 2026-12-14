@@ -196,13 +196,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       MCFG/ECAM, bridge traversal, root windows, safe assigned-BAR
       sizing/mapping, IOKit device nubs, bus-master isolation, modern capability
       discovery, VERSION_1/MAC negotiation, DMA-backed split queues and a
-      two-direction DHCP packet exchange are QEMU-tested. A read-only VirtIO
-      block personality validates capacity and a sector read, and a GPU
-      personality validates a 2D scanout at 1280x800 on the same transport.
-- [ ] Finish the VirtIO block and network drivers: adapt block to
-      IOStorageFamily `IOMedia` (the read/write/flush request path is
-      QEMU-tested), add interrupt completion and XNU BSD `ifnet` attachment for
-      networking.
+      two-direction DHCP packet exchange are QEMU-tested. A GPU personality
+      validates a 2D scanout at 1280x800 on the same transport.
+- [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
+      ext2 data disk mount, read, write, flush and persistence in QEMU.
+- [ ] Add VirtIO interrupt completion and recovery, and attach the network
+      driver as an XNU BSD `ifnet`.
 - [ ] Replace the VirtIO GPU 2D boot validation with an `IOFramebuffer`
       adapter so the desktop can draw on the scanout (accelerated rendering
       later).

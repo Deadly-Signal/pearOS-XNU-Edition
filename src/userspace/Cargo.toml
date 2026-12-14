@@ -7,7 +7,7 @@
 
 [workspace]
 resolver = "2"
-members = ["rt", "init", "sh"]
+members = ["rt", "init", "sh", "mount"]
 
 [profile.dev]
 panic = "abort"

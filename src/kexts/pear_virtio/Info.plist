@@ -28,6 +28,10 @@
 		<string>12.0</string>
 		<key>com.apple.kpi.iokit</key>
 		<string>12.0</string>
+		<!-- PearVirtIOBlock subclasses IOBlockStorageDevice, so IOStorageFamily
+		     must be loaded and its vtable available before this kext links. -->
+		<key>com.apple.iokit.IOStorageFamily</key>
+		<string>1.0</string>
 	</dict>
 	<key>IOKitPersonalities</key>
 	<dict>

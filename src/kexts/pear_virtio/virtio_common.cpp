@@ -422,18 +422,22 @@ Transport::synchronize(bool toDevice)
 	}
 }
 
-void
+bool
 Transport::reset()
 {
 	if (!fCommon) {
-		return;
+		return true;
 	}
-	write16(fCommon, kCommonQueueSelect, 0);
-	write16(fCommon, kCommonQueueEnable, 0);
+	/* Modern PCI resets queues through the Device Status register. */
 	fCommon[kCommonDeviceStatus] = 0;
-	/* Simulate a reset notification to the device. */
-	(void)fCommon[kCommonDeviceStatus];
-	__asm__ volatile("" ::: "memory");
+	for (unsigned int attempt = 0; attempt < 1000; ++attempt) {
+		if (fCommon[kCommonDeviceStatus] == 0) {
+			return true;
+		}
+		IOSleep(1);
+	}
+	IOLog("PearVirtIO: device did not acknowledge reset\n");
+	return false;
 }
 
 bool

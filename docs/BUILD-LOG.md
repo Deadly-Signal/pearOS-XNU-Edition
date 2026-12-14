@@ -612,7 +612,7 @@ paints a pattern, and publishes a `RAMFBCfg` descriptor with an fw_cfg DMA write
 `scripts/test-ramfb-qemu.sh` boots RAMFB as the only display adapter and asserts
 its pixels via `screendump`. Interrupt-driven completion, IOMedia/IOStorageFamily
 adaptation, an IOFramebuffer adapter and the BSD `ifnet` glue are still
-outstanding.
+outstanding at this stage.
 
 ### 5. Bootable UEFI ISO
 
@@ -632,3 +632,18 @@ UEFI El Torito entry and EFI file path.
 > that crashed the kext later in boot. The mount is proven by the negative
 > control above instead; leave the macro alone until that mismatch is
 > understood.
+
+### 6. Mount a VirtIO disk through IOStorageFamily
+
+Build the bootstrap userland and stage the Darwin root image using the
+[Darwin shell test procedure](DARWIN-USERLAND.md#testing). The test boots from
+the RAM disk and attaches a separate 4 MiB ext2 fixture to a modern VirtIO PCI
+block function. `PearVirtIOBlock` exposes it through `IOBlockStorageDevice`,
+and IOStorageFamily creates `/dev/disk0`.
+
+`scripts/test-darwin-shell-qemu.sh --toybox --services --timeout 300` mounted
+that disk with the `ext4` VFS, read the fixture file, wrote and read back a
+second file, and unmounted the disk. QEMU counted two successful cache flushes,
+and `debugfs` read the exact guest-written bytes from the backing image after
+QEMU exited. The same run passed the Darwin shell, daemon and VGA checks and
+observed VirtIO net DHCP exchange and GPU 2D scanout activation.

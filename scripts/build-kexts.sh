@@ -207,6 +207,11 @@ if want PearVirtIO; then
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.cpp" "$VIRTIO_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_pci.cpp" "$VIRTIO_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_blk.cpp" "$VIRTIO_SRC/srcs/"
+    # The block device subclasses IOBlockStorageDevice, whose headers ship with
+    # IOStorageFamily rather than the kernel SDK; put them where the angle-bracket
+    # include finds them, matching IOStorageFamily's own installed layout.
+    mkdir -p "$VIRTIO_SRC/include/IOKit/storage"
+    cp "$ROOT"/third_party/IOStorageFamily/*.h "$VIRTIO_SRC/include/IOKit/storage/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVirtIO.kext/Contents/MacOS/PearVirtIO" ]; then
         build_one PearVirtIO "$VIRTIO_SRC" "$ROOT/src/kexts/pear_virtio/Info.plist"
     else

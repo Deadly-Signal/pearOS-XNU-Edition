@@ -44,9 +44,9 @@ jobs:
       # `cargo check` only type-checks: linking a static Darwin Mach-O needs
       # the project's cctools ld64 (scripts/xnu-env.sh), which CI does not
       # build. The full build and the QEMU shell test run on a dev host.
-      - name: Type-check the bootstrap userland
+      - name: Type-check the bootstrap userland and pearmount
         run: |
-          cargo check --release --target x86_64-apple-darwin \
+          cargo check --locked --release --target x86_64-apple-darwin \
             --manifest-path src/userspace/Cargo.toml
 
   qemu-smoke:

@@ -8,10 +8,12 @@
 #   pearinit   bootstrap PID 1, installed as /sbin/launchd (the path the
 #              kernel's load_init_program() execs)
 #   pearsh     the serial shell, installed as /bin/sh
+#   pearmount  local ext-family mount utility, installed as /sbin/pearmount
 #
 # Output:
 #   build/userspace/bin/launchd
 #   build/userspace/bin/sh
+#   build/userspace/bin/pearmount
 #
 # Usage:
 #   scripts/build-userland.sh [--force]
@@ -56,7 +58,8 @@ needs_rebuild() {
     return 1
 }
 
-if needs_rebuild "$OUT/bin/launchd" || needs_rebuild "$OUT/bin/sh"; then
+if needs_rebuild "$OUT/bin/launchd" || needs_rebuild "$OUT/bin/sh" ||
+    needs_rebuild "$OUT/bin/pearmount"; then
     echo "==> pearOS userspace (static Darwin binaries)"
     CARGO_TARGET_DIR=$OUT/cargo \
         cargo build --release --target x86_64-apple-darwin \
@@ -64,7 +67,8 @@ if needs_rebuild "$OUT/bin/launchd" || needs_rebuild "$OUT/bin/sh"; then
         --config "target.x86_64-apple-darwin.linker=\"$ROOT/scripts/xnu-userld\""
     install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearinit" "$OUT/bin/launchd"
     install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearsh" "$OUT/bin/sh"
-    file "$OUT/bin/launchd" "$OUT/bin/sh"
+    install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearmount" "$OUT/bin/pearmount"
+    file "$OUT/bin/launchd" "$OUT/bin/sh" "$OUT/bin/pearmount"
 else
     echo "==> userspace binaries already built ($OUT/bin); pass --force to rebuild"
 fi

@@ -129,6 +129,7 @@ install_binaries() {
     local dest src
     local pairs=(
         "/sbin/launchd:$USERLAND_BIN/launchd"
+        "/sbin/pearmount:$USERLAND_BIN/pearmount"
         "/bin/sh:$USERLAND_BIN/sh"
     )
     {

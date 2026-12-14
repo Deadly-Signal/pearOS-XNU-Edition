@@ -49,6 +49,7 @@ enum : uint8_t {
 	kStatusDriver = 2,
 	kStatusDriverOk = 4,
 	kStatusFeaturesOk = 8,
+	kStatusDeviceNeedsReset = 64,
 };
 
 /* A single 4 KiB DMA-backed page, mapped to one device-visible IOVA. */
@@ -151,7 +152,8 @@ public:
 	bool configureQueue(uint16_t index, SplitQueue *queue);
 	void notifyQueue(uint16_t index, SplitQueue *queue);
 	void synchronize(bool toDevice);
-	void reset();
+	/* Acknowledge reset before reconfiguring or unmapping DMA buffers. */
+	bool reset();
 
 	/* Device-specific config window (capability type 4), if present. */
 	volatile uint8_t *deviceConfig() const

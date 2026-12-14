@@ -9,10 +9,9 @@ the current XNU IOKit/KXLD build path is C/C++ and has no Rust driver ABI or
 IOKit bindings. Keep unsafe DMA/MMIO access small, reviewed and behind typed
 helpers rather than trying to put the whole driver in Rust.
 
-The current tree has an XNU kernel, kext build path and IOStorageFamily, but no
-project-owned PCI bus enumerator, VirtIO core, network interface, or framebuffer
-driver yet. Do not start three independent PCI drivers before providing one
-shared and tested PCI/resource/interrupt layer.
+The PCI resource provider and modern VirtIO split-ring transport are shared
+by the block, network and 2D GPU drivers. PCI interrupt routing and the desktop
+and BSD network adapters are still in development.
 
 ## Order of implementation
 
@@ -50,9 +49,10 @@ shared and tested PCI/resource/interrupt layer.
      receive buffers, enables bus mastering only after queue configuration, and
      completes a DHCPDISCOVER/DHCPOFFER exchange in both directions under QEMU.
      The kext's second personality, `PearVirtIOBlock`, reuses that transport for
-     read, write and flush requests: capacity from device config, a
-     header/data/status chain reading sector 0, and a write/flush/read-back
-     self-test whose marker is also checked in the host image after QEMU exits. A third
+      read, write and flush requests. It reports capacity and write protection
+      through `IOBlockStorageDevice`; IOStorageFamily publishes `IOMedia` and
+      the BSD disk node. The boot test mounts a disposable disk and checks
+      guest I/O, QEMU flush completion and host-image persistence. A third
      personality, `PearVirtIOGpu`, runs the 2D control path: modern
      capabilities, `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
      `RESOURCE_ATTACH_BACKING` over a multi-segment DMA framebuffer, `SET_SCANOUT`
@@ -63,8 +63,8 @@ shared and tested PCI/resource/interrupt layer.
      directory through the fw_cfg DMA interface, allocates a physically
      contiguous framebuffer of QEMU's exact required size, and publishes a
      `RAMFBCfg` descriptor with a fw_cfg DMA write; a separate boot test asserts
-     its pixels. Interrupt completion, an `IOFramebuffer` adapter, IOMedia
-     adaptation, multi-queue support and BSD `ifnet` attachment remain.
+      its pixels. Interrupt completion, an `IOFramebuffer` adapter,
+      multi-queue support and BSD `ifnet` attachment remain.
      Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
@@ -75,11 +75,12 @@ shared and tested PCI/resource/interrupt layer.
    IOMMU/platform access, hotplug and reset recovery unless a device requires
    them. Do not assume guest virtual addresses are DMA addresses: define and
    test the physical/DMA mapping and cache-coherency contract first.
-4. **VirtIO block.** Start with read-only/read-write sector I/O, capacity,
-   flush and request completion; validate against a disposable QEMU disk and
-   error injection. Adapt the device to XNU's storage stack and the existing
-   IOStorageFamily rather than exposing a private disk API. Do this before
-   network because boot/root storage is foundational.
+4. **VirtIO block.** `PearVirtIOBlock` serializes access to a single split
+   queue and negotiates read-only media and cache flushing. Use
+   `/sbin/pearmount [-r] /dev/disk0 /mnt` and `/sbin/pearmount -u /mnt` to
+   mount and unmount an ext-family data disk through Darwin's `ext4` VFS.
+   Root still boots from the RAM disk. Interrupt completion, recovery and
+   error-injection coverage remain.
 5. **VirtIO network.** Start with one RX and TX queue pair, MAC configuration
    and Ethernet frames, with checksum/segmentation offloads disabled. Bridge it
    to XNU's BSD `ifnet` path; add multi-queue and offloads only after packet
