@@ -193,8 +193,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Publish PCI device identity, validated BAR extents, serialized config
       access, INTx pin/line metadata and MSI-X table/PBA resources on the IOKit
       nubs; QEMU validates the VirtIO MSI-X regions against assigned BARs.
+- [x] Dispatch XNU external interrupts and route MSI-X for the VirtIO block,
+      network and GPU control queues on q35.
 - [ ] Implement the remaining PCI provider/resource groundwork in
-      `docs/VIRTUAL-DEVICES.md`: direct AML `_CRS` fallback and interrupt
+      `docs/VIRTUAL-DEVICES.md`: direct AML `_CRS` fallback and legacy INTx
       routing are still open; the modern VirtIO PCI/split-ring core is in place. UEFI
       MCFG/ECAM, bridge traversal, root windows, safe assigned-BAR
       sizing/mapping, IOKit device nubs, bus-master isolation, modern capability
@@ -203,7 +205,7 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       validates a 2D scanout at 1280x800 on the same transport.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.
-- [ ] Add VirtIO interrupt completion and recovery, and attach the network
+- [ ] Add VirtIO reset recovery and error injection, and attach the network
       driver as an XNU BSD `ifnet`.
 - [ ] Replace the VirtIO GPU 2D boot validation with an `IOFramebuffer`
       adapter so the desktop can draw on the scanout (accelerated rendering

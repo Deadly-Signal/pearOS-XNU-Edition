@@ -311,6 +311,14 @@ wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
     "the VirtIO GPU control queue was not activated"
 wait_for_text {PearVirtIOGpu: 2D scanout active } \
     "the VirtIO GPU 2D scanout did not become active"
+# Route programming alone does not prove delivery. Each marker follows both
+# a new platform interrupt generation and a completed used-ring entry.
+wait_for_text {PearVirtIOGpu: MSI-X control completion} \
+    "the GPU control queue did not complete through MSI-X"
+wait_for_text {PearVirtIO: MSI-X network completion} \
+    "the network queue did not complete through MSI-X"
+wait_for_text {PearVirtIOBlock: MSI-X completion type=0} \
+    "the first VirtIO disk read did not complete through MSI-X"
 wait_for_text {PearVGA: linear mode 1280x800 x32 enabled} \
     "the QEMU standard VGA did not enter linear framebuffer mode"
 wait_for_text {PearVGA: framebuffer painted 1280x800} \
@@ -340,6 +348,9 @@ run_shell {IFS= read -r marker < /mnt/guestwrite && printf '%s\n' "$marker"} \
     {PEAROS_GUEST_WRITE_OK}
 run_shell {/sbin/pearmount -u /mnt && test ! -e /mnt/blockmarker} \
     "the mounted VirtIO filesystem did not unmount"
+wait_for_text {PearVirtIOBlock: MSI-X completion type=4} \
+    "the disk cache flush did not complete through MSI-X"
+puts "PASS: MSI-X queue completion for GPU, network, disk read and cache flush"
 puts "PASS: VirtIO /dev/disk0 mounted via ext4; fixture and guest-written files read back"
 
 # 2b. It runs with the login environment launchd gives it.

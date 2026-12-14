@@ -662,3 +662,25 @@ The q35 run reported three MSI-X vectors each for block and GPU and four
 for the network function behind the PCIe root port. All three tables started
 at BAR1 offset `0`, with the pending-bit array at `0x800`. The test requires
 validated regions for each function. Queue completion still uses polling.
+
+### 8. Exercise the XNU external-interrupt dispatcher
+
+After updating the kernel submodule, rebuild both copies of the shared
+transport and embed the new kernel and drivers together:
+
+```sh
+scripts/build-xnu.sh
+scripts/build-kexts.sh --only PearPCIScan --force
+scripts/build-kexts.sh --only PearVirtIO --force
+scripts/build-kexts.sh --only PearVirtIOGpu --force
+scripts/build-pearboot.sh
+scripts/test-darwin-shell-qemu.sh --toybox --services --timeout 300
+```
+
+QEMU q35 with two CPUs passed the GPU control, network transmit, first disk
+read and cache-flush MSI-X assertions. The GPU used vector `0x90`, block
+`0x91` and network `0x92`; assignment depends on driver start order. Each
+marker required a new interrupt sequence and used-ring progress. The same
+boot received its DHCP offer, activated 1280×800 VirtIO GPU scanout, verified
+the VGA pixels, completed two disk flushes, and confirmed the guest write
+persisted after shutdown. The Darwin shell and daemon checks passed.

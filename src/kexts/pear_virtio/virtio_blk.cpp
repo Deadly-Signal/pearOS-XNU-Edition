@@ -8,8 +8,8 @@
  * `IOBlockStorageDriver` matches this provider and publishes the `IOMedia` that
  * a filesystem (ext4 here) mounts.
  *
- * The request path is synchronous internally (the split-ring transport has no
- * interrupt source yet). Accepted requests invoke the storage completion once,
+ * One outstanding request sleeps for its queue interrupt. Accepted requests
+ * invoke the storage completion once,
  * outside the queue lock so that IOStorageFamily can submit another request.
  */
 #include <IOKit/IOLocks.h>
@@ -159,11 +159,11 @@ PearVirtIOBlock::bringUpTransport(IOService *provider)
 	    !fTransport.allocateQueue(0, &fQueue, kQueueSize) ||
 	    !fTransport.allocatePage(&fHeaderPage) ||
 	    !fTransport.allocatePage(&fDataPage) ||
-	    !fTransport.configureQueue(0, &fQueue)) {
+	    !fTransport.configureQueue(0, &fQueue, provider)) {
 		return fTransport.fail("block queue setup failed");
 	}
-	/* Completion is polled until the PCI provider can route interrupts. */
-	write16(fQueue.ring.bytes, fQueue.availableOffset, kAvailNoInterrupt);
+	write16(fQueue.ring.bytes, fQueue.availableOffset,
+	    fTransport.hasInterrupt() ? 0 : kAvailNoInterrupt);
 	fTransport.synchronize(true);
 
 	fDMAExposed = true;
@@ -266,6 +266,12 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 	    (volatile VirtQueueUsedElement *)(fQueue.ring.bytes + fQueue.usedOffset + 4);
 	const uint32_t expected = type == kBlkRequestIn ? length + 1 : 1;
 	for (unsigned int attempt = 0; attempt < 5000; ++attempt) {
+		// Even a fast completion must have a corresponding external event.
+		// The used ring, not the interrupt alone, transfers DMA ownership.
+		if (fTransport.hasInterrupt() && !fTransport.waitForInterrupt()) {
+			IOLog("PearVirtIOBlock: MSI-X wait failed\n");
+			break;
+		}
 		fTransport.synchronize(false);
 		if (common[kCommonDeviceStatus] & kStatusDeviceNeedsReset) {
 			tearDown(getProvider());
@@ -281,6 +287,10 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 			}
 			switch (*status) {
 			case kBlkStatusOk:
+				if (fTransport.hasInterrupt() && (fQueueIndex == 1 || type == kBlkRequestFlush)) {
+					IOLog("PearVirtIOBlock: MSI-X completion type=%u used=%u\n",
+					    type, usedIndex);
+				}
 				return written == expected ? kIOReturnSuccess : kIOReturnUnderrun;
 			case kBlkStatusIOError:
 				return kIOReturnIOError;
@@ -294,7 +304,9 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 		if (usedIndex != (uint16_t)(fQueueIndex - 1)) {
 			break;
 		}
-		IOSleep(1);
+		if (!fTransport.hasInterrupt()) {
+			IOSleep(1);
+		}
 	}
 	/* Never reuse pages if the device may still own the pending request. */
 	const IOReturn result = *used == (uint16_t)(fQueueIndex - 1)

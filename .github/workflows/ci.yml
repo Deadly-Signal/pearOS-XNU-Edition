@@ -149,3 +149,7 @@ jobs:
           sudo apt-get install -y clang meson ninja-build file
       - name: Run check
         run: ./scripts/check-host.sh
+      - name: Check kext build and Darwin QEMU scripts
+        run: |
+          bash -n scripts/build-kexts.sh
+          bash -n scripts/test-darwin-shell-qemu.sh

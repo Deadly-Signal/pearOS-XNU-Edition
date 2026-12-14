@@ -8,6 +8,7 @@
 #include <mach/kmod.h>
 #include <libkern/libkern.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
@@ -30,6 +31,14 @@ class PearPCIDevice : public IOService {
 	uint8_t fBus;
 	uint8_t fDevice;
 	uint8_t fFunction;
+	uint8_t fMsixCap;
+	uint8_t fTableIndex;
+	uint16_t fVectorCount;
+	uint32_t fTableOffset;
+	uint32_t fVector;
+	uint64_t fSequence;
+	IOMemoryMap *fTableMap;
+	IOReturn setMSIX(bool enable);
 
 public:
 	virtual bool start(IOService *provider) override;
@@ -37,6 +46,13 @@ public:
 	    bool waitForFunction, void *param1, void *param2,
 	    void *param3, void *param4) override;
 	void setLocation(uint8_t bus, uint8_t device, uint8_t function);
+	void setMSIXResource(uint8_t cap, uint8_t index, uint32_t offset, uint16_t count)
+	{
+		fMsixCap = cap;
+		fTableIndex = index;
+		fTableOffset = offset;
+		fVectorCount = count;
+	}
 };
 
 OSDefineMetaClassAndStructors(PearPCIScan, IOService);
@@ -285,6 +301,68 @@ PearPCIDevice::setLocation(uint8_t bus, uint8_t device, uint8_t function)
 	fBus = bus;
 	fDevice = device;
 	fFunction = function;
+	fMsixCap = 0;
+	fTableMap = NULL;
+}
+
+// The provider owns entry zero for one serialized completion stream per
+// function. Never unmask inherited firmware entries or write the PBA.
+IOReturn
+PearPCIDevice::setMSIX(bool enable)
+{
+	if (!fMsixCap) {
+		return kIOReturnUnsupported;
+	}
+	IOService *platform = getPlatform();
+	constexpr uint32_t enabled = 1U << 31, masked = 1U << 30;
+	IOLockLock(gPciConfigLock);
+	const uint32_t cap = pci_read_unlocked(fBus, fDevice, fFunction, fMsixCap);
+	if (enable == (fTableMap != NULL) || (enable && (cap & enabled))) {
+		IOLockUnlock(gPciConfigLock);
+		return kIOReturnBusy;
+	}
+	uint32_t address = 0;
+	if (enable) {
+		fTableMap = mapDeviceMemoryWithIndex(fTableIndex, kIOMapInhibitCache);
+		if (!fTableMap || !fTableMap->getVirtualAddress() ||
+		    platform->callPlatformFunction("PearAllocateMSI", false, this,
+		        &fVector, &address, &fSequence) != kIOReturnSuccess) {
+			if (fTableMap) {
+				fTableMap->release();
+				fTableMap = NULL;
+			}
+			IOLockUnlock(gPciConfigLock);
+			return kIOReturnNoResources;
+		}
+	}
+	auto *table = (volatile uint32_t *)(fTableMap->getVirtualAddress() + fTableOffset);
+	pci_write_unlocked(fBus, fDevice, fFunction, fMsixCap, cap | enabled | masked);
+	for (unsigned i = 0; i < fVectorCount; ++i) {
+		table[4 * i + 3] = 1;
+	}
+	if (enable) {
+		table[0] = address;
+		table[1] = 0;
+		table[2] = fVector;
+		table[3] = 0;
+	}
+	(void)table[3]; // Drain posted writes before clearing the function mask.
+	pci_write_unlocked(fBus, fDevice, fFunction, fMsixCap,
+	    enable ? (cap | enabled) & ~masked : (cap | masked) & ~enabled);
+	const uint32_t control = pci_read_unlocked(fBus, fDevice, fFunction, fMsixCap);
+	bool ok = (control & (enabled | masked)) == (enable ? enabled : masked);
+	if (!enable || !ok) {
+		table[3] = 1;
+		(void)table[3];
+		platform->callPlatformFunction("PearReleaseMSI", false, this, &fVector, NULL, NULL);
+		fTableMap->release();
+		fTableMap = NULL;
+	} else {
+		printf("pearos-pci: MSI-X %02x:%02x.%x entry=0 vector=0x%x\n",
+		    fBus, fDevice, fFunction, fVector);
+	}
+	IOLockUnlock(gPciConfigLock);
+	return ok ? kIOReturnSuccess : kIOReturnIOError;
 }
 
 IOReturn
@@ -295,6 +373,16 @@ PearPCIDevice::callPlatformFunction(const char *functionName,
 	(void)waitForFunction;
 	(void)param3;
 	(void)param4;
+	if (functionName && !strcmp(functionName, "PearPCISetMSIX")) {
+		return setMSIX(param1 != NULL);
+	}
+	if (functionName && !strcmp(functionName, "PearPCIWaitMSIX")) {
+		// The queue owner serializes wait and teardown. Never sleep holding
+		// the global configuration lock.
+		IOService *platform = getPlatform();
+		return fTableMap ? platform->callPlatformFunction("PearWaitMSI", false,
+		    this, &fVector, NULL, &fSequence) : kIOReturnNotOpen;
+	}
 	if (functionName &&
 	    strcmp(functionName, "PearPCIReadConfigDword") == 0) {
 		const uintptr_t offset = (uintptr_t)param1;
@@ -838,6 +926,9 @@ pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
 		        interruptInfo->msiOffset, 8);
 	}
 	if (interruptInfo->msixOffset != 0) {
+		nub->setMSIXResource(interruptInfo->msixOffset,
+		    bars[interruptInfo->msixTableBar].memoryIndex,
+		    interruptInfo->msixTableOffset, interruptInfo->msixVectorCount);
 		propertiesSet = propertiesSet &&
 		    nub->setProperty("pci-msix-capability-offset",
 		        interruptInfo->msixOffset, 8) &&

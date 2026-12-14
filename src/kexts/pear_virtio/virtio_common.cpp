@@ -363,7 +363,7 @@ Transport::allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size)
 }
 
 bool
-Transport::configureQueue(uint16_t index, SplitQueue *queue)
+Transport::configureQueue(uint16_t index, SplitQueue *queue, IOService *interruptProvider)
 {
 	if (!fCommon || !queue || index >= 2) {
 		return false;
@@ -381,6 +381,23 @@ Transport::configureQueue(uint16_t index, SplitQueue *queue)
 		IOLog("PearVirtIO: queue %u notify offset is outside its window\n",
 		    (unsigned)index);
 		return false;
+	}
+	// Bind entry zero before enabling a serialized queue. A device without
+	// MSI-X retains its polling path, but a failed route must not go unnoticed.
+	if (interruptProvider && interruptProvider->getProperty("pci-msix-capability-offset")) {
+		// RX and TX may share the same vector and a single queue consumer.
+		if ((fInterruptProvider && fInterruptProvider != interruptProvider) ||
+		    (!fInterruptProvider && interruptProvider->callPlatformFunction(
+		    "PearPCISetMSIX", false, this, NULL, NULL, NULL) != kIOReturnSuccess)) {
+			IOLog("PearVirtIO: could not route MSI-X\n");
+			return false;
+		}
+		fInterruptProvider = interruptProvider;
+		write16(fCommon, kCommonQueueMsixVector, 0);
+		if (read16(fCommon, kCommonQueueMsixVector) != 0) {
+			IOLog("PearVirtIO: queue rejected MSI-X entry zero\n");
+			return false;
+		}
 	}
 	write16(fCommon, kCommonQueueSize, queue->size);
 	write64(fCommon, kCommonQueueDesc, queue->ring.iova);
@@ -423,6 +440,13 @@ Transport::synchronize(bool toDevice)
 }
 
 bool
+Transport::waitForInterrupt()
+{
+	return fInterruptProvider && fInterruptProvider->callPlatformFunction(
+	    "PearPCIWaitMSIX", false, NULL, NULL, NULL, NULL) == kIOReturnSuccess;
+}
+
+bool
 Transport::reset()
 {
 	if (!fCommon) {
@@ -430,6 +454,11 @@ Transport::reset()
 	}
 	/* Modern PCI resets queues through the Device Status register. */
 	fCommon[kCommonDeviceStatus] = 0;
+	if (fInterruptProvider) {
+		fInterruptProvider->callPlatformFunction("PearPCISetMSIX", false,
+		    NULL, NULL, NULL, NULL);
+		fInterruptProvider = NULL;
+	}
 	for (unsigned int attempt = 0; attempt < 1000; ++attempt) {
 		if (fCommon[kCommonDeviceStatus] == 0) {
 			return true;
@@ -494,7 +523,8 @@ Transport::driverOk()
 	fCommon[kCommonDeviceStatus] =
 	    (uint8_t)(fCommon[kCommonDeviceStatus] | kStatusDriverOk);
 	__asm__ volatile("" ::: "memory");
-	return (fCommon[kCommonDeviceStatus] & kStatusDriverOk) != 0;
+	return (fCommon[kCommonDeviceStatus] & kStatusDriverOk) != 0 ||
+	    fail("device rejected DRIVER_OK");
 }
 
 bool

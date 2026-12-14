@@ -180,14 +180,21 @@ PearVirtIONet::sendDhcpDiscover()
 	volatile uint16_t *used =
 	    usedIndex(fTxQueue.ring.bytes, fTxQueue.usedOffset);
 	for (unsigned int attempt = 0; attempt < 2000; ++attempt) {
-		__asm__ volatile("" ::: "memory");
+		if (fTransport.hasInterrupt() && !fTransport.waitForInterrupt()) {
+			break;
+		}
+		fTransport.synchronize(false);
 		if (*used != 0) {
+			if (fTransport.hasInterrupt()) {
+				IOLog("PearVirtIO: MSI-X network completion\n");
+			}
 			IOLog("PearVirtIO: transmitted DHCPDISCOVER (%u bytes)\n",
 			    kVirtioNetHeaderSize + frameLength);
 			return true;
 		}
-		fTransport.synchronize(false);
-		IOSleep(1);
+		if (!fTransport.hasInterrupt()) {
+			IOSleep(1);
+		}
 	}
 	IOLog("PearVirtIO: transmit queue did not complete DHCPDISCOVER\n");
 	return false;
@@ -245,7 +252,15 @@ PearVirtIONet::receiveDhcpOffer()
 				option += length;
 			}
 		}
-		IOSleep(1);
+		// A shared TX/RX interrupt may already have covered this offer.
+		// Drain the RX ring above before sleeping for another generation.
+		if (fTransport.hasInterrupt()) {
+			if (!fTransport.waitForInterrupt()) {
+				break;
+			}
+		} else {
+			IOSleep(1);
+		}
 	}
 	IOLog("PearVirtIO: receive queue timed out waiting for DHCPOFFER\n");
 	return false;
@@ -297,12 +312,12 @@ PearVirtIONet::start(IOService *provider)
 	if (!publishReceiveBuffers()) {
 		return fTransport.fail("receive buffers could not be published");
 	}
-	if (!fTransport.configureQueue(0, &fRxQueue)) {
+	if (!fTransport.configureQueue(0, &fRxQueue, provider)) {
 		return fTransport.fail("receive queue configuration failed");
 	}
 	if (!fTransport.allocateQueue(1, &fTxQueue, kQueueSize) ||
 	    !fTransport.allocatePage(&fTxBuffer) ||
-	    !fTransport.configureQueue(1, &fTxQueue)) {
+	    !fTransport.configureQueue(1, &fTxQueue, provider)) {
 		return fTransport.fail("transmit queue configuration failed");
 	}
 

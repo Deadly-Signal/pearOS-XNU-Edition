@@ -10,7 +10,7 @@ IOKit bindings. Keep unsafe DMA/MMIO access small, reviewed and behind typed
 helpers rather than trying to put the whole driver in Rust.
 
 The PCI resource provider and modern VirtIO split-ring transport are shared
-by the block, network and 2D GPU drivers. PCI interrupt routing and the desktop
+by the block, network and 2D GPU drivers. They use MSI-X on q35. Desktop
 and BSD network adapters are still in development.
 
 ## Order of implementation
@@ -45,12 +45,19 @@ and BSD network adapters are still in development.
      reads/command updates and map BARs through IOKit. The nub exposes INTx
      pin/line metadata and MSI capability offsets. It publishes MSI-X resources
      only if the vector table and pending-bit array fit within claimed MMIO
-     BARs and do not overlap. Interrupt delivery still needs a controller.
+     BARs and do not overlap.
      On x86, `osfmk/i386/trap.c` passes external interrupts to
      `PE_incoming_interrupt` with the CPU number above the low vector byte.
-     `pexpert/i386/pe_interrupt.c` has one shared handler slot. Install a
-     platform dispatcher before enabling MSI-X; individual PCI functions
-     must not replace that handler.
+     `PearPlatformExpert` installs one shared dispatcher in that slot.
+     It allocates external vectors from `0x90` through `0xcf`, targets the
+     boot CPU's local APIC and tracks a sequence number per vector. The
+     handler acknowledges the APIC and wakes waiters without calling a kext.
+     `PearPCIDevice` masks the function while programming table entry zero,
+     leaving unused entries masked. Each function gets its own vector;
+     network RX and TX share one. The transport verifies the queue-vector
+     register, waits for a new event and checks the used ring before reusing
+     descriptors. Devices without MSI-X retain polling. A failed MSI-X wait
+     fails the request rather than silently switching to polling.
 
      The `PearVirtIO` network adapter discovers/maps modern capabilities, negotiates
      `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC. It
@@ -72,7 +79,7 @@ and BSD network adapters are still in development.
      directory through the fw_cfg DMA interface, allocates a physically
      contiguous framebuffer of QEMU's exact required size, and publishes a
      `RAMFBCfg` descriptor with a fw_cfg DMA write; a separate boot test asserts
-     its pixels. Interrupt completion, an `IOFramebuffer` adapter,
+     its pixels. An `IOFramebuffer` adapter,
      multi-queue support and BSD `ifnet` attachment remain. Direct AML `_CRS`
      evaluation is still needed when the UEFI root-bridge resource snapshot is
      unavailable.
@@ -89,7 +96,7 @@ and BSD network adapters are still in development.
    queue and negotiates read-only media and cache flushing. Use
    `/sbin/pearmount [-r] /dev/disk0 /mnt` and `/sbin/pearmount -u /mnt` to
    mount and unmount an ext-family data disk through Darwin's `ext4` VFS.
-   Root still boots from the RAM disk. Interrupt completion, recovery and
+   Root still boots from the RAM disk. Reset recovery and
    error-injection coverage remain.
 5. **VirtIO network.** Start with one RX and TX queue pair, MAC configuration
    and Ethernet frames, with checksum/segmentation offloads disabled. Bridge it

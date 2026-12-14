@@ -224,13 +224,22 @@ PearVirtIOGpu::submit(DmaBuffer *request, uint32_t requestLength,
 
 	bool completed = false;
 	for (unsigned int attempt = 0; attempt < 2000; ++attempt) {
+		if (fTransport.hasInterrupt() && !fTransport.waitForInterrupt()) {
+			break;
+		}
 		fTransport.synchronize(false);
 		if (*usedIndex != fUsedSeen) {
+			// Only one control chain can be outstanding on this queue.
+			if (*usedIndex != (uint16_t)(fUsedSeen + 1)) {
+				return false;
+			}
 			fUsedSeen = *usedIndex;
 			completed = true;
 			break;
 		}
-		IOSleep(1);
+		if (!fTransport.hasInterrupt()) {
+			IOSleep(1);
+		}
 	}
 	if (!completed) {
 		IOLog("PearVirtIOGpu: control command 0x%x timed out\n",
@@ -245,6 +254,9 @@ PearVirtIOGpu::submit(DmaBuffer *request, uint32_t requestLength,
 		return false;
 	}
 	++fAvailIndex;
+	if (fTransport.hasInterrupt() && fAvailIndex == 1) {
+		IOLog("PearVirtIOGpu: MSI-X control completion\n");
+	}
 	return true;
 }
 
@@ -286,7 +298,7 @@ PearVirtIOGpu::start(IOService *provider)
 	if (!fTransport.allocateQueue(0, &fControlQueue, kQueueSize) ||
 	    !fTransport.allocateBuffer(4096, &fRequest) ||
 	    !fTransport.allocateBuffer(4096, &fResponse) ||
-	    !fTransport.configureQueue(0, &fControlQueue)) {
+	    !fTransport.configureQueue(0, &fControlQueue, provider)) {
 		return fTransport.fail("GPU control queue setup failed");
 	}
 	if (provider->callPlatformFunction("PearPCIUpdateCommand", false,

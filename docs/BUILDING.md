@@ -120,19 +120,25 @@ Expect `Mach-O 64-bit x86_64` and `__TEXT vmaddr 0xffffff8000200000`.
 
 ## 6. Kexts and root image
 
-Two real kexts are built as booter payloads and embedded in the loader:
+Build the booter kexts against the kernel from step 4. The MSI-X transport
+needs the matching `PearPlatformExpert` external-interrupt dispatcher:
 
 ```sh
 ./scripts/build-kexts.sh --force
 ```
 
-This produces `build/kexts/PearBootStub.kext`,
+This produces `PearPCIScan`, `PearVirtIO` (network and storage),
+`PearVirtIOGpu`, VGA and RAMFB bundles alongside `build/kexts/PearBootStub.kext`,
 `build/kexts/IOStorageFamily.kext` (vendored Apple storage family) and
 `build/kexts/ext4.kext` (vendored PureDarwin ext4). Each is an
 `MH_KEXT_BUNDLE` whose undefined symbols KXLD resolves against the running
 kernel. The IOStorageFamily `Info.plist` is unifdef'd and gets the pearOS
 `PearIOStorageBootstrap` anchor at build time; the vendored sources are not
 edited. Requires the kernel build (step 4) for `EXPORT_HDRS`.
+
+Separate `--only` invocations for different bundles can run concurrently.
+Each uses private temporary sources and objects and checks for `_kmod_info`
+before reporting success. Wait for all builds before embedding the bundles.
 
 The root filesystem image defaults to 128 MiB so it can hold the expanded
 Darwin frameworks and ICU runtime. Override with `--size MB` when needed:

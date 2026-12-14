@@ -21,6 +21,10 @@ provider-less code-signing configuration and `CONFIG_KXLD`. Read its message and
 `docs/` for the rationale. Add new kernel changes as further commits on the
 branch; keep this directory for what is not on the branch.
 
+The shared x86 external-interrupt dispatcher lives in the fork's
+`iokit/Kernel/PearPlatformExpert.cpp`. Rebuild the kernel before embedding
+the MSI-X-capable PCI and VirtIO kexts (see [BUILD-LOG](../../docs/BUILD-LOG.md)).
+
 ## Current state
 
 Five Linux portability patches apply in series to the pristine

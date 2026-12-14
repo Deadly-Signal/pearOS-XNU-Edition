@@ -149,7 +149,9 @@ public:
 	bool allocatePage(DmaPage *page);
 	bool allocateBuffer(uint32_t length, DmaBuffer *buffer);
 	bool allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size);
-	bool configureQueue(uint16_t index, SplitQueue *queue);
+	bool configureQueue(uint16_t index, SplitQueue *queue, IOService *interruptProvider = NULL);
+	bool waitForInterrupt();
+	bool hasInterrupt() const { return fInterruptProvider != NULL; }
 	void notifyQueue(uint16_t index, SplitQueue *queue);
 	void synchronize(bool toDevice);
 	/* Acknowledge reset before reconfiguring or unmapping DMA buffers. */
@@ -182,6 +184,7 @@ public:
 	bool fail(const char *message);
 
 private:
+	IOService *fInterruptProvider = NULL;
 	IOMemoryMap *fBarMaps[6];
 	volatile uint8_t *fCommon;
 	volatile uint8_t *fNotify;
