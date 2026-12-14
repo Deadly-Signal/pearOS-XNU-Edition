@@ -467,6 +467,10 @@ pub trait Handler: Clone {
     #[cfg(feature = "aml")]
     fn aml_checkpoint(&self) -> Result<(), aml::AmlError> { Ok(()) }
 
+    /// Discovery/mock hosts can serialize a synthetic global lock. A real
+    /// hardware owner must refuse it when no FACS mapping is available.
+    fn aml_allow_unmapped_global_lock(&self) -> bool { true }
+
     /// Look up an immutable ACPI description table in the host's validated catalog.
     fn aml_data_table(&self, _signature: &str, _oem_id: &str, _table_id: &str) -> Option<&[u8]> { None }
 

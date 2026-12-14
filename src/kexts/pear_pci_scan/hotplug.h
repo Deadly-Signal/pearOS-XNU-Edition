@@ -15,6 +15,7 @@ struct HotRoot {
 	HotSlot *slots;
 	BridgeParent parents[256];
 	uint32_t bootSlots[256];
+	uint8_t bootFunctions[256][32];
 	uint16_t segment;
 	uint8_t first, last;
 };
@@ -73,6 +74,35 @@ pci_hotplug_quiet(uint16_t segment, uint8_t bus, uint8_t dev)
 	return !(check & 7) && (!pin || (check & 0x400));
 }
 
+// The AML worker may read only enumerated functions and their standard
+// configuration header. It must not probe absent functions, access vendor
+// capability registers, or mutate the PCI provider's resources.
+static bool
+pci_aml_config_read(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn,
+    uint8_t reg, uint32_t *value)
+{
+	if (!value || dev >= 32 || fn >= 8 || reg >= 0x40 || (reg & 3)) return false;
+	HotRoot *root = gHotplugRoots;
+	while (root && (root->segment != segment || bus < root->first || bus > root->last))
+		root = root->next;
+	if (!root) return false;
+	bool owned = (root->bootFunctions[bus][dev] & (1U << fn)) != 0;
+	if (!owned && fn == 0) {
+		for (HotSlot *slot = root->slots; slot; slot = slot->next) {
+			if (slot->bus == bus && slot->device == dev && slot->nub) {
+				owned = true;
+				break;
+			}
+		}
+	}
+	if (!owned) return false;
+	IOLockLock(gPciConfigLock);
+	const uint32_t id = pci_read_unlocked(segment, bus, dev, fn, 0);
+	if (pci_function_present(id)) *value = reg ? pci_read_unlocked(segment, bus, dev, fn, reg) : id;
+	IOLockUnlock(gPciConfigLock);
+	return pci_function_present(id);
+}
+
 // ABI shared with src/kernel/aml: 0x0c/0x18 resolve the AML bridge chain,
 // 1 is Device Check, 3 prepares _EJ0, and 4 confirms the slot is empty.
 static uint32_t
@@ -129,7 +159,8 @@ pci_hotplug_event(unsigned op, uint16_t segment, uint8_t bus, uint8_t dev, uint8
 		IOFree(slot, sizeof(*slot));
 		return 1;
 	}
-	const auto irq = pci_read_interrupt_info(segment, bus, dev, fn, 0, slot->bars);
+	auto irq = pci_read_interrupt_info(segment, bus, dev, fn, 0, slot->bars);
+	pci_requester_path(irq, segment, bus, dev, fn, root->parents);
 	const auto *route = pci_intx_route(segment, bus, dev, fn, irq.pin, root->parents);
 	if (!pci_publish_device(segment, bus, dev, fn, id, pci_read(segment, bus, dev, fn, 8),
 	    header, slot->bars, &irq, route, &slot->nub)) {

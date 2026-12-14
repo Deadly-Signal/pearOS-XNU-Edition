@@ -118,6 +118,16 @@ fn resource_descriptor(bytes: &[u8]) -> Result<(Option<Resource>, &[u8]), AmlErr
             0x04 => irq_format_descriptor(descriptor_bytes),
             0x05 => dma_format_descriptor(descriptor_bytes),
             0x08 => io_port_descriptor(descriptor_bytes),
+            0x09 if length == 3 => {
+                let base = LittleEndian::read_u16(&descriptor_bytes[1..3]);
+                // FixedIO decodes the low ten address bits.
+                if base > 0x3ff || descriptor_bytes[3] == 0 ||
+                    u32::from(base) + u32::from(descriptor_bytes[3]) > 0x400 {
+                    return Err(AmlError::InvalidResourceDescriptor);
+                }
+                Ok(Resource::IOPort(IOPortDescriptor { decodes_full_address: false,
+                    memory_range: (base, base), base_alignment: 1, range_length: descriptor_bytes[3] }))
+            },
             0x0F if length == 1 && remaining_bytes.is_empty() => return Ok((None, &[])),
             _ => Err(AmlError::InvalidResourceDescriptor),
         }?;

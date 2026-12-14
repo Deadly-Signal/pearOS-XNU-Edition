@@ -264,6 +264,29 @@ PEARBOOT_FEATURES=aml-runtime,intx-routes ./scripts/build-pearboot.sh \
 QMP adds two endpoints on a conventional PCI bridge. The test requires a
 distinct firmware Device Check notification for each, plus fixed SCI delivery.
 
+The experimental EC owner can be compiled into the resident runtime with
+`PEARBOOT_FEATURES=force-aml,acpi-ec` and checked with the same QEMU test.
+QEMU q35 has no supported EC; this checks the no-controller path and existing
+SCI/hotplug regressions. Host tests exercise actual EC command sequences via
+mock I/O. Do not enable the experimental feature on production hardware
+until exclusive ownership and firmware resource arbitration are validated.
+
+The interrupt-only VT-d mode is experimental and opt-in. Rebuild XNU and
+PearPCIScan together, then test on the emulated Intel remapper:
+
+```sh
+PEARBOOT_FEATURES=force-aml,vtd-remap ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-vtd.efi
+./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-vtd.efi --vtd
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --vtd --pci-only --root-source aml
+```
+
+Both runners add QEMU's `intel-iommu,intremap=on,dma-translation=off`.
+The first checks real remapped SCI delivery; the second requires remappable
+MSI-X messages and VirtIO queue completions. This does not enable DMA
+translation or claim physical platform support.
+
 The forced-AML regression can additionally inject self-checking ACPI tables
 with `--aml-fixtures` to exercise the real firmware catalog and definition
 block loading, without installing an ASL compiler:

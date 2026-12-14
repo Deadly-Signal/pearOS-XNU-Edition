@@ -13,6 +13,59 @@ use core::str::FromStr;
 
 pub use crate::aml::resource::IrqDescriptor;
 
+/// Read candidate single-IRQ templates from _PRS, preserving firmware flags.
+/// A caller-provided policy rejects reserved GSIs, incompatible sharing,
+/// missing controller coverage and any other host-owned restriction.
+/// Keep the existing route if it is usable, otherwise choose the lowest
+/// policy cost (and GSI as a deterministic tie-breaker). No _SRS runs here.
+pub fn choose_link<H: Handler>(vm: &Interpreter<H>, link: &AmlName,
+    mut cost: impl FnMut(&IrqDescriptor) -> Option<u32>) -> Result<IrqDescriptor, AmlError> {
+    let child = |name: &str| AmlName::from_str(name)?.resolve(link);
+    let possible = vm.evaluate(child("_PRS")?, vec![])?;
+    let bytes = possible.as_buffer()?;
+    let [descriptor @ .., 0x79, checksum] = &bytes[..] else {
+        return Err(AmlError::InvalidResourceDescriptor);
+    };
+    if *checksum != 0 && bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)) != 0 {
+        return Err(AmlError::InvalidResourceDescriptor);
+    }
+    let candidates: Vec<Vec<u8>> = match descriptor {
+        [0x23, lo, hi, flags] if flags & 0xc6 == 0 => {
+            let mask = u16::from_le_bytes([*lo, *hi]);
+            (0..16).filter(|gsi| mask & (1 << gsi) != 0).map(|gsi| {
+                let [lo, hi] = (1u16 << gsi).to_le_bytes();
+                vec![0x23, lo, hi, *flags, 0x79, 0]
+            }).collect()
+        }
+        [0x89, lo, hi, flags, count, list @ ..] if flags & 0xe1 == 1 &&
+            usize::from(u16::from_le_bytes([*lo, *hi])) == list.len() + 2 &&
+            list.len() == usize::from(*count) * 4 => {
+            list.chunks_exact(4).map(|irq| {
+                let mut result = vec![0x89, 6, 0, *flags, 1];
+                result.extend_from_slice(irq);
+                result.extend([0x79, 0]);
+                result
+            }).collect()
+        }
+        _ => return Err(AmlError::InvalidResourceDescriptor),
+    };
+    let current = vm.evaluate(child("_CRS")?, vec![])?;
+    let current = resource::resource_descriptor_list(current).ok().and_then(|resources| {
+        match resources.as_slice() { [Resource::Irq(irq)] => Some(irq.clone()), _ => None }
+    });
+    let mut best = None;
+    for candidate in candidates {
+        let resources = resource::resource_descriptor_list(Object::Buffer(candidate).wrap())?;
+        let [Resource::Irq(irq)] = resources.as_slice() else { return Err(AmlError::UnexpectedResourceType); };
+        if !irq.is_consumer || irq.trigger != InterruptTrigger::Level { continue; }
+        if let Some(score) = cost(irq) {
+            let key = (current.as_ref() != Some(irq), score, irq.irq);
+            if best.as_ref().is_none_or(|(old, _)| key < *old) { best = Some((key, irq.clone())); }
+        }
+    }
+    best.map(|(_, irq)| irq).ok_or(AmlError::PrtInvalidGsi)
+}
+
 /// Program a single-resource PCI interrupt link. The caller owns the route,
 /// has masked its users and has reserved `gsi` with the interrupt controller.
 /// Discovery never calls this OS-side operation.
@@ -217,6 +270,13 @@ impl PciRoutingTable {
                 }
             }
 
+            // Duplicate keys are ambiguous, even if one happens to be first.
+            for (i, entry) in entries.iter().enumerate() {
+                if entries[..i].iter().any(|other| other.device == entry.device &&
+                    other.function == entry.function && other.pin == entry.pin) {
+                    return Err(AmlError::PrtInvalidSource);
+                }
+            }
             Ok(PciRoutingTable { entries })
         } else {
             Err(AmlError::InvalidOperationOnObject { op: Operation::DecodePrt, typ: prt.typ() })
@@ -235,11 +295,9 @@ impl PciRoutingTable {
         let entry = self
             .entries
             .iter()
-            .find(|entry| {
-                entry.device == device
-                    && (entry.function == 0xffff || entry.function == function)
-                    && entry.pin == pin
-            })
+            .filter(|entry| entry.device == device && entry.pin == pin &&
+                (entry.function == 0xffff || entry.function == function))
+            .min_by_key(|entry| entry.function != function)
             .ok_or(AmlError::PrtNoEntry)?;
 
         match entry.route_type {

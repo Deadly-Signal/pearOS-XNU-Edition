@@ -12,6 +12,7 @@ pub mod aml_resources;
 pub mod clock;
 pub mod devtree;
 pub mod dmar;
+pub mod vtd;
 pub mod macho;
 pub mod payload;
 pub mod plan;

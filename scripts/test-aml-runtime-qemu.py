@@ -18,8 +18,11 @@ connect = support["connect"]
 VM = support["VM"]
 
 
-def exercise(vm):
+def exercise(vm, vtd=False):
     vm.execute("cont")
+    if vtd:
+        vm.wait(rb"PearVTd: interrupt remapping enabled")
+        print("PASS: VT-d remapping enabled", flush=True)
     vm.wait(rb"PearAML: runtime ready")
     vm.wait(rb"PearACPI: fixed SCI ready")
     # Bridge 05.0 is S28. Its _E01 -> PCNT -> DVNT path uses slot << 3
@@ -80,6 +83,7 @@ def main():
     parser.add_argument("--efi", type=Path, default=Path(os.environ.get(
         "PEARBOOT_EFI", scripts.parent / "build/pearboot/pearboot.efi")))
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--vtd", action="store_true", help="require interrupt-only Intel VT-d")
     parser.add_argument("--log", type=Path, default=Path(tempfile.gettempdir())
                         / "pearboot-aml-runtime.log")
     args = parser.parse_args()
@@ -109,11 +113,13 @@ def main():
             "-serial", f"unix:{serial},server=on,wait=off",
             "-qmp", f"unix:{qmp},server=on,wait=off",
         ]
+        if args.vtd:
+            command.extend(["-device", "intel-iommu,intremap=on,dma-translation=off"])
         with args.log.open("wb") as log, (work / "qemu.log").open("wb") as stderr:
             process = subprocess.Popen(command, stdout=stderr, stderr=subprocess.STDOUT)
             try:
                 with connect(serial, process) as uart, connect(qmp, process) as monitor:
-                    exercise(VM(process, uart, monitor, log, args.timeout))
+                    exercise(VM(process, uart, monitor, log, args.timeout), args.vtd)
             except (RuntimeError, OSError, ValueError) as error:
                 print(f"FAIL: {error}; serial log: {args.log}")
                 print((work / "qemu.log").read_text(errors="replace")[-2000:])

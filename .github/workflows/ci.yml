@@ -115,7 +115,10 @@ jobs:
             --target x86_64-unknown-uefi --features intx-routes
           PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
             --manifest-path src/pearboot/Cargo.toml \
-            --target x86_64-unknown-uefi --features force-aml,pci-irq-test,aml-runtime
+            --target x86_64-unknown-uefi --features force-aml,pci-irq-test,acpi-ec
+          PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
+            --manifest-path src/pearboot/Cargo.toml \
+            --target x86_64-unknown-uefi --features force-aml,vtd-remap
       - name: Package and inspect a UEFI ISO
         run: |
           set -euo pipefail

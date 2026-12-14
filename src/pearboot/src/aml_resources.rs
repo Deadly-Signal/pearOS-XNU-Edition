@@ -682,8 +682,172 @@ mod tests {
     }
 
     #[test]
+    fn ec_owner_discovery_and_query_transactions() {
+        use ::acpi::aml::{ec::{discover_ec, EcController, EcIo}, op_region::{OpRegion, RegionHandler, RegionSpace}};
+        use std::{collections::VecDeque, sync::{Arc, Mutex}};
+        type Cycle = (bool, u16, u8);
+        struct Mock(Arc<Mutex<VecDeque<Cycle>>>);
+        impl EcIo for Mock {
+            fn read(&self, port: u16) -> Result<u8, AmlError> {
+                let (write, p, v) = self.0.lock().unwrap().pop_front().unwrap();
+                assert_eq!((write, p), (false, port));
+                Ok(v)
+            }
+            fn write(&self, port: u16, value: u8) -> Result<(), AmlError> {
+                assert_eq!(self.0.lock().unwrap().pop_front(), Some((true, port, value)));
+                Ok(())
+            }
+            fn pause(&self) {}
+        }
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        let mut dev = b"EC00\x08_HID\x0dPNP0C09\x00\x08_GPE\x0a\x17".to_vec();
+        dev.extend(name_buffer(b"_CRS", &[0x47, 1, 0x62,0,0x62,0,1,1,
+            0x4b,0x66,0,1,0x79,0]));
+        dev.extend(b"\x08_GLK\x00\x08FLAG\x00");
+        dev.extend(package(&[0x14], b"_Q12\x00\x70\x01FLAG"));
+        vm.load_table(&package(&[0x5b, 0x82], &dev)).unwrap();
+        let desc = discover_ec(&vm).unwrap().unwrap();
+        assert_eq!((desc.data, desc.command, desc.gpe), (0x62, 0x66, 0x17));
+        let queue = Arc::new(Mutex::new(VecDeque::from([
+            (false,0x66,0), (true,0x66,0x80), (false,0x66,0),
+            (true,0x62,0x42), (false,0x66,1), (false,0x62,0xab),
+            (false,0x66,0), (true,0x66,0x81), (false,0x66,0),
+            (true,0x62,0x42), (false,0x66,0), (true,0x62,0x55), (false,0x66,0),
+            (false,0x66,0x20), (true,0x66,0x84), (false,0x66,1), (false,0x62,0x12),
+            (false,0x66,0),
+            (false,0x66,0), (true,0x66,0x80), (false,0x66,2),
+            (false,0x66,2), (false,0x66,2),
+        ])));
+        let ec = EcController::new(desc.clone(), Mock(queue.clone()), 4);
+        let mut region = OpRegion { space: RegionSpace::EmbeddedControl, base: 0x40,
+            length: 4, parent_device_path: desc.path.clone() };
+        assert_eq!(ec.read(&region, 2, 1), Ok(0xab));
+        assert_eq!(ec.write(&region, 2, 1, 0x55), Ok(()));
+        assert!(ec.read(&region, 4, 1).is_err());
+        region.parent_device_path = "\\OTHR".parse().unwrap();
+        assert_eq!(ec.read(&region, 0, 1), Err(AmlError::HostAccessDenied));
+        let code = ec.query().unwrap();
+        assert_eq!(code, 0x12);
+        vm.dispatch_ec_query(&desc.path, code).unwrap();
+        assert_eq!(vm.evaluate("\\EC00.FLAG".parse().unwrap(), vec![]).unwrap().as_integer(), Ok(1));
+        assert_eq!(ec.query(), Ok(0));
+        assert_eq!(ec.read_byte(0), Err(AmlError::EcTimeout));
+        assert_eq!(ec.read_byte(0), Err(AmlError::EcOffline));
+        assert!(queue.lock().unwrap().is_empty());
+
+        // Shared-with-firmware EC needs real FACS arbitration.
+        vm.namespace.lock().insert("\\EC00._GLK".parse().unwrap(), Object::Integer(1).wrap()).unwrap();
+        assert_eq!(discover_ec(&vm), Err(AmlError::HostAccessDenied));
+    }
+
+    #[test]
+    fn ec_smbus_aml_buffer_access_and_result() {
+        use ::acpi::aml::{ec::{discover_ec, discover_smbus, EcController, EcIo, SmbusOwner},
+            op_region::{OpRegion, RegionHandler, RegionSpace}};
+        use std::{collections::VecDeque, sync::{Arc, Mutex}};
+        type Cycle = (bool, u16, u8);
+        struct Mock(Arc<Mutex<VecDeque<Cycle>>>);
+        impl EcIo for Mock {
+            fn read(&self, port: u16) -> Result<u8, AmlError> {
+                let (write, p, v) = self.0.lock().unwrap().pop_front().expect("unexpected read");
+                assert_eq!((write, p), (false, port));
+                Ok(v)
+            }
+            fn write(&self, port: u16, value: u8) -> Result<(), AmlError> {
+                assert_eq!(self.0.lock().unwrap().pop_front(), Some((true, port, value)));
+                Ok(())
+            }
+            fn pause(&self) {}
+        }
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        let mut ec = b"EC00\x08_HID\x0c\x41\xd0\x0c\x09\x08_GPE\x0a\x17".to_vec();
+        ec.extend(name_buffer(b"_CRS", &[0x47,1,0x62,0,0x62,0,1,1,0x4b,0x66,0,1,0x79,0]));
+        let mut host = b"SMB0\x08_HID\x0dACPI0001\x00\x08_EC_\x0b\x30\x20".to_vec();
+        host.extend(b"\x5b\x80REG0\x04\x0b\x10\x0b\x0a\xf0");
+        host.extend(package(&[0x5b,0x81], b"REG0\x05\x01\x05\x06FB00\x08\x01\x05\x8cFW01\x08"));
+        host.extend(package(&[0x14], b"RD00\x00\xa4FB00"));
+        host.extend(package(&[0x14], b"WR00\x01\xa4\x70\x68FB00"));
+        host.extend(package(&[0x14], b"PC00\x01\xa4\x70\x68FW01"));
+        host.extend(name_buffer(b"BUFF", &[0;34]));
+        host.extend(package(&[0x14], b"CP00\x01\x70\x70\x68FW01BUFF\xa4BUFF"));
+        ec.extend(package(&[0x5b,0x82], &host));
+        vm.load_table(&package(&[0x5b,0x82], &ec)).unwrap();
+        let desc = discover_ec(&vm).unwrap().unwrap();
+        let hosts = discover_smbus(&vm, &desc).unwrap();
+        assert_eq!(hosts.len(),1);
+        assert_eq!(hosts[0].query,0x30);
+        assert_eq!(vm.evaluate("\\EC00.SMB0.RD00".parse().unwrap(),vec![]).unwrap_err(),
+            AmlError::NoHandlerForRegionAccess(RegionSpace::SmBus));
+        let mut cycles = VecDeque::new();
+        let rd = |q: &mut VecDeque<Cycle>, o: u8, v: u8| {
+            q.extend([(false,0x66,0),(true,0x66,0x80),(false,0x66,0),
+                (true,0x62,0x20+o),(false,0x66,1),(false,0x62,v)]);
+        };
+        let wr = |q: &mut VecDeque<Cycle>, o: u8, v: u8| {
+            q.extend([(false,0x66,0),(true,0x66,0x81),(false,0x66,0),
+                (true,0x62,0x20+o),(false,0x66,0),(true,0x62,v),(false,0x66,0)]);
+        };
+        let start = |q: &mut VecDeque<Cycle>, cmd| {
+            rd(q,0,0); wr(q,2,0x16); wr(q,3,cmd);
+        };
+        start(&mut cycles,0x10); wr(&mut cycles,0,7); rd(&mut cycles,0,0);
+        rd(&mut cycles,1,0x80); rd(&mut cycles,4,0xab);
+        start(&mut cycles,0x10); wr(&mut cycles,4,0x33); wr(&mut cycles,0,6);
+        rd(&mut cycles,0,0); rd(&mut cycles,1,0x1f);
+        for _ in 0..2 {
+            start(&mut cycles,0x11); wr(&mut cycles,4,0x33); wr(&mut cycles,5,0x44);
+            wr(&mut cycles,0,0x8c); rd(&mut cycles,0,0); rd(&mut cycles,1,0x80);
+            rd(&mut cycles,4,0x55); rd(&mut cycles,5,0x66);
+        }
+        let queue = Arc::new(Mutex::new(cycles));
+        let ec = Arc::new(EcController::new(desc.clone(), Mock(queue.clone()), 8).reserve_smbus(&hosts));
+        let region = OpRegion { space: RegionSpace::EmbeddedControl, base: 0x20, length: 40,
+            parent_device_path: desc.path };
+        assert_eq!(ec.read(&region, 0, 1), Err(AmlError::HostAccessDenied));
+        vm.install_region_handler(RegionSpace::SmBus, SmbusOwner::new(ec.clone(), hosts, 4));
+        let reply = vm.evaluate("\\EC00.SMB0.RD00".parse().unwrap(),vec![]).unwrap();
+        assert_eq!(reply.as_buffer().unwrap().len(),34);
+        assert_eq!(&reply.as_buffer().unwrap()[..3], &[0,0,0xab]);
+        let mut request = vec![0;34];
+        request[2] = 0x33; request[3] = 0x44;
+        let arg = || Object::Buffer(request.clone()).wrap();
+        let reply = vm.evaluate("\\EC00.SMB0.WR00".parse().unwrap(),vec![arg()]).unwrap();
+        assert_eq!(reply.as_buffer().unwrap()[0],0x1f);
+        for method in ["PC00","CP00"] {
+            let path = alloc::format!("\\EC00.SMB0.{method}").parse().unwrap();
+            let reply = vm.evaluate(path, vec![arg()]).unwrap();
+            assert_eq!(&reply.as_buffer().unwrap()[..4], &[0,0,0x55,0x66]);
+        }
+        assert!(vm.evaluate("\\EC00.SMB0.WR00".parse().unwrap(),vec![Object::Buffer(vec![0;3]).wrap()]).is_err());
+        assert!(queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_packages_and_methods_fail_without_panicking() {
+        // Variable packages must pad short initializers and reject excess
+        // elements, even if AML reaches the end before the count is parsed.
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        let mut aml = b"\x08PKG0".to_vec();
+        aml.extend(package(&[0x13], &[0x0a, 3, 1]));
+        vm.load_table(&aml).unwrap();
+        let value = vm.evaluate("\\PKG0".parse().unwrap(), vec![]).unwrap();
+        let Object::Package(values) = &*value else { panic!("not a package"); };
+        assert_eq!(values.len(), 3);
+        assert!(matches!(&*values[2], Object::Uninitialized));
+        for payload in [&[1, 1, 1][..], &[][..], &[0x0c, 1, 0, 1, 0][..]] {
+            let mut bad = b"\x08BAD0".to_vec();
+            bad.extend(package(&[0x13], payload));
+            assert!(vm.load_table(&bad).is_err());
+        }
+        let aml = package(&[0x14], b"BADM\x00\xa4");
+        vm.load_table(&aml).unwrap();
+        assert!(vm.evaluate("\\BADM".parse().unwrap(), vec![]).is_err());
+        assert!(vm.load_table(&[0x5b]).is_err());
+    }
+
+    #[test]
     fn link_programming_requires_advertisement_and_readback() {
-        use ::acpi::aml::pci_routing::program_link;
+        use ::acpi::aml::pci_routing::{choose_link, program_link};
         let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
         let mut link = b"LNKA".to_vec();
         link.extend(name_buffer(b"_PRS", &[0x89, 10, 0, 13, 2, 18, 0, 0, 0, 22, 0, 0, 0, 0x79, 0]));
@@ -692,7 +856,11 @@ mod tests {
         link.extend(package(&[0x14], b"_SRS\x01\x9d\x68_CRS"));
         vm.load_table(&package(&[0x5b, 0x82], &link)).unwrap();
         let name = "\\LNKA".parse().unwrap();
+        assert_eq!(choose_link(&vm, &name, |_| Some(0)).unwrap().irq, 18);
+        assert_eq!(choose_link(&vm, &name, |r| (r.irq == 22).then_some(1)).unwrap().irq, 22);
+        assert_eq!(choose_link(&vm, &name, |_| None), Err(AmlError::PrtInvalidGsi));
         assert_eq!(program_link(&mut vm, &name, 22).unwrap().irq, 22);
+        assert_eq!(choose_link(&vm, &name, |r| Some(r.irq)).unwrap().irq, 22);
         assert_eq!(program_link(&mut vm, &name, 23), Err(AmlError::PrtInvalidGsi));
         // A no-op _SRS must never be mistaken for a successful change.
         vm.namespace.lock().insert("\\LNKA._SRS".parse().unwrap(),

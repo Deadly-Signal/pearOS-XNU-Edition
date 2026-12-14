@@ -14,6 +14,8 @@
 
 mod arch;
 mod aml;
+#[cfg(feature = "vtd-remap")]
+mod vtd_firmware;
 
 use core::panic::PanicInfo;
 use r_efi::efi;
@@ -42,7 +44,13 @@ const FSB_FREQUENCY: u64 = 100_000_000;
 /// framebuffer; with no such framebuffer, serial and the VirtIO GPU remain.
 /// pear_ps2_keyboard=1 enables the independent PC console keyboard when
 /// firmware ACPI advertises an i8042 controller.
-const CMDLINE: &[u8] = if cfg!(feature = "aml-runtime") {
+const CMDLINE: &[u8] = if cfg!(feature = "acpi-ec") {
+    if PEARBOOT_RAMDISK.is_empty() {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_acpi_ec=1"
+    } else {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_acpi_ec=1 pear_root_ext4=1 rd=md0"
+    }
+} else if cfg!(feature = "aml-runtime") {
     if PEARBOOT_RAMDISK.is_empty() {
         b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1"
     } else {
@@ -1237,7 +1245,7 @@ fn try_load(
     } else { None };
     let aml_tables = snapshot.as_ref().map_or(&[][..], |s| s.bytes.as_slice());
     // Add the property name, length and aligned data to the base tree budget.
-    let devtree_capacity = DEVICE_TREE_MAX as u64 + if snapshot.is_some() {
+    let devtree_capacity = DEVICE_TREE_MAX as u64 + if cfg!(feature = "vtd-remap") { 1120 } else { 0 } + if snapshot.is_some() {
         36 + aml_tables.len().next_multiple_of(4) as u64
     } else { 0 };
 
@@ -1319,7 +1327,27 @@ fn try_load(
 
     // Write the final device tree at its planned physical address. The plan
     // reserved `devtree_capacity` bytes for it.
-    let dt = devtree::build_with_routes(
+    let mut vtd = [0u8; 1064];
+    #[cfg(feature = "vtd-remap")]
+    let vtd_size = {
+        let ptr = layout.memory_map as *mut u8;
+        let (size, _, stride, _) = get_memory_map(bs, ptr, MAP_BUFFER_BYTES as usize)?;
+        if size > MAP_BUFFER_BYTES as usize { return Err(efi::Status::LOAD_ERROR); }
+        // The AML snapshot owns the active EFI pool allocator for the
+        // bounded Topology parser. Only the fixed record survives this call.
+        let map = unsafe { core::slice::from_raw_parts(ptr, size) };
+        vtd_firmware::FirmwareMap::new(map, stride)
+            .and_then(|map| map.collect(&tables[..ntables], &pci_root_resources[..n_pci_resources], &mut vtd))
+            .map_err(|reason| {
+                console.puts("pearboot: VT-d topology rejected: ");
+                console.puts(reason);
+                console.puts("\n");
+                efi::Status::LOAD_ERROR
+            })?
+    };
+    #[cfg(not(feature = "vtd-remap"))]
+    let vtd_size = 0;
+    let dt = devtree::build_with_platform(
         // SAFETY: the page range was allocated as part of the image run and is
         // `devtree_capacity` bytes long.
         unsafe {
@@ -1336,6 +1364,7 @@ fn try_load(
         &pci_root_resources[..n_pci_resources],
         &routes[..n_routes],
         aml_tables,
+        &vtd[..vtd_size],
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     drop(snapshot);

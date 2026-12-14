@@ -304,6 +304,7 @@ impl Object {
 pub struct FieldUnit {
     pub kind: FieldUnitKind,
     pub flags: FieldFlags,
+    pub access_attribute: u8,
     pub bit_index: usize,
     pub bit_length: usize,
 }

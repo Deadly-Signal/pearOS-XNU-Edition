@@ -175,5 +175,28 @@ int main(int argc, char **argv) {
 	assert(pci_read(0x1334, 65, 3, 0, 0) == UINT32_MAX);
 	pci_write_unlocked(0x1334, 65, 3, 0, 4, 0);
 	assert(ecam[1].words[endpoint + 1] == 0x80000406);
+	// Exercise the remapping requester path against the production config
+	// reader. The same two-bus fixture now represents root bus 0 and bus 1.
+	gEcamWindows[0].startBus = 0;
+	gEcamWindows[0].endBus = 1;
+	auto *bridge = ecam[0].words + (1 << 15) / 4;
+	auto *device = ecam[0].words + endpoint;
+	bridge[1] |= 1U << 20;
+	bridge[0x34 / 4] = 0x40;
+	bridge[0x40 / 4] = 0x00410010; // PCIe root port, version 1
+	device[1] |= 1U << 20;
+	device[0x34 / 4] = 0x40;
+	device[0x40 / 4] = 0x00010010; // PCIe endpoint
+	BridgeParent parents[256] = {};
+	parents[1] = {0, 1, 0, true};
+	PciInterruptInfo route = {};
+	pci_requester_path(route, 0, 1, 3, 0, parents);
+	assert(route.exactRequester && route.rootBridge == 8);
+	bridge[0x40 / 4] = 0x00710010; // PCIe-to-PCI bridge aliases requester IDs
+	pci_requester_path(route, 0, 1, 3, 0, parents);
+	assert(!route.exactRequester);
+	bridge[0x40 / 4] = 0x00414010; // Cyclic capabilities must fail closed.
+	pci_requester_path(route, 0, 1, 3, 0, parents);
+	assert(!route.exactRequester);
 	assert(pear_pci_scan_stop(&module, nullptr) == KERN_FAILURE);
 }

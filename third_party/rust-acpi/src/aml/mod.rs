@@ -6,6 +6,7 @@
  *  - Fuzzing and guarantee panic-free interpretation
  */
 
+pub mod ec;
 pub mod namespace;
 pub mod object;
 pub mod op_region;
@@ -271,7 +272,7 @@ where
                         .evaluate_if_present(AmlName::from_str("_STA").unwrap().resolve(path)?, vec![])
                     {
                         Ok(Some(result)) => {
-                            let Object::Integer(result) = *result else { panic!() };
+                            let result = result.as_integer()?;
                             let status = DeviceStatus(result);
                             status.present() && status.functioning()
                         }
@@ -308,6 +309,9 @@ where
     }
 
     pub fn acquire_global_lock(&self, timeout: u16) -> Result<(), AmlError> {
+        if self.facs.is_none() && !self.handler.aml_allow_unmapped_global_lock() {
+            return Err(AmlError::HostAccessDenied);
+        }
         // Nested LockRule access from AML holding _GL must not wait on its
         // own FACS bit. The interpreter is confined to a single worker.
         if self.global_depth.get() != 0 {
@@ -778,9 +782,10 @@ where
                         };
                         let buffer_size = buffer_size.clone().unwrap_transparent_reference().as_integer()?;
 
-                        let buffer_len = pkg_length.checked_sub(context.current_block.pc - start_pc)
+                        let consumed = context.current_block.pc.checked_sub(*start_pc).ok_or(AmlError::IndexOutOfBounds)?;
+                        let buffer_len = pkg_length.checked_sub(consumed)
                             .ok_or(AmlError::IndexOutOfBounds)?;
-                        if buffer_size > 1024 * 1024 { return Err(AmlError::ExecutionLimit); }
+                        if buffer_size > 1024 * 1024 || buffer_len > 1024 * 1024 { return Err(AmlError::ExecutionLimit); }
                         let end = context.current_block.pc.checked_add(buffer_len).ok_or(AmlError::IndexOutOfBounds)?;
                         let data = context.current_block.stream().get(context.current_block.pc..end)
                             .ok_or(AmlError::IndexOutOfBounds)?;
@@ -810,9 +815,10 @@ where
                          * To make these consistent, we always remove the block here, making sure
                          * we've finished it as a sanity check.
                          */
-                        assert_eq!(context.current_block.kind, BlockKind::Package);
-                        assert_eq!(context.peek(), Err(AmlError::RunOutOfStream));
-                        context.current_block = context.block_stack.pop().unwrap();
+                        if context.current_block.kind != BlockKind::Package || context.peek() != Err(AmlError::RunOutOfStream) {
+                            return Err(AmlError::InvalidDataTable);
+                        }
+                        context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
                         context.contribute_arg(Argument::Object(Object::Package(elements).wrap()));
                         context.retire_op(op);
                     }
@@ -832,9 +838,10 @@ where
                          * As above, we always remove the block here after the in-flight op has
                          * been retired.
                          */
-                        assert_eq!(context.current_block.kind, BlockKind::VarPackage);
-                        assert_eq!(context.peek(), Err(AmlError::RunOutOfStream));
-                        context.current_block = context.block_stack.pop().unwrap();
+                        if context.current_block.kind != BlockKind::VarPackage || context.peek() != Err(AmlError::RunOutOfStream) {
+                            return Err(AmlError::InvalidDataTable);
+                        }
+                        context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
                         context.contribute_arg(Argument::Object(Object::Package(elements).wrap()));
                         context.retire_op(op);
                     }
@@ -926,8 +933,9 @@ where
                         context.retire_op(op);
                     }
                     Opcode::Store => {
-                        let [Argument::Object(object), target] = &op.arguments[..] else { panic!() };
-                        self.do_store(target, object.clone())?;
+                        let [Argument::Object(object), target] = &op.arguments[..] else { return Err(AmlError::InvalidDataTable); };
+                        let result = self.do_store(target, object.clone())?;
+                        context.contribute_arg(Argument::Object(result));
                         context.retire_op(op);
                     }
                     Opcode::RefOf => {
@@ -1088,7 +1096,7 @@ where
                             ObjectType::BufferField => 14,
                             // XXX: 15 is reserved
                             ObjectType::Debug => 16,
-                            ObjectType::Reference => panic!(),
+                            ObjectType::Reference => return Err(AmlError::LibUnimplemented),
                             ObjectType::RawDataBuffer => return Err(AmlError::LibUnimplemented),
                         };
 
@@ -1132,11 +1140,11 @@ where
 
                         if predicate == 0 {
                             // Exit from the while loop by skipping out of the current block
-                            context.current_block = context.block_stack.pop().unwrap();
+                            context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
                             context.retire_op(op);
                         }
                     }
-                    _ => panic!("Unexpected operation has created in-flight op!"),
+                    _ => return Err(AmlError::InvalidDataTable),
                 }
             }
 
@@ -1164,10 +1172,13 @@ where
                             break Ok(Object::Uninitialized.wrap());
                         }
                         BlockKind::Method { .. } => {
+                            // Incomplete operands are malformed AML, not an implicit Return.
+                            if !context.in_flight.is_empty() { return Err(AmlError::RunOutOfStream); }
                             scopes.leave()?;
 
                             if let Some(prev_context) = context_stack.pop() {
                                 context = prev_context;
+                                context.contribute_arg(Argument::Object(Object::Uninitialized.wrap()));
                                 continue;
                             } else {
                                 /*
@@ -1178,8 +1189,8 @@ where
                             }
                         }
                         BlockKind::Scope { old_scope } => {
-                            assert!(!context.block_stack.is_empty());
-                            context.current_block = context.block_stack.pop().unwrap();
+                            if context.block_stack.is_empty() { return Err(AmlError::InvalidDataTable); }
+                            context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
                             context.current_scope = old_scope;
                             // Go round the loop again to get the next opcode for the new block
                             continue;
@@ -1194,12 +1205,13 @@ where
                              * *distinct* uninitialized objects, and go round again to complete the
                              * in-flight op.
                              */
-                            assert!(!context.block_stack.is_empty());
+                            if context.block_stack.is_empty() { return Err(AmlError::InvalidDataTable); }
 
                             if let Some(package_op) = context.in_flight.last_mut()
                                 && package_op.op == Opcode::Package
                             {
-                                let num_elements_left = package_op.expected_arguments - package_op.arguments.len();
+                                let num_elements_left = package_op.expected_arguments.checked_sub(package_op.arguments.len())
+                                    .ok_or(AmlError::InvalidDataTable)?;
                                 for _ in 0..num_elements_left {
                                     package_op.arguments.push(Argument::Object(Object::Uninitialized.wrap()));
                                 }
@@ -1210,22 +1222,24 @@ where
                             continue;
                         }
                         BlockKind::VarPackage => {
-                            assert!(!context.block_stack.is_empty());
+                            if context.block_stack.is_empty() { return Err(AmlError::InvalidDataTable); }
 
                             if let Some(package_op) = context.in_flight.last_mut()
                                 && package_op.op == Opcode::VarPackage
                             {
                                 let num_elements_left = {
-                                    let Argument::Object(total_elements) = &package_op.arguments[0] else {
-                                        panic!()
+                                    let Some(Argument::Object(total_elements)) = package_op.arguments.first() else {
+                                        return Err(AmlError::InvalidDataTable);
                                     };
                                     let total_elements =
                                         total_elements.clone().unwrap_transparent_reference().as_integer()?
                                             as usize;
 
-                                    // Update the expected number of arguments to terminate the in-flight op
-                                    package_op.expected_arguments = package_op.arguments.len();
-                                    total_elements - (package_op.arguments.len() - 1)
+                                    if total_elements > 65536 { return Err(AmlError::ExecutionLimit); }
+                                    let missing = total_elements.checked_sub(package_op.arguments.len() - 1)
+                                        .ok_or(AmlError::InvalidDataTable)?;
+                                    package_op.expected_arguments = total_elements + 1;
+                                    missing
                                 };
 
                                 for _ in 0..num_elements_left {
@@ -1237,7 +1251,7 @@ where
                             continue;
                         }
                         BlockKind::IfThenBranch => {
-                            context.current_block = context.block_stack.pop().unwrap();
+                            context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
 
                             /*
                              * Check for an else-branch, and skip over it. We need to handle the
@@ -1283,7 +1297,7 @@ where
                      * most places, but could also encode a `NullName` if we are expecting a
                      * `Target`.
                      */
-                    if context.last_op()?.resolve_behaviour() == ResolveBehaviour::Target {
+                    if context.last_op()?.resolve_behaviour()? == ResolveBehaviour::Target {
                         context.last_op()?.arguments.push(Argument::Null);
                     } else {
                         context.last_op()?.arguments.push(Argument::Object(Object::Integer(0).wrap()));
@@ -1640,7 +1654,7 @@ where
                         .in_flight
                         .last()
                         .map(|op| op.resolve_behaviour())
-                        .unwrap_or(ResolveBehaviour::TermArg);
+                        .transpose()?.unwrap_or(ResolveBehaviour::TermArg);
                     match behaviour {
                         // XXX: `NullName` is handled separately given its ambiguity with `Zero`
                         ResolveBehaviour::SuperName | ResolveBehaviour::Target => {
@@ -1709,7 +1723,7 @@ where
                                 .push(Argument::Object(Object::String(name.to_string()).wrap()));
                         }
                         ResolveBehaviour::Placeholder => {
-                            panic!("Invalid resolve behaviour for name to be resolved!")
+                            return Err(AmlError::InvalidDataTable);
                         }
                     }
                 }
@@ -1846,14 +1860,14 @@ where
                 }
                 Opcode::Break => {
                     if let BlockKind::While { .. } = &context.current_block.kind {
-                        context.current_block = context.block_stack.pop().unwrap();
+                        context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
                     } else {
                         loop {
                             let Some(block) = context.block_stack.pop() else {
                                 Err(AmlError::BreakOutsideOfWhile)?
                             };
                             if let BlockKind::While { .. } = block.kind {
-                                context.current_block = context.block_stack.pop().unwrap();
+                                context.current_block = context.block_stack.pop().ok_or(AmlError::InvalidDataTable)?;
                                 break;
                             }
                         }
@@ -1868,7 +1882,7 @@ where
                     context.last_op()?.arguments.push(Argument::Object(Object::Integer(self.integer_mask()).wrap()));
                 }
 
-                Opcode::InternalMethodCall => panic!(),
+                Opcode::InternalMethodCall => return Err(AmlError::InvalidDataTable),
             }
         }
     }
@@ -1982,6 +1996,9 @@ where
 
         let mut field_offset = 0usize;
         let mut flags = flags;
+        let mut access_attribute = 0;
+        let smbus = matches!(&kind, FieldUnitKind::Normal { region } if
+            matches!(&**region, Object::OpRegion(r) if r.space == RegionSpace::SmBus));
         if flags & 0x80 != 0 || (flags >> 5) & 3 == 3 { return Err(AmlError::InvalidFieldFlags); }
         FieldFlags(flags).access_type()?;
         let end = start_pc.checked_add(pkg_length).ok_or(AmlError::IndexOutOfBounds)?;
@@ -2003,12 +2020,15 @@ where
                      */
                     let access_type = context.next()?;
                     let access_attrib = context.next()?;
-                    // Standard scalar accesses do not use protocol attributes.
-                    // Buffer/serial protocols require a separate transaction API.
-                    if access_type > 4 || access_attrib != 0 {
+                    if smbus {
+                        if access_type != 5 || !ec::valid_smbus_attribute(access_attrib) {
+                            return Err(AmlError::InvalidFieldFlags);
+                        }
+                    } else if access_type > 4 || access_attrib != 0 {
                         return Err(AmlError::LibUnimplemented);
                     }
                     flags = (flags & 0xf0) | access_type;
+                    access_attribute = access_attrib;
                 }
                 CONNECT_FIELD => {
                     // TODO: either consume a namestring or `BufferData` (it's not
@@ -2029,6 +2049,7 @@ where
                         bit_index: field_offset,
                         bit_length: field_length,
                         flags: FieldFlags(flags),
+                        access_attribute,
                     });
                     self.namespace.lock().insert(field_name.resolve(&context.current_scope)?, field.wrap())?;
 
@@ -2602,6 +2623,11 @@ where
         // Never hold the object mutation token across those calls.
         if let Argument::Object(destination) = target {
             if let Object::FieldUnit(field) = &**destination {
+                if Self::smbus_region(field).is_some() {
+                    let data: [u8; 34] = object.as_buffer()?.try_into()
+                        .map_err(|_| AmlError::InvalidFieldFlags)?;
+                    return self.smbus_transaction(field, true, data);
+                }
                 self.do_field_write(field, object.clone())?;
                 return Ok(object);
             }
@@ -2644,6 +2670,12 @@ where
                         *target = as_integer;
                     }
                 },
+                Object::Buffer(target) => {
+                    let source = object.to_buffer(if self.dsdt_revision >= 2 { 8 } else { 4 })?;
+                    let len = target.len().min(source.len());
+                    target[..len].copy_from_slice(&source[..len]);
+                    target[len..].fill(0);
+                }
                 Object::BufferField { .. } => match unsafe { object.gain_mut(&token) } {
                     Object::Integer(value) => {
                         unsafe { target.gain_mut(&token) }.write_buffer_field(&value.to_le_bytes(), &token)?;
@@ -2723,12 +2755,51 @@ where
         result
     }
 
+    fn smbus_region(field: &FieldUnit) -> Option<&OpRegion> {
+        match &field.kind {
+            FieldUnitKind::Normal { region } => match &**region {
+                Object::OpRegion(r) if r.space == RegionSpace::SmBus => Some(r),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn smbus_transaction(&self, field: &FieldUnit, write: bool, data: [u8; 34])
+        -> Result<WrappedObject, AmlError>
+    {
+        self.handler.aml_checkpoint()?;
+        // Reads are transactions too, potentially with device side effects.
+        if self.dynamic_loading.load(Ordering::Acquire) { return Err(AmlError::HostAccessDenied); }
+        let region = Self::smbus_region(field).ok_or(AmlError::InvalidFieldFlags)?;
+        if !matches!(field.flags.access_type()?, object::FieldAccessType::Buffer) ||
+            field.bit_length != 8 || field.bit_index % 8 != 0 ||
+            !ec::valid_smbus_attribute(field.access_attribute) {
+            return Err(AmlError::InvalidFieldFlags);
+        }
+        let offset = field.bit_index / 8;
+        if offset as u64 >= region.length || region.base > 0x7fff ||
+            (region.base & 255).checked_add(region.length).is_none_or(|end| end > 256) {
+            return Err(AmlError::IndexOutOfBounds);
+        }
+        let owner = self.region_handlers.lock().get(&RegionSpace::SmBus).cloned()
+            .ok_or(AmlError::NoHandlerForRegionAccess(RegionSpace::SmBus))?;
+        self.field_transaction(field, || {
+            let reply = owner.smbus(region, offset, field.access_attribute, write, data)?;
+            Ok(Object::Buffer(reply.to_vec()).wrap())
+        })
+    }
+
     fn do_field_read(&self, field: &FieldUnit) -> Result<WrappedObject, AmlError> {
+        if Self::smbus_region(field).is_some() {
+            return self.smbus_transaction(field, false, [0; 34]);
+        }
         self.field_transaction(field, || self.read_field(field, 0))
     }
 
     fn read_field(&self, field: &FieldUnit, depth: usize) -> Result<WrappedObject, AmlError> {
         self.handler.aml_checkpoint()?;
+        if Self::smbus_region(field).is_some() { return Err(AmlError::InvalidFieldFlags); }
         if depth >= 16 || field.bit_length > 8 * 1024 * 1024 { return Err(AmlError::ExecutionLimit); }
         if field.bit_length == 0 { return Ok(Object::Integer(0).wrap()); }
         let needs_buffer = if self.dsdt_revision >= 2 { field.bit_length > 64 } else { field.bit_length > 32 };
@@ -2915,6 +2986,7 @@ where
     {
         self.handler.aml_checkpoint()?;
         if !matches!(length, 1 | 2 | 4 | 8) { return Err(AmlError::InvalidFieldFlags); }
+        if region.space == RegionSpace::SmBus { return Err(AmlError::InvalidFieldFlags); }
         if (offset as u64).checked_add(length as u64).is_none_or(|end| end > region.length) {
             return Err(AmlError::IndexOutOfBounds);
         }
@@ -3269,13 +3341,13 @@ impl OpInFlight {
     }
 
     /// Get the desired `ResolveBehaviour` for the argument currently being interpreted
-    fn resolve_behaviour(&self) -> ResolveBehaviour {
+    fn resolve_behaviour(&self) -> Result<ResolveBehaviour, AmlError> {
         if let Some(behaviour) = self.resolve_behaviour.get(self.arguments.len()) {
-            *behaviour
+            Ok(*behaviour)
         } else if self.op == Opcode::Package || (self.op == Opcode::VarPackage && self.arguments.len() > 0) {
-            ResolveBehaviour::AsPackageElements
+            Ok(ResolveBehaviour::AsPackageElements)
         } else {
-            panic!("Tried to get resolving behaviour for unexpected argument for operation of type {:?}", self.op);
+            Err(AmlError::InvalidDataTable)
         }
     }
 }
@@ -3369,7 +3441,7 @@ impl MethodContext {
     fn opcode(&mut self) -> Result<Opcode, AmlError> {
         let opcode: u16 = match self.next()? {
             0x5b => {
-                let ext = self.next()?;
+                let ext = self.next().map_err(|_| AmlError::InvalidDataTable)?;
                 (0x5b << 8) as u16 | ext as u16
             }
             other => other as u16,
@@ -3812,6 +3884,9 @@ pub enum AmlError {
     TableBusy,
     UnknownTable,
     LinkRestoreFailed,
+    EcTimeout,
+    EcUnexpectedOutput,
+    EcOffline,
     ExecutionLimit,
     HostAccessDenied,
     DivideByZero,

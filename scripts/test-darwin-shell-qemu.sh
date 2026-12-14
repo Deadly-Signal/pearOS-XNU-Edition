@@ -43,6 +43,7 @@ SERVICES=0
 PCI_ONLY=0
 MULTI_ROOT=0
 INTX=0
+VTD=0
 GENERIC_INTX=0
 AML_FIXTURES=0
 ROOT_SOURCE=
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
         --pci-only) PCI_ONLY=1; shift ;;
         --multi-root) MULTI_ROOT=1; shift ;;
         --intx) INTX=1; shift ;;
+        --vtd) VTD=1; shift ;;
         --generic-intx) GENERIC_INTX=1; shift ;;
         --aml-fixtures) AML_FIXTURES=1; shift ;;
         --root-source)
@@ -173,6 +175,9 @@ echo "==> log: $LOG"
 : >"$LOG"
 
 PCI_EXTRA=()
+if [ "$VTD" = 1 ]; then
+    PCI_EXTRA+=(-device intel-iommu,intremap=on,dma-translation=off)
+fi
 VIRTIO_VECTORS=
 ROOT_PORT=0x4
 if [ "$MULTI_ROOT" = 1 ]; then
@@ -236,6 +241,7 @@ export PEARBOOT_DARWIN_PCI_ONLY=$PCI_ONLY
 export PEARBOOT_DARWIN_ROOT_SOURCE=$ROOT_SOURCE
 export PEARBOOT_DARWIN_MULTI_ROOT=$MULTI_ROOT
 export PEARBOOT_DARWIN_INTX=$INTX
+export PEARBOOT_DARWIN_VTD=$VTD
 export PEARBOOT_DARWIN_GENERIC_INTX=$GENERIC_INTX
 export PEARBOOT_DARWIN_AML_FIXTURES=$AML_FIXTURES
 
@@ -363,6 +369,9 @@ if {$env(PEARBOOT_DARWIN_INTX) == 1} {
 }
 wait_for_text {published IOService nub 01:00.0 1af4:1041} \
     "PearPCIScan did not publish the VirtIO function to the IOKit service plane"
+if {$env(PEARBOOT_DARWIN_VTD) == 1} {
+    wait_for_text {PearVTd: interrupt remapping enabled} "VT-d activation missing"
+}
 set irqmode "MSI-X"
 if {$env(PEARBOOT_DARWIN_INTX) == 1} {
     set irqmode "INTx"
@@ -381,6 +390,13 @@ if {$env(PEARBOOT_DARWIN_INTX) == 1} {
     foreach bdf {00:02.0 00:03.0 01:00.0} {
         wait_for_text "MSI-X resources validated $bdf " \
             "PearPCIScan did not validate the VirtIO MSI-X table and pending-bit array at $bdf"
+        if {$env(PEARBOOT_DARWIN_VTD) == 1} {
+            set start [wait_for_text "MSI-X $bdf entry=0 vector=" "MSI-X route missing for $bdf"]
+            set end [wait_for_text "\n" "Incomplete MSI-X route for $bdf" $start]
+            if {[string first " remapped" [string range $serial_data $start $end]] < 0} {
+                fail "remappable MSI-X route missing for $bdf"
+            }
+        }
     }
 }
 if {$env(PEARBOOT_DARWIN_MULTI_ROOT) == 1} {

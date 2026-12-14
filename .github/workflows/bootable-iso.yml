@@ -117,6 +117,16 @@ jobs:
             --output build/pearboot/pearboot-runtime.efi
           ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-runtime.efi --timeout 240
 
+      - name: Exercise interrupt-only VT-d SCI/GPE delivery
+        run: |
+          PEARBOOT_FEATURES=force-aml,vtd-remap ./scripts/build-pearboot.sh \
+            --output build/pearboot/pearboot-vtd.efi
+          ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-vtd.efi --vtd --timeout 240
+          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
+            PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd.efi" \
+              ./scripts/test-darwin-shell-qemu.sh --vtd --pci-only --root-source aml --timeout 240
+          fi
+
       - name: Upload bootable ISO
         uses: actions/upload-artifact@v4
         with:

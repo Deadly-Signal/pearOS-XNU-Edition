@@ -32,6 +32,10 @@ pci-irq-test = ["intx-routes"]
 fixed-sci = ["efi"]
 # Hand validated firmware AML to the kernel alongside fixed-event SCI.
 aml-runtime = ["fixed-sci"]
+# Experimental exclusive, conventional-port EC owner; requires physical validation.
+acpi-ec = ["aml-runtime"]
+# Interrupt-only VT-d mode for a single validated segment-zero DRHD.
+vtd-remap = ["aml-runtime", "intx-routes"]
 
 [dependencies]
 r-efi = "=5.3.0"

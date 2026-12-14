@@ -168,6 +168,18 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      mediate memory, ports and PCI config; their errors never fall through
      to raw access. `scripts/test-acpi-ec.sh` tests the EC and SMBus engines
      with scripted port cycles. These are not installed in pearBoot.
+     The experimental `acpi-ec` feature installs a bounded EC region owner
+     in the resident kernel interpreter for one firmware-described exclusive
+     controller on ports 0x62/0x66, with an unclaimed level GPE, `_REG` and
+     `_Qxx` dispatch. It rejects ambiguous resources, `_GLK` ownership and
+     conflicts with existing GPE methods. The same owner discovers supported
+     EC-hosted SMBus children, reserves their register ranges, and executes
+     BufferAcc reads/writes as serialized 34-byte status/length/data
+     transactions, including PEC and process calls. Host tests exercise AML
+     Store results, returned buffers, malformed operands and exact port
+     cycles. The resident PCIConfig reader uses the enumerator's lock and
+     function inventory; arbitrary PCI writes remain denied. Physical EC/SMBus
+     validation and platform-wide resource arbitration remain required.
 
      Legacy VirtIO INTx is available through AML `_PIC(1)`, `_PRT` and
      direct or interrupt-link `_CRS` routes, bridge swizzling, validated
@@ -200,9 +212,28 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      `_Exx` and `_Qxx`, queue Notify, and coordinate `_EJ0`/`_STA` with a host
      quiesce/rescan callback. `program_link` checks a single IRQ descriptor
      against `_PRS`, invokes `_SRS`, verifies `_CRS` and attempts restoration
-     on failure. XNU still needs EC queries, link policy, full table lifetime
-     management and broader driver support. The DMAR reader validates
-     remapping unit and IOAPIC paths but does not enable VT-d.
+     on failure. Host-tested link selection preserves a usable assignment
+     or chooses a supported candidate using a caller-supplied cost policy;
+     kernel-wide IRQ reservation and live link programming remain pending.
+     XNU still needs broader region and driver ownership. `vtd-remap` is an
+     opt-in interrupt-only VT-d implementation. The loader validates DMAR
+     against the EFI memory map and PCI apertures and hands XNU one segment-zero
+     DRHD, direct IOAPIC scopes and include-all or direct root-bus PCI scopes.
+     The kernel checks QI/IR capability, quiescent IOAPICs and inactive firmware
+     translation; it owns a wired interrupt table, queued invalidations and
+     completion page (explicit cache flushes on noncoherent units). Remappable
+     IOAPIC entries use directed EOI, and MSI-X entries verify exact requester
+     IDs, including endpoints behind validated PCIe ports. Conventional PCI
+     bridge aliases, complex DMAR scopes, multiple units, other segments and
+     x2APIC are not supported in this mode. Released remapped vectors are
+     retired rather than reused until a LAPIC drain protocol exists. DMA
+     translation is deliberately disabled; this is not DMA isolation. QEMU
+     verifies remapped SCI/GPE hotplug and fixed power-button delivery, plus
+     remapped VirtIO MSI-X GPU control, 24 UDP echoes through a PCIe root port,
+     disk reads, cache flushes and persisted filesystem writes. One earlier
+     full-device run failed loading launchd with EIO; the repeat passed.
+     QEMU validates the EC-enabled build on firmware without an EC, including
+     PCI hotplug, eject, BAR reuse and fixed SCI; this is not a hardware EC test.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status

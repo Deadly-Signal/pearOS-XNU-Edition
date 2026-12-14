@@ -233,10 +233,24 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       allocate reserved bridge BAR windows, attach a verified MMIO test
       driver, quiesce and release it, then confirm QEMU ejected the slot and
       reuse its BAR on the next insertion.
-- [ ] Validate live physical firmware and nonzero-segment hardware. Finish
-      AML error handling, additional region owners, EC/SMBus, link allocation
-      and broader PCI driver support. Enable and verify interrupt remapping;
-      see `docs/VIRTUAL-DEVICES.md`.
+- [x] Harden AML package, method and operand decoding against malformed input;
+      host-test bounded EC transactions, firmware EC discovery, `_Qxx` dispatch,
+      IRQ link candidate selection and DMAR requester ID resolution/handoff encoding.
+- [x] Integrate EC-hosted SMBus transactions into the resident AML interpreter
+      and mediate PCIConfig reads through the PCI provider; exercise BufferAcc,
+      Store results, resource ownership and exact EC cycles on the host.
+- [x] Wire a validated single-segment DMAR handoff to XNU, activate opt-in
+      interrupt-only VT-d, and verify remapped IOAPIC SCI/GPE delivery and
+      VirtIO MSI-X GPU, network and persistent disk I/O in QEMU.
+- [ ] Validate live physical firmware and nonzero-segment hardware. Validate
+      resident EC/SMBus on exclusive hardware, finish AML error handling and
+      broader region/PCI driver ownership, and connect link selection to kernel
+      IRQ allocation. Extend VT-d to multiple units/segments, complex requester
+      scopes, bridge aliases and safe vector reuse; validate it on physical
+      hardware. DMA translation remains separate; see `docs/VIRTUAL-DEVICES.md`.
+- [ ] Investigate intermittent launchd EIO with the full VirtIO device set;
+      an interrupt-remapping regression passed on repeat but the initial boot
+      failed after the ext4 root mount.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.
 - [x] Attach VirtIO Ethernet as a BSD `ifnet`; QEMU verifies ARP resolution

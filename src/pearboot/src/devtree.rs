@@ -340,6 +340,25 @@ pub fn build_with_routes(
     routes: &[PciIntxRoute],
     aml_tables: &[u8],
 ) -> Result<usize> {
+    build_with_platform(out, firmware_vendor, firmware_revision, clocks, memory_map,
+        config_tables, runtime_services, framebuffer, mcfg, pci_resources, routes, aml_tables, &[])
+}
+
+pub fn build_with_platform(
+    out: &mut [u8],
+    firmware_vendor: &[u8],
+    firmware_revision: u32,
+    clocks: Clocks,
+    memory_map: &[MemoryMapEntry],
+    config_tables: &[ConfigTable],
+    runtime_services: u64,
+    framebuffer: Option<Framebuffer>,
+    mcfg: &[McfgAllocation],
+    pci_resources: &[PciRootResource],
+    routes: &[PciIntxRoute],
+    aml_tables: &[u8],
+    vtd: &[u8],
+) -> Result<usize> {
     let mut b = Builder::new(out);
 
     // Root: name + model + compatible = 3 properties; children chosen + efi.
@@ -353,12 +372,15 @@ pub fn build_with_routes(
         2 + u32::from(framebuffer.is_some())
             + u32::from(!mcfg.is_empty())
             + u32::from(!pci_resources.is_empty()) + u32::from(!routes.is_empty())
-            + u32::from(!aml_tables.is_empty()),
+            + u32::from(!aml_tables.is_empty()) + u32::from(!vtd.is_empty()),
         u32::from(!memory_map.is_empty()),
     )?;
     b.prop("random-seed", &[0x5a; 64])?;
     if !aml_tables.is_empty() {
         b.prop("pearOS,aml-tables", aml_tables)?;
+    }
+    if !vtd.is_empty() {
+        b.prop("pearOS,vtd-ir", vtd)?;
     }
     if let Some(framebuffer) = framebuffer {
         b.prop("pearOS,framebuffer", &framebuffer.to_device_tree_bytes())?;

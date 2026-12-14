@@ -37,6 +37,8 @@ class PearPCIDevice : public IOService {
 	uint8_t fBus;
 	uint8_t fDevice;
 	uint8_t fFunction;
+	uint32_t fRootBridge;
+	bool fExactRequester;
 	uint8_t fMsixCap;
 	uint8_t fTableIndex;
 	uint16_t fVectorCount;
@@ -57,6 +59,7 @@ public:
 	    void *param3, void *param4) override;
 	void setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function);
 	bool quiesce();
+	void setRequester(bool exact, uint32_t bridge) { fExactRequester = exact; fRootBridge = bridge; }
 	void setMSIXResource(uint8_t cap, uint8_t index, uint32_t offset, uint16_t count)
 	{
 		fMsixCap = cap;
@@ -148,6 +151,8 @@ struct PciInterruptInfo {
 	uint32_t msixPbaOffset;
 	uint64_t msixTableHostAddress;
 	uint64_t msixPbaHostAddress;
+	uint32_t rootBridge;
+	bool exactRequester;
 };
 
 static PciRootResource gRootResources[64];
@@ -399,6 +404,8 @@ PearPCIDevice::setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_
 	fBus = bus;
 	fDevice = device;
 	fFunction = function;
+	fExactRequester = false;
+	fRootBridge = UINT32_MAX;
 	fMsixCap = 0;
 	fTableMap = NULL;
 	fIntxMap = NULL;
@@ -421,12 +428,13 @@ PearPCIDevice::setMSIX(bool enable)
 		IOLockUnlock(gPciConfigLock);
 		return kIOReturnBusy;
 	}
-	uint32_t address = 0;
+	struct { uint32_t segment, requester, address, data, rootBridge; } message = {
+	    fSegment, fExactRequester ? ((uint32_t)fBus << 8) | ((uint32_t)fDevice << 3) | fFunction : UINT32_MAX, 0, 0, fRootBridge};
 	if (enable) {
 		fTableMap = mapDeviceMemoryWithIndex(fTableIndex, kIOMapInhibitCache);
 		if (!fTableMap || !fTableMap->getVirtualAddress() ||
-		    platform->callPlatformFunction("PearAllocateMSI", false, this,
-		        &fVector, &address, &fSequence) != kIOReturnSuccess) {
+		    platform->callPlatformFunction("PearAllocateMSIMessage", false, this,
+		        &fVector, &message, &fSequence) != kIOReturnSuccess) {
 			if (fTableMap) {
 				fTableMap->release();
 				fTableMap = NULL;
@@ -441,9 +449,9 @@ PearPCIDevice::setMSIX(bool enable)
 		table[4 * i + 3] = 1;
 	}
 	if (enable) {
-		table[0] = address;
+		table[0] = message.address;
 		table[1] = 0;
-		table[2] = fVector;
+		table[2] = message.data;
 		table[3] = 0;
 	}
 	(void)table[3]; // Drain posted writes before clearing the function mask.
@@ -458,8 +466,8 @@ PearPCIDevice::setMSIX(bool enable)
 		fTableMap->release();
 		fTableMap = NULL;
 	} else {
-		printf("pearos-pci: MSI-X %02x:%02x.%x entry=0 vector=0x%x\n",
-		    fBus, fDevice, fFunction, fVector);
+		printf("pearos-pci: MSI-X %02x:%02x.%x entry=0 vector=0x%x%s\n",
+		    fBus, fDevice, fFunction, fVector, (message.address & 0x10) ? " remapped" : "");
 	}
 	IOLockUnlock(gPciConfigLock);
 	return ok ? kIOReturnSuccess : kIOReturnIOError;
@@ -690,6 +698,48 @@ pci_bar_contains_msix_region(const PciBarInfo *bars, uint32_t barCount,
 	}
 	*hostAddress = bars[bar].hostAddress + offset;
 	return true;
+}
+
+// A PCIe endpoint behind only PCIe root/downstream/upstream ports has
+// its own requester ID. A conventional PCI bridge may alias it; reject
+// rather than weakening the remapper source validation.
+static uint8_t
+pci_express_type(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function)
+{
+	if (!(pci_read(segment, bus, device, function, 4) & (1U << 20))) return 0xff;
+	uint8_t ptr = pci_read(segment, bus, device, function, 0x34);
+	bool seen[64] = {};
+	uint8_t type = 0xff;
+	while (ptr) {
+		if (ptr < 0x40 || (ptr & 3) || seen[ptr >> 2]) return 0xff;
+		seen[ptr >> 2] = true;
+		uint32_t cap = pci_read(segment, bus, device, function, ptr);
+		if ((cap & 0xff) == 0x10) {
+			if (type != 0xff || !(cap & (0xfU << 16))) return 0xff;
+			type = (cap >> 20) & 0xf;
+		}
+		ptr = (cap >> 8) & 0xff;
+	}
+	return type;
+}
+
+static void
+pci_requester_path(PciInterruptInfo &info, uint16_t segment, uint8_t bus,
+    uint8_t device, uint8_t function, const BridgeParent *parents)
+{
+	info.rootBridge = UINT32_MAX;
+	info.exactRequester = bus == 0;
+	if (!bus) return;
+	if (pci_express_type(segment, bus, device, function) > 1) return;
+	while (bus) {
+		const auto &parent = parents[bus];
+		if (!parent.valid || parent.bus >= bus) return;
+		const auto type = pci_express_type(segment, parent.bus, parent.device, parent.function);
+		if (parent.bus == 0 ? type != 4 : (type != 5 && type != 6)) return;
+		if (!parent.bus) info.rootBridge = (parent.device << 3) | parent.function;
+		bus = parent.bus;
+	}
+	info.exactRequester = true;
 }
 
 static PciInterruptInfo
@@ -1155,6 +1205,7 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 		return false;
 	}
 	nub->setLocation(segment, bus, device, function);
+	nub->setRequester(interruptInfo->exactRequester, interruptInfo->rootBridge);
 
 	const uint16_t vendor = (uint16_t)id;
 	const uint16_t product = (uint16_t)(id >> 16);
@@ -1374,7 +1425,10 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 					continue;
 				}
 #ifndef PEAR_PCI_HOST_TEST
-				if (root) root->bootSlots[b] |= 1U << d;
+				if (root) {
+					root->bootSlots[b] |= 1U << d;
+					root->bootFunctions[b][d] |= 1U << f;
+				}
 #endif
 				const uint32_t classReg = pci_read(segment, b, d, f, 0x08);
 				const uint32_t headerReg = pci_read(segment, b, d, f, 0x0C);
@@ -1400,9 +1454,10 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 				pci_disable_bus_master(segment, b, d, f);
 				PciBarInfo bars[6] = {};
 				pci_size_assigned_bars(segment, b, d, f, headerReg, bars);
-				const PciInterruptInfo interruptInfo =
+				PciInterruptInfo interruptInfo =
 				    pci_read_interrupt_info(segment, b, d, f,
 				        (uint8_t)(headerReg >> 16) & 0x7F, bars);
+				pci_requester_path(interruptInfo, segment, b, d, f, parents);
 				printf("pearos-pci: interrupt metadata %02x:%02x.%x line=%u pin=%u MSI=%u MSI-X=%u/%u\n",
 				    (unsigned)b, (unsigned)d, (unsigned)f,
 				    (unsigned)interruptInfo.line,
@@ -1453,7 +1508,7 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 #ifndef PEAR_PCI_HOST_TEST
 	IOService *platform = IOService::getPlatform();
 	if (platform && gHotplugRoots && platform->callPlatformFunction(
-	    "PearRegisterPCIHotplug", false, (void *)pci_hotplug_event, NULL, NULL, NULL) != kIOReturnSuccess)
+	    "PearRegisterPCIHotplug", false, (void *)pci_hotplug_event, (void *)pci_aml_config_read, NULL, NULL) != kIOReturnSuccess)
 		printf("pearos-pci: hotplug registration failed\n");
 #endif
 	return KERN_SUCCESS;

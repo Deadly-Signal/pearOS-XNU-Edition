@@ -2,9 +2,11 @@
 //! Resident AML namespace. Only the SCI worker holds or dereferences this VM.
 #![no_std]
 extern crate alloc;
+mod interrupt_remap;
 
 use acpi::{Handler, Handle, PhysicalMapping, PciAddress};
 use acpi::aml::{AmlError, GpeTrigger, Interpreter, namespace::AmlName, object::Object,
+    ec::{discover_ec, discover_smbus, EcController, EcIo, SmbusOwner},
     op_region::{OpRegion, RegionHandler, RegionSpace}};
 use alloc::{boxed::Box, format, rc::Rc, sync::Arc, vec};
 use core::{alloc::{GlobalAlloc, Layout}, cell::Cell, ffi::c_void, sync::atomic::{AtomicU64, Ordering}};
@@ -17,7 +19,10 @@ extern "C" {
     fn pear_aml_time() -> u64;
     fn pear_aml_delay(us: u32);
     fn pear_aml_port(port: u16, width: u32, write: bool, value: *mut u32) -> bool;
+    fn pear_aml_ec_port(port: u16, write: bool, value: *mut u8) -> bool;
+    fn pear_aml_ec_gpe_allowed(number: u8) -> bool;
     fn pear_aml_pci(op: u32, segment: u16, bus: u8, dev: u8, function: u8) -> u32;
+    fn pear_aml_pci_read(segment: u16, bus: u8, dev: u8, function: u8, reg: u8, value: *mut u32) -> bool;
 }
 
 fn pci(op: u32, address: PciAddress) -> u32 {
@@ -80,12 +85,38 @@ impl RegionHandler for OwnedPorts {
     }
 }
 
+// EC hardware is opt-in and independently gated by the platform expert.
+struct KernelEcIo;
+impl EcIo for KernelEcIo {
+    fn read(&self, port: u16) -> Result<u8, AmlError> {
+        let mut value = 0;
+        if unsafe { pear_aml_ec_port(port, false, &mut value) } { Ok(value) }
+        else { Err(AmlError::HostAccessDenied) }
+    }
+    fn write(&self, port: u16, mut value: u8) -> Result<(), AmlError> {
+        if unsafe { pear_aml_ec_port(port, true, &mut value) } { Ok(()) }
+        else { Err(AmlError::HostAccessDenied) }
+    }
+    fn pause(&self) { unsafe { pear_aml_delay(10) } }
+}
+type KernelEc = EcController<KernelEcIo>;
+struct OwnedEc(Arc<KernelEc>);
+impl RegionHandler for OwnedEc {
+    fn read(&self, region: &OpRegion, offset: usize, width: usize) -> Result<u64, AmlError> {
+        self.0.read(region, offset, width)
+    }
+    fn write(&self, region: &OpRegion, offset: usize, width: usize, value: u64) -> Result<(), AmlError> {
+        self.0.write(region, offset, width, value)
+    }
+}
+
 #[derive(Default)]
 struct Budget {
     steps: Cell<u32>,
     delay: Cell<u64>,
     denied: Cell<bool>,
     handles: Cell<u32>,
+    ec_enabled: Cell<bool>,
 }
 #[derive(Clone, Default)]
 struct Host(Rc<Budget>);
@@ -96,6 +127,15 @@ impl Host {
         self.0.denied.set(false);
     }
     fn deny<T: Default>(&self) -> T { self.0.denied.set(true); T::default() }
+    fn read_config(&self, a: PciAddress, offset: u16, width: u16) -> u32 {
+        if !matches!(width, 1 | 2 | 4) || offset % width != 0 || offset >= 64 || offset + width > 64 {
+            return self.deny();
+        }
+        let mut value = 0;
+        if !unsafe { pear_aml_pci_read(a.segment(), a.bus(), a.device(), a.function(),
+            (offset & !3) as u8, &mut value) } { return self.deny(); }
+        (value >> ((offset & 3) * 8)) & (u32::MAX >> (32 - width * 8))
+    }
 }
 
 // Raw memory/PCI/port access must not bypass registered OS region owners.
@@ -117,17 +157,13 @@ impl Handler for Host {
     deny_access!(read_io_u8, write_io_u8, u8, _p: u16);
     deny_access!(read_io_u16, write_io_u16, u16, _p: u16);
     deny_access!(read_io_u32, write_io_u32, u32, _p: u16);
-    // Only the two bridge topology reads used by pci_address_for_device.
-    fn read_pci_u8(&self, a: PciAddress, offset: u16) -> u8 {
-        if offset != 0x0e { return self.deny(); }
-        (pci(0x0c, a) >> 16) as u8
-    }
+    // Reads go through the enumerator's config lock and ownership checks.
+    // Writes remain denied, including Command/BAR/interrupt registers.
+    fn read_pci_u8(&self, a: PciAddress, offset: u16) -> u8 { self.read_config(a, offset, 1) as u8 }
     fn write_pci_u8(&self, _: PciAddress, _: u16, _: u8) { self.deny() }
-    deny_access!(read_pci_u16, write_pci_u16, u16, _a: PciAddress, _o: u16);
-    fn read_pci_u32(&self, a: PciAddress, offset: u16) -> u32 {
-        if offset != 0x18 { return self.deny(); }
-        pci(0x18, a)
-    }
+    fn read_pci_u16(&self, a: PciAddress, offset: u16) -> u16 { self.read_config(a, offset, 2) as u16 }
+    fn write_pci_u16(&self, _: PciAddress, _: u16, _: u16) { self.deny() }
+    fn read_pci_u32(&self, a: PciAddress, offset: u16) -> u32 { self.read_config(a, offset, 4) }
     fn write_pci_u32(&self, _: PciAddress, _: u16, _: u32) { self.deny() }
     fn nanos_since_boot(&self) -> u64 { unsafe { pear_aml_time() } }
     fn stall(&self, us: u64) {
@@ -145,6 +181,7 @@ impl Handler for Host {
     fn acquire(&self, _: Handle, _: u16) -> Result<(), AmlError> { Ok(()) }
     fn release(&self, _: Handle) {}
     fn handle_fatal_error(&self, _: u8, _: u32, _: u64) { self.deny() }
+    fn aml_allow_unmapped_global_lock(&self) -> bool { !self.0.ec_enabled.get() }
     fn aml_checkpoint(&self) -> Result<(), AmlError> {
         if self.0.denied.get() { return Err(AmlError::HostAccessDenied); }
         self.0.steps.set(self.0.steps.get().checked_sub(1).ok_or(AmlError::ExecutionLimit)?);
@@ -152,9 +189,9 @@ impl Handler for Host {
     }
 }
 
-struct Runtime { host: Host, vm: Interpreter<Host>, ports: Arc<Ports> }
+struct Runtime { host: Host, vm: Interpreter<Host>, ports: Arc<Ports>, ec: Option<Arc<KernelEc>> }
 impl Runtime {
-    fn load(mut data: &[u8]) -> Result<Box<Self>, AmlError> {
+    fn load(mut data: &[u8], enable_ec: bool) -> Result<Box<Self>, AmlError> {
         let host = Host::default();
         host.reset();
         let version = *data.get(8).ok_or(AmlError::InvalidDataTable)?;
@@ -175,9 +212,58 @@ impl Runtime {
         let ports = Arc::new(Ports::default());
         vm.install_region_handler(RegionSpace::SystemIO, OwnedPorts(ports.clone()));
         vm.enable_notifications();
-        Ok(Box::new(Self { host, vm, ports }))
+        let mut runtime = Box::new(Self { host, vm, ports, ec: None });
+        if enable_ec { runtime.attach_ec()?; }
+        Ok(runtime)
+    }
+    fn attach_ec(&mut self) -> Result<(), AmlError> {
+        self.host.reset();
+        let Some(desc) = discover_ec(&self.vm)? else {
+            log("no supported EC described by firmware");
+            return Ok(());
+        };
+        // The native owner currently permits only conventional EC ports.
+        // Never steal an AML GPE method or an unrelated device's ports.
+        if (desc.data, desc.command) != (0x62, 0x66) ||
+            !unsafe { pear_aml_ec_gpe_allowed(desc.gpe) } {
+            return Err(AmlError::HostAccessDenied);
+        }
+        for prefix in ['L', 'E'] {
+            let path = format!("\\_GPE._{prefix}{:02X}", desc.gpe).parse::<AmlName>()?;
+            if self.vm.namespace.lock().get(path).is_ok() { return Err(AmlError::HostAccessDenied); }
+        }
+        self.host.0.ec_enabled.set(true);
+        let hosts = discover_smbus(&self.vm, &desc)?;
+        let ec = Arc::new(EcController::new(desc, KernelEcIo, 1000).reserve_smbus(&hosts));
+        if !hosts.is_empty() {
+            self.vm.install_region_handler(RegionSpace::SmBus, SmbusOwner::new(ec.clone(), hosts.clone(), 32));
+        }
+        self.vm.install_region_handler(RegionSpace::EmbeddedControl, OwnedEc(ec.clone()));
+        let reg = "_REG".parse::<AmlName>()?.resolve(&ec.description.path)?;
+        if let Ok(method) = self.vm.namespace.lock().get(reg.clone()) {
+            if !matches!(&*method, Object::Method { flags, .. } if flags.arg_count() == 2) {
+                return Err(AmlError::InvalidEventMethod);
+            }
+        }
+        self.vm.evaluate_if_present(reg, vec![Object::Integer(3).wrap(), Object::Integer(1).wrap()])?;
+        for host in &hosts {
+            let reg = "_REG".parse::<AmlName>()?.resolve(&host.path)?;
+            if let Ok(method) = self.vm.namespace.lock().get(reg.clone()) {
+                if !matches!(&*method, Object::Method { flags, .. } if flags.arg_count() == 2) {
+                    return Err(AmlError::InvalidEventMethod);
+                }
+            }
+            self.vm.evaluate_if_present(reg, vec![Object::Integer(4).wrap(), Object::Integer(1).wrap()])?;
+            log(&format!("EC SMBus owner {} query={:02X}", host.path, host.query));
+        }
+        self.host.aml_checkpoint()?;
+        self.vm.take_notifications(); // Initialization must not run hotplug actions.
+        log(&format!("EC owner {} GPE={:02X}", ec.description.path, ec.description.gpe));
+        self.ec = Some(ec);
+        Ok(())
     }
     fn trigger(&self, n: u8) -> i32 {
+        if self.ec.as_ref().is_some_and(|ec| ec.description.gpe == n) { return 1; }
         let mut result = 0;
         for (kind, prefix) in [(1, 'L'), (2, 'E')] {
             let Ok(path) = format!("\\_GPE._{prefix}{n:02X}").parse::<AmlName>() else { return 0; };
@@ -225,7 +311,19 @@ impl Runtime {
         let trigger = match self.trigger(n) {
             1 => GpeTrigger::Level, 2 => GpeTrigger::Edge, _ => return Err(AmlError::InvalidEventMethod)
         };
-        let result = self.vm.dispatch_gpe(n, trigger);
+        if let Some(ec) = &self.ec { ec.begin_event(); }
+        let result = if let Some(ec) = self.ec.clone().filter(|ec| ec.description.gpe == n) {
+            // Query the controller while this level GPE is masked, then
+            // dispatch AML outside the EC transaction guard. Bounded drain.
+            (|| {
+                for _ in 0..16 {
+                    let code = ec.query()?;
+                    if code == 0 { return Ok(()); }
+                    self.vm.dispatch_ec_query(&ec.description.path, code)?;
+                }
+                Err(AmlError::ExecutionLimit)
+            })()
+        } else { self.vm.dispatch_gpe(n, trigger) };
         let notifications = self.vm.take_notifications();
         result?;
         self.host.aml_checkpoint()?;
@@ -259,8 +357,9 @@ impl Runtime {
 /// The immutable OSData bytes are borrowed only during loading. All method
 /// code and namespace values are owned by the returned boot-lifetime VM.
 #[no_mangle]
-pub unsafe extern "C" fn pear_vm_create(data: *const u8, len: usize) -> *mut c_void {
-    match Runtime::load(core::slice::from_raw_parts(data, len)) {
+pub unsafe extern "C" fn pear_vm_create(data: *const u8, len: usize, enable_ec: bool) -> *mut c_void {
+    if data.is_null() || len == 0 { return core::ptr::null_mut(); }
+    match Runtime::load(core::slice::from_raw_parts(data, len), enable_ec) {
         Ok(vm) => Box::into_raw(vm).cast(),
         Err(e) => { log(&format!("load error {e:?}")); core::ptr::null_mut() }
     }

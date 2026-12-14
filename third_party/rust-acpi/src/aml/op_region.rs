@@ -12,6 +12,12 @@ pub struct OpRegion {
 /// owning device; offset is relative to its base and width is in bytes.
 /// Protocol/connection descriptors require a separate transaction interface.
 pub trait RegionHandler: Send + Sync {
+    /// Nonlinear SMBus command transaction; reply is the complete ACPI data
+    /// buffer. No fallback to scalar access is permitted.
+    fn smbus(&self, _region: &OpRegion, _command_offset: usize, _attribute: u8,
+        _write: bool, _data: [u8; 34]) -> Result<[u8; 34], AmlError> {
+        Err(AmlError::NoHandlerForRegionAccess(RegionSpace::SmBus))
+    }
     fn read(&self, region: &OpRegion, offset: usize, width: usize) -> Result<u64, AmlError>;
     fn write(&self, region: &OpRegion, offset: usize, width: usize, value: u64) -> Result<(), AmlError>;
 }

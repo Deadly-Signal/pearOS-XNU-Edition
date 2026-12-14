@@ -27,6 +27,11 @@ the MSI-X-capable PCI and VirtIO kexts (see [BUILD-LOG](../../docs/BUILD-LOG.md)
 The same file owns SCI/GPE masking and worker dispatch. The fork links
 `PEAR_AML_ARCHIVE` from `scripts/build-xnu.sh`; `PearAmlRuntime.inc` provides
 the XNU allocator, timer and SystemIO boundary for `src/kernel/aml`.
+The experimental `acpi-ec` loader feature also requires the matching fork
+changes for bounded EC port access and GPE ownership checks. The resident
+PCIConfig read callback is supplied by PearPCIScan. `PearInterruptRemap.inc`
+connects opt-in validated DMAR handoff data to the Rust VT-d controller in
+`src/kernel/aml`; rebuild the loader, kernel and PCI provider together.
 
 The console mirror and video-console attach helpers are fork additions in
 `osfmk/console/serial_console.c` and `osfmk/console/video_console.c`; their
