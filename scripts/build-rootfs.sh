@@ -130,6 +130,7 @@ install_binaries() {
     local pairs=(
         "/sbin/launchd:$USERLAND_BIN/launchd"
         "/sbin/pearmount:$USERLAND_BIN/pearmount"
+        "/sbin/pearnet:$USERLAND_BIN/pearnet"
         "/bin/sh:$USERLAND_BIN/sh"
     )
     {

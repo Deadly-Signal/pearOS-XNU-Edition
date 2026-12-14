@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //
 // Tiny Ethernet peer for the QEMU VirtIO-net smoke test. It waits for a valid
-// DHCPDISCOVER and returns a matching DHCPOFFER over QEMU's framed socket
-// backend, making both virtqueue directions testable without host networking.
+// ARP or UDP packet over QEMU's framed socket backend. The guest must resolve
+// our address, then exchange distinct datagrams through its BSD socket stack.
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -82,6 +82,46 @@ fn dhcp_offer(mac: [u8; 6], request: &[u8; DHCP_SIZE]) -> Vec<u8> {
     frame
 }
 
+fn reply(frame: &[u8]) -> Option<Vec<u8>> {
+    const MAC: [u8; 6] = [0x52, 0x55, 10, 0, 2, 2];
+    const IP: [u8; 4] = [10, 0, 2, 2];
+    if frame.len() < 42 {
+        return None;
+    }
+    if frame[12..22] == [8, 6, 0, 1, 8, 0, 6, 4, 0, 1] && frame[38..42] == IP {
+        let mut out = frame[..42].to_vec();
+        out[..6].copy_from_slice(&frame[6..12]);
+        out[6..12].copy_from_slice(&MAC);
+        out[21] = 2;
+        out[32..42].copy_from_slice(&frame[22..32]);
+        out[22..28].copy_from_slice(&MAC);
+        out[28..32].copy_from_slice(&IP);
+        println!("peer: answered ARP");
+        return Some(out);
+    }
+    if let Some((mac, request)) = dhcp_discover(frame) {
+        return Some(dhcp_offer(mac, &request));
+    }
+    // Only echo the unfragmented IPv4 datagrams for our test endpoint.
+    if frame[..6] != MAC || frame[12..15] != [8, 0, 0x45] || frame[23] != 17
+        || frame[26..30] != [10, 0, 2, 15] || frame[30..34] != IP
+        || frame[36..38] != 7777u16.to_be_bytes() || frame[38..40] != [0, 24]
+        || frame[16..18] != [0, 44] || frame.len() < 58 || checksum(&frame[14..34]) != 0
+        || frame[20] & 0x3f != 0 || frame[21] != 0
+    {
+        return None;
+    }
+    let mut out = frame[..58].to_vec();
+    // Swapping both endpoints preserves the IPv4 and UDP checksum sums.
+    for (a, b, n) in [(0, 6, 6), (26, 30, 4), (34, 36, 2)] {
+        for i in 0..n {
+            out.swap(a + i, b + i);
+        }
+    }
+    println!("peer: UDP echo {}", frame[57]);
+    Some(out)
+}
+
 fn run() -> io::Result<()> {
     // The port file lets the shell script start QEMU only after the listener is
     // bound, without guessing a free port or racing the connection.
@@ -104,13 +144,10 @@ fn run() -> io::Result<()> {
             "peer: frame len={length} first={:02x?}",
             &frame[..frame.len().min(16)]
         );
-        if let Some((mac, request)) = dhcp_discover(&frame) {
-            let offer = dhcp_offer(mac, &request);
-            stream.write_all(&(offer.len() as u32).to_be_bytes())?;
-            stream.write_all(&offer)?;
+        if let Some(response) = reply(&frame) {
+            stream.write_all(&(response.len() as u32).to_be_bytes())?;
+            stream.write_all(&response)?;
             stream.flush()?;
-            println!("peer: received DHCPDISCOVER from {:02x?}; returned DHCPOFFER for 10.0.2.15", mac);
-            return Ok(());
         }
     }
 }

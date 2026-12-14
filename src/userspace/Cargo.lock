@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pearnet"
+version = "0.1.0"
+dependencies = [
+ "pearos-rt",
+]
+
+[[package]]
 name = "pearos-rt"
 version = "0.1.0"
 

@@ -44,10 +44,12 @@ jobs:
       # `cargo check` only type-checks: linking a static Darwin Mach-O needs
       # the project's cctools ld64 (scripts/xnu-env.sh), which CI does not
       # build. The full build and the QEMU shell test run on a dev host.
-      - name: Type-check the bootstrap userland and pearmount
+      - name: Type-check the bootstrap userland, pearmount and pearnet
         run: |
           cargo check --locked --release --target x86_64-apple-darwin \
             --manifest-path src/userspace/Cargo.toml
+      - name: Compile the VirtIO Ethernet test peer
+        run: rustc --edition=2021 scripts/virtio-net-test-peer.rs -o "$RUNNER_TEMP/virtio-net-peer"
 
   qemu-smoke:
     name: QEMU arm64 smoke test

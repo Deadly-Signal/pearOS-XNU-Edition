@@ -1,0 +1,9 @@
+[package]
+name = "pearnet"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Configure a Darwin IPv4 interface and probe a UDP echo peer"
+
+[dependencies]
+pearos-rt = { path = "../rt" }

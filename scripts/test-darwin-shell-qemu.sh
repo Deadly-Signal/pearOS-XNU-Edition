@@ -17,6 +17,7 @@
 #   6. the shell has a login environment (PATH, HOME, TERM) and comes back
 #      after `exit` (launchd runs it as a KeepAlive job);
 #   7. the VirtIO block disk mounts, and a guest write survives unmount;
+#      BSD en0 resolves ARP and exchanges UDP packets with a host peer;
 #   8. with --toybox, the toybox applets work (`ls`, `sed`, `grep`, `uname`),
 #      which is what proves a staged from-source artifact carries the toolbox;
 #   9. with --services, launchd loaded the job plists and a look-up starts
@@ -100,6 +101,10 @@ stop_vm() {
     fi
 }
 cleanup() {
+    local status=$?
+    if [ "$status" -ne 0 ] && [ -s "$WORK/net-peer.log" ]; then
+        tail -12 "$WORK/net-peer.log" >&2
+    fi
     stop_vm
     if [ -n "$PEER_PID" ]; then
         kill "$PEER_PID" 2>/dev/null || true
@@ -144,7 +149,7 @@ VGA_SCREENSHOT=$WORK/screen.ppm
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
-echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer + block + GPU"
+echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net UDP peer + block + GPU"
 echo "==> log: $LOG"
 : >"$LOG"
 
@@ -207,7 +212,12 @@ proc wait_for_text {text message {start 0}} {
             return [expr {$found + [string length $text]}]
         }
         expect {
-            -re {.+} { append serial_data $expect_out(buffer) }
+            -re {.+} {
+                append serial_data $expect_out(buffer)
+                if {[string first {panic(cpu } $serial_data] >= 0} {
+                    fail "XNU panicked; see the serial log"
+                }
+            }
             timeout { fail $message }
             eof { fail "$message (serial stream closed)" }
         }
@@ -301,10 +311,8 @@ wait_for_text {PearVirtIO: PCI bus mastering enabled after queue setup} \
     "PCI bus mastering was not enabled after queue configuration"
 wait_for_text {PearVirtIO: DRIVER_OK with both DMA-backed split queues active} \
     "PearVirtIO did not activate both DMA-backed network queues"
-wait_for_text {PearVirtIO: transmitted DHCPDISCOVER (354 bytes)} \
-    "VirtIO transmit queue did not complete its DHCP packet"
-wait_for_text {PearVirtIO: received DHCPOFFER for 10.0.2.15} \
-    "VirtIO receive queue did not receive the peer's DHCP offer"
+wait_for_text {PearVirtIO: attached BSD ifnet en0} \
+    "VirtIO did not attach an Ethernet interface to BSD"
 wait_for_text {PearVirtIOBlock: block ready 8192 sectors} \
     "the VirtIO block driver did not read the disk capacity"
 wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
@@ -315,8 +323,6 @@ wait_for_text {PearVirtIOGpu: 2D scanout active } \
 # a new platform interrupt generation and a completed used-ring entry.
 wait_for_text {PearVirtIOGpu: MSI-X control completion} \
     "the GPU control queue did not complete through MSI-X"
-wait_for_text {PearVirtIO: MSI-X network completion} \
-    "the network queue did not complete through MSI-X"
 wait_for_text {PearVirtIOBlock: MSI-X completion type=0} \
     "the first VirtIO disk read did not complete through MSI-X"
 wait_for_text {PearVGA: linear mode 1280x800 x32 enabled} \
@@ -330,6 +336,13 @@ wait_for_text {launchd: started the job com.apple.console-shell} \
 
 # 2. The real shell runs: bash prints an interactive prompt.
 wait_for_prompt "bash never printed an interactive root prompt"
+
+# Three full turns of both eight-entry rings, including ARP resolution.
+run_shell {/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777} \
+    "Darwin UDP echo failed on en0" {24 UDP echoes verified}
+wait_for_text {PearVirtIO: MSI-X network completion} \
+    "the network queue did not complete through MSI-X"
+puts "PASS: Darwin en0 sent and received 24 UDP datagrams"
 
 # IOStorageFamily publishes /dev/disk0 once IOBlockStorageDriver starts.
 run_shell {test -b /dev/disk0} \
@@ -439,6 +452,12 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
 puts "DONE"
 exit 0
 EXPECT
+
+if ! grep -q 'peer: answered ARP' "$PEER_LOG" ||
+    [ "$(grep -c '^peer: UDP echo ' "$PEER_LOG")" -ne 24 ]; then
+    cat "$PEER_LOG" >&2
+    exit 1
+fi
 
 # The shell assertions above end with DONE. The display check runs afterwards
 # from the host side because it needs QEMU's QMP monitor, not the serial line.

@@ -684,3 +684,21 @@ marker required a new interrupt sequence and used-ring progress. The same
 boot received its DHCP offer, activated 1280×800 VirtIO GPU scanout, verified
 the VGA pixels, completed two disk flushes, and confirmed the guest write
 persisted after shutdown. The Darwin shell and daemon checks passed.
+
+### 9. Attach VirtIO Ethernet to the BSD stack
+
+The network driver attaches `en0` only after `net_init_add` signals that
+`dlil_init` and `ether_family_init` have run. The first attempt panicked in
+`dlil_if_acquire` because PCI matching reached `ifnet_allocate` first; a packet
+worker now waits on that gate instead of blocking the IOKit matching thread.
+`build-userland.sh` also produces `/sbin/pearnet`, which sets an IPv4 address
+through `SIOCAIFADDR` and opens a connected UDP socket.
+
+`scripts/virtio-net-test-peer.rs` answers ARP for `10.0.2.2` and echoes the
+test endpoint. The QEMU run reports `PearVirtIO: attached BSD ifnet en0` and
+`24 UDP echoes verified` for
+`/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777`. The test also requires the
+peer log to show one ARP reply and 24 echoes. Those round trips wrap both
+eight-entry rings, exercising descriptor and DMA-slot reuse, and the guest
+reports `MSI-X network completion`. Storage, GPU, VGA and shell checks also
+pass in that boot.

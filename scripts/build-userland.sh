@@ -9,11 +9,13 @@
 #              kernel's load_init_program() execs)
 #   pearsh     the serial shell, installed as /bin/sh
 #   pearmount  local ext-family mount utility, installed as /sbin/pearmount
+#   pearnet    IPv4 setup and UDP echo diagnostic, installed as /sbin/pearnet
 #
 # Output:
 #   build/userspace/bin/launchd
 #   build/userspace/bin/sh
 #   build/userspace/bin/pearmount
+#   build/userspace/bin/pearnet
 #
 # Usage:
 #   scripts/build-userland.sh [--force]
@@ -59,7 +61,7 @@ needs_rebuild() {
 }
 
 if needs_rebuild "$OUT/bin/launchd" || needs_rebuild "$OUT/bin/sh" ||
-    needs_rebuild "$OUT/bin/pearmount"; then
+    needs_rebuild "$OUT/bin/pearmount" || needs_rebuild "$OUT/bin/pearnet"; then
     echo "==> pearOS userspace (static Darwin binaries)"
     CARGO_TARGET_DIR=$OUT/cargo \
         cargo build --release --target x86_64-apple-darwin \
@@ -68,7 +70,8 @@ if needs_rebuild "$OUT/bin/launchd" || needs_rebuild "$OUT/bin/sh" ||
     install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearinit" "$OUT/bin/launchd"
     install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearsh" "$OUT/bin/sh"
     install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearmount" "$OUT/bin/pearmount"
-    file "$OUT/bin/launchd" "$OUT/bin/sh" "$OUT/bin/pearmount"
+    install -m755 "$OUT/cargo/x86_64-apple-darwin/release/pearnet" "$OUT/bin/pearnet"
+    file "$OUT/bin/launchd" "$OUT/bin/sh" "$OUT/bin/pearmount" "$OUT/bin/pearnet"
 else
     echo "==> userspace binaries already built ($OUT/bin); pass --force to rebuild"
 fi

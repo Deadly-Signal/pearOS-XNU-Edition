@@ -213,7 +213,7 @@ default job was silently skipped. It now counts the list.
 ## Testing
 
 ```sh
-scripts/build-userland.sh                # static bootstrap tools, including pearmount
+scripts/build-userland.sh                # static bootstrap tools, including pearmount and pearnet
 scripts/build-rootfs.sh --force          # image with the bootstrap userland
 scripts/fetch-puredarwin-userland.sh     # real libSystem/dyld/shells (download)
 scripts/build-launchd.sh --force         # pearOS launchd + notifyd
@@ -235,6 +235,12 @@ the disposable VirtIO disk with `/sbin/pearmount`, reads and writes files,
 unmounts it, and checks the host image and QEMU's flush count. With `--toybox`
 it drives the toybox applets, and with
 `--services` it uses `lookuptest` to start and check in `opendirectoryd`.
+
+The test configures the BSD Ethernet interface with
+`/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777`. The last two arguments
+select the test peer; omit them to configure only the IPv4 address and
+prefix. The peer runs over QEMU's framed Ethernet socket, so the test
+does not need host routes or a TAP device.
 
 `scripts/boot-serial-test.py` logs the whole serial console to a file and stops
 early on a panic or a missing library, so a failed boot does not wait out the
