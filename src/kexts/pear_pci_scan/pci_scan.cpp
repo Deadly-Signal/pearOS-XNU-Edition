@@ -76,6 +76,26 @@ struct PciClaimedRange {
 	uint8_t kind;
 };
 
+/*
+ * MSI-X is the preferred interrupt mechanism for modern VirtIO PCI. Keep the
+ * validated table location with the nub so a future interrupt provider can
+ * map the vector table without trusting child-driver guesses. INTx pin/line
+ * are also exported as routing inputs; they are not themselves an IRQ route.
+ */
+struct PciInterruptInfo {
+	uint8_t line;
+	uint8_t pin;
+	uint8_t msiOffset;
+	uint8_t msixOffset;
+	uint16_t msixVectorCount;
+	uint8_t msixTableBar;
+	uint8_t msixPbaBar;
+	uint32_t msixTableOffset;
+	uint32_t msixPbaOffset;
+	uint64_t msixTableHostAddress;
+	uint64_t msixPbaHostAddress;
+};
+
 static PciRootResource gRootResources[64];
 static uint32_t gRootResourceCount;
 static PciClaimedRange gClaimedRanges[256];
@@ -332,6 +352,123 @@ pci_root_window_contains(uint8_t kind, uint64_t busAddress)
 		}
 	}
 	return false;
+}
+
+static bool
+pci_bar_contains_msix_region(const PciBarInfo *bars, uint32_t barCount,
+    uint8_t bar, uint32_t offset, uint64_t length, uint64_t *hostAddress)
+{
+	if (bar >= barCount || !bars[bar].valid || bars[bar].kind != 0 ||
+	    length == 0 || offset > bars[bar].size ||
+	    length > bars[bar].size - offset ||
+	    bars[bar].hostAddress > UINT64_MAX - offset) {
+		return false;
+	}
+	*hostAddress = bars[bar].hostAddress + offset;
+	return true;
+}
+
+static PciInterruptInfo
+pci_read_interrupt_info(uint8_t bus, uint8_t device, uint8_t function,
+    uint8_t headerType, const PciBarInfo *bars)
+{
+	PciInterruptInfo info = {};
+	info.line = 0xFF;
+	info.msixTableBar = 0xFF;
+	info.msixPbaBar = 0xFF;
+	const uint32_t barCount = headerType == 0 ? 6 : headerType == 1 ? 2 : 0;
+
+	IOLockLock(gPciConfigLock);
+	const uint32_t interrupt = pci_read_unlocked(bus, device, function, 0x3C);
+	info.line = (uint8_t)interrupt;
+	info.pin = (uint8_t)(interrupt >> 8);
+	const uint32_t status = pci_read_unlocked(bus, device, function, 0x04) >> 16;
+	if ((status & 0x10U) == 0 || (headerType != 0 && headerType != 1)) {
+		IOLockUnlock(gPciConfigLock);
+		return info;
+	}
+
+	uint32_t pointer = pci_read_unlocked(bus, device, function, 0x34) & 0xFFU;
+	bool visited[64] = {};
+	/* Each aligned capability header can be visited at most once. */
+	while (pointer != 0) {
+		if (pointer < 0x40 || pointer > 0xFC || (pointer & 3U) != 0 ||
+		    visited[pointer >> 2]) {
+			printf("pearos-pci: malformed capability list at %02x:%02x.%x offset 0x%x\n",
+			    (unsigned)bus, (unsigned)device, (unsigned)function,
+			    (unsigned)pointer);
+			break;
+		}
+		visited[pointer >> 2] = true;
+		const uint32_t header =
+		    pci_read_unlocked(bus, device, function, (uint8_t)pointer);
+		const uint8_t capabilityId = (uint8_t)header;
+		const uint8_t next = (uint8_t)(header >> 8);
+		if (capabilityId == 0x05) { /* PCI Message Signalled Interrupts */
+			const uint16_t control = (uint16_t)(header >> 16);
+			/* 64-bit address and optional mask/pending registers. */
+			const uint32_t bytes = 10 + ((control & 0x80) ? 4 : 0) +
+			    ((control & 0x100) ? 10 : 0);
+			if (info.msiOffset || pointer + bytes > 256) {
+				break;
+			}
+			info.msiOffset = (uint8_t)pointer;
+		} else if (capabilityId == 0x11) { /* MSI-X */
+			if (info.msixOffset || pointer > 0xF4) {
+				break;
+			}
+			const uint16_t control = (uint16_t)(header >> 16);
+			const uint32_t table = pci_read_unlocked(bus, device, function,
+			    (uint8_t)(pointer + 4));
+			const uint32_t pba = pci_read_unlocked(bus, device, function,
+			    (uint8_t)(pointer + 8));
+			info.msixOffset = (uint8_t)pointer;
+			info.msixVectorCount = (uint16_t)((control & 0x07FFU) + 1U);
+			info.msixTableBar = (uint8_t)(table & 7U);
+			info.msixTableOffset = table & ~7U;
+			info.msixPbaBar = (uint8_t)(pba & 7U);
+			info.msixPbaOffset = pba & ~7U;
+		}
+		pointer = next;
+	}
+	IOLockUnlock(gPciConfigLock);
+	if (pointer != 0) {
+		/* A broken chain cannot establish unique MSI/MSI-X capabilities. */
+		info.msiOffset = info.msixOffset = 0;
+		info.msixVectorCount = 0;
+		return info;
+	}
+
+	if (info.msixOffset != 0) {
+		const uint64_t tableBytes = (uint64_t)info.msixVectorCount * 16U;
+		const uint64_t pbaBytes =
+		    ((uint64_t)info.msixVectorCount + 63U) / 64U * 8U;
+		const bool tableValid = pci_bar_contains_msix_region(bars, barCount,
+		    info.msixTableBar, info.msixTableOffset, tableBytes,
+		    &info.msixTableHostAddress);
+		const bool pbaValid = pci_bar_contains_msix_region(bars, barCount,
+		    info.msixPbaBar, info.msixPbaOffset, pbaBytes,
+		    &info.msixPbaHostAddress);
+		/* A vector write must never alias the pending-bit array. */
+		const bool overlap = info.msixTableBar == info.msixPbaBar &&
+		    info.msixTableOffset < info.msixPbaOffset + pbaBytes &&
+		    info.msixPbaOffset < info.msixTableOffset + tableBytes;
+		if (tableValid && pbaValid && !overlap) {
+			printf("pearos-pci: MSI-X resources validated %02x:%02x.%x vectors=%u table=BAR%u+0x%x pba=BAR%u+0x%x\n",
+			    (unsigned)bus, (unsigned)device, (unsigned)function,
+			    (unsigned)info.msixVectorCount,
+			    (unsigned)info.msixTableBar,
+			    (unsigned)info.msixTableOffset,
+			    (unsigned)info.msixPbaBar,
+			    (unsigned)info.msixPbaOffset);
+		} else {
+			info.msixOffset = 0;
+			info.msixVectorCount = 0;
+			printf("pearos-pci: rejected invalid MSI-X regions at %02x:%02x.%x\n",
+			    (unsigned)bus, (unsigned)device, (unsigned)function);
+		}
+	}
+	return info;
 }
 
 static void
@@ -647,7 +784,7 @@ pci_log_assigned_resources(uint8_t bus, uint8_t device, uint8_t function,
 static bool
 pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
     uint32_t id, uint32_t classReg, uint32_t headerReg,
-    const PciBarInfo *bars)
+    const PciBarInfo *bars, const PciInterruptInfo *interruptInfo)
 {
 	IOService *parent = IOService::getServiceRoot();
 	if (!parent) {
@@ -692,7 +829,33 @@ pci_publish_device(uint8_t bus, uint8_t device, uint8_t function,
 	    nub->setProperty("pci-location", location, 32) &&
 	    nub->setProperty("pci-bus", bus, 8) &&
 	    nub->setProperty("pci-device", device, 8) &&
-	    nub->setProperty("pci-function", function, 8);
+	    nub->setProperty("pci-function", function, 8) &&
+	    nub->setProperty("pci-interrupt-line", interruptInfo->line, 8) &&
+	    nub->setProperty("pci-interrupt-pin", interruptInfo->pin, 8);
+	if (interruptInfo->msiOffset != 0) {
+		propertiesSet = propertiesSet &&
+		    nub->setProperty("pci-msi-capability-offset",
+		        interruptInfo->msiOffset, 8);
+	}
+	if (interruptInfo->msixOffset != 0) {
+		propertiesSet = propertiesSet &&
+		    nub->setProperty("pci-msix-capability-offset",
+		        interruptInfo->msixOffset, 8) &&
+		    nub->setProperty("pci-msix-vector-count",
+		        interruptInfo->msixVectorCount, 16) &&
+		    nub->setProperty("pci-msix-table-bar",
+		        interruptInfo->msixTableBar, 8) &&
+		    nub->setProperty("pci-msix-table-offset",
+		        interruptInfo->msixTableOffset, 32) &&
+		    nub->setProperty("pci-msix-pba-bar",
+		        interruptInfo->msixPbaBar, 8) &&
+		    nub->setProperty("pci-msix-pba-offset",
+		        interruptInfo->msixPbaOffset, 32) &&
+		    nub->setProperty("pci-msix-table-host-address",
+		        interruptInfo->msixTableHostAddress, 64) &&
+		    nub->setProperty("pci-msix-pba-host-address",
+		        interruptInfo->msixPbaHostAddress, 64);
+	}
 	static const char *barBaseKeys[6] = {
 		"bar0-base", "bar1-base", "bar2-base",
 		"bar3-base", "bar4-base", "bar5-base"
@@ -854,8 +1017,18 @@ pci_scan_inventory()
 				pci_disable_bus_master(b, d, f);
 				PciBarInfo bars[6] = {};
 				pci_size_assigned_bars(b, d, f, headerReg, bars);
+				const PciInterruptInfo interruptInfo =
+				    pci_read_interrupt_info(b, d, f,
+				        (uint8_t)(headerReg >> 16) & 0x7F, bars);
+				printf("pearos-pci: interrupt metadata %02x:%02x.%x line=%u pin=%u MSI=%u MSI-X=%u/%u\n",
+				    (unsigned)b, (unsigned)d, (unsigned)f,
+				    (unsigned)interruptInfo.line,
+				    (unsigned)interruptInfo.pin,
+				    (unsigned)interruptInfo.msiOffset,
+				    (unsigned)interruptInfo.msixOffset,
+				    (unsigned)interruptInfo.msixVectorCount);
 				(void)pci_publish_device(b, d, f, id, classReg,
-				    headerReg, bars);
+				    headerReg, bars, &interruptInfo);
 				pci_log_assigned_resources(b, d, f, headerReg,
 				    classCode, subclass);
 			}

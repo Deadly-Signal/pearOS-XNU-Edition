@@ -275,6 +275,10 @@ wait_for_text {nub 01:00.0 exposes 2 MMIO resources} \
     "the VirtIO nub did not expose both validated BAR mappings"
 wait_for_text {published IOService nub 01:00.0 1af4:1041} \
     "PearPCIScan did not publish the VirtIO function to the IOKit service plane"
+foreach bdf {00:02.0 00:03.0 01:00.0} {
+    wait_for_text "MSI-X resources validated $bdf " \
+        "PearPCIScan did not validate the VirtIO MSI-X table and pending-bit array at $bdf"
+}
 wait_for_text {BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"
 wait_for_text {BAR4 base is inside its declared root window} \

@@ -647,3 +647,18 @@ second file, and unmounted the disk. QEMU counted two successful cache flushes,
 and `debugfs` read the exact guest-written bytes from the backing image after
 QEMU exited. The same run passed the Darwin shell, daemon and VGA checks and
 observed VirtIO net DHCP exchange and GPU 2D scanout activation.
+
+### 7. Validate PCI interrupt resources
+
+With the Darwin image staged as above, rebuild the scanner and embed it:
+
+```sh
+scripts/build-kexts.sh --only PearPCIScan --force
+scripts/build-pearboot.sh
+scripts/test-darwin-shell-qemu.sh --toybox --services --timeout 300
+```
+
+The q35 run reported three MSI-X vectors each for block and GPU and four
+for the network function behind the PCIe root port. All three tables started
+at BAR1 offset `0`, with the pending-bit array at `0x800`. The test requires
+validated regions for each function. Queue completion still uses polling.

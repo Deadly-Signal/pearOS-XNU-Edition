@@ -190,9 +190,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       for firmware that reports it as usable RAM remain open.
 - [x] Add read-only q35 PCI discovery, validated ACPI MCFG handoff and segment
       zero ECAM mapping; QEMU verifies bridge traversal, VGA and modern VirtIO.
+- [x] Publish PCI device identity, validated BAR extents, serialized config
+      access, INTx pin/line metadata and MSI-X table/PBA resources on the IOKit
+      nubs; QEMU validates the VirtIO MSI-X regions against assigned BARs.
 - [ ] Implement the remaining PCI provider/resource groundwork in
       `docs/VIRTUAL-DEVICES.md`: direct AML `_CRS` fallback and interrupt
-      routing; the modern VirtIO PCI/split-ring core is in place. UEFI
+      routing are still open; the modern VirtIO PCI/split-ring core is in place. UEFI
       MCFG/ECAM, bridge traversal, root windows, safe assigned-BAR
       sizing/mapping, IOKit device nubs, bus-master isolation, modern capability
       discovery, VERSION_1/MAC negotiation, DMA-backed split queues and a

@@ -42,8 +42,17 @@ and BSD network adapters are still in development.
      restores BAR/decode state without returning DMA ownership, checks each full
      range against root windows and other claims, and publishes validated MMIO
      ranges as `IODeviceMemory`. Child drivers can use provider-mediated config
-     reads/command updates and map BARs through IOKit. The first `PearVirtIO`
-     network adapter discovers/maps modern capabilities, negotiates
+     reads/command updates and map BARs through IOKit. The nub exposes INTx
+     pin/line metadata and MSI capability offsets. It publishes MSI-X resources
+     only if the vector table and pending-bit array fit within claimed MMIO
+     BARs and do not overlap. Interrupt delivery still needs a controller.
+     On x86, `osfmk/i386/trap.c` passes external interrupts to
+     `PE_incoming_interrupt` with the CPU number above the low vector byte.
+     `pexpert/i386/pe_interrupt.c` has one shared handler slot. Install a
+     platform dispatcher before enabling MSI-X; individual PCI functions
+     must not replace that handler.
+
+     The `PearVirtIO` network adapter discovers/maps modern capabilities, negotiates
      `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC. It
      allocates DMA-backed split virtqueues with XNU `IODMACommand`, publishes
      receive buffers, enables bus mastering only after queue configuration, and
@@ -63,9 +72,10 @@ and BSD network adapters are still in development.
      directory through the fw_cfg DMA interface, allocates a physically
      contiguous framebuffer of QEMU's exact required size, and publishes a
      `RAMFBCfg` descriptor with a fw_cfg DMA write; a separate boot test asserts
-      its pixels. Interrupt completion, an `IOFramebuffer` adapter,
-      multi-queue support and BSD `ifnet` attachment remain.
-     Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
+     its pixels. Interrupt completion, an `IOFramebuffer` adapter,
+     multi-queue support and BSD `ifnet` attachment remain. Direct AML `_CRS`
+     evaluation is still needed when the UEFI root-bridge resource snapshot is
+     unavailable.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status
