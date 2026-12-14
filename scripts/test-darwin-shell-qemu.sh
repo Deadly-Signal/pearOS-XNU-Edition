@@ -120,6 +120,10 @@ if [ ! -s "$NET_PORT_FILE" ]; then
 fi
 NET_PORT=$(cat "$NET_PORT_FILE")
 
+# QEMU QMP endpoint used to read the VGA scanout back after the driver paints it.
+VGA_QMP_PORT=${VGA_QMP_PORT:-5599}
+VGA_SCREENSHOT=$WORK/screen.ppm
+
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
 echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer + block + GPU"
@@ -134,10 +138,12 @@ qemu-system-x86_64 \
     -drive if=none,id=vd0,format=raw,file="$DISK" \
     -device virtio-blk-pci,disable-legacy=on,drive=vd0 \
     -device virtio-gpu-pci,disable-legacy=on \
+    -vga std \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \
-    -display none -monitor none \
+    -display none \
+    -qmp tcp:127.0.0.1:$VGA_QMP_PORT,server=on,wait=off \
     -serial "unix:$SOCKET,server=on,wait=off" \
     -no-reboot -no-shutdown \
     >"$WORK/qemu.out" 2>&1 &
@@ -281,6 +287,10 @@ wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
     "the VirtIO GPU control queue was not activated"
 wait_for_text {PearVirtIOGpu: 2D scanout active } \
     "the VirtIO GPU 2D scanout did not become active"
+wait_for_text {PearVGA: linear mode 1280x800 x32 enabled} \
+    "the QEMU standard VGA did not enter linear framebuffer mode"
+wait_for_text {PearVGA: framebuffer painted 1280x800} \
+    "the VGA driver did not paint the framebuffer"
 wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for_text {launchd: started the job com.apple.console-shell} \
@@ -406,6 +416,12 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
     wait_for_prompt "no prompt after cfprefsd started"
 }
 
-puts "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"
+puts "DONE"
 exit 0
 EXPECT
+
+# The shell assertions above end with DONE. The display check runs afterwards
+# from the host side because it needs QEMU's QMP monitor, not the serial line.
+python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT"
+
+echo "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"

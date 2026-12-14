@@ -229,6 +229,19 @@ if want PearVirtIOGpu; then
     fi
 fi
 
+# QEMU standard VGA linear-framebuffer driver.
+if want PearVGA; then
+    VGA_SRC=$OUT/.src/PearVGA
+    rm -rf "$VGA_SRC"
+    mkdir -p "$VGA_SRC/srcs"
+    cp "$ROOT/src/kexts/pear_vga/vga.cpp" "$VGA_SRC/srcs/"
+    if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVGA.kext/Contents/MacOS/PearVGA" ]; then
+        build_one PearVGA "$VGA_SRC" "$ROOT/src/kexts/pear_vga/Info.plist"
+    else
+        echo "==> kext already built (PearVGA.kext); pass --force to rebuild"
+    fi
+fi
+
 # Apple's IOStorageFamily. The Info.plist has one `#if TARGET_OS_OSX` block
 # (upstream expects the build system to run it through the preprocessor), so
 # unifdef it here instead of editing the vendored file.

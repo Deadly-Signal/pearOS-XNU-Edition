@@ -66,6 +66,12 @@ const KEXTS: &[KextSpec] = &[
         exec_out: "xnu_virtio_gpu_exec.bin",
     },
     KextSpec {
+        bundle: "PearVGA",
+        executable: "PearVGA",
+        info_out: "xnu_vga_info.bin",
+        exec_out: "xnu_vga_exec.bin",
+    },
+    KextSpec {
         bundle: "IOStorageFamily",
         executable: "IOStorageFamily",
         info_out: "xnu_iostoragefamily_info.bin",

@@ -205,8 +205,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Replace the VirtIO GPU 2D boot validation with an `IOFramebuffer`
       adapter so the desktop can draw on the scanout (accelerated rendering
       later).
-- [ ] Add QEMU standard VGA as a diagnostic/fallback path; keep it separate
-      from the long-term VirtIO GPU display interface.
+- [ ] Extend the QEMU standard VGA driver (linear-mode painting is QEMU-tested
+      with a pixel-level screendump assertion) with an IOFramebuffer adapter;
+      keep it separate from the long-term VirtIO GPU display interface.
+- [ ] Add RAMFB support through `fw_cfg` and its DMA setup.
 - [ ] Write virtio keyboard/pointer input support.
 - [ ] Port the pearOS desktop shell: Dock, menu bar, Control Center, Spotlight,
       Finder, Terminal, TextEdit.

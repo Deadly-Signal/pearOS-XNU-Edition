@@ -55,9 +55,11 @@ shared and tested PCI/resource/interrupt layer.
      personality, `PearVirtIOGpu`, runs the 2D control path: modern
      capabilities, `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
      `RESOURCE_ATTACH_BACKING` over a multi-segment DMA framebuffer, `SET_SCANOUT`
-     and `RESOURCE_FLUSH`, verified against QEMU at 1280x800. Interrupt
-     completion, an `IOFramebuffer` adapter, IOMedia adaptation, multi-queue
-     support and BSD `ifnet` attachment remain.
+     and `RESOURCE_FLUSH`, verified against QEMU at 1280x800. `PearVGA` programs
+     the QEMU standard VGA Bochs DispiInterface into `1280x800x32` linear mode
+     and paints a test pattern; the boot test asserts the resulting pixels via
+     QEMU `screendump`. Interrupt completion, an `IOFramebuffer` adapter, RAMFB,
+     IOMedia adaptation, multi-queue support and BSD `ifnet` attachment remain.
      Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy

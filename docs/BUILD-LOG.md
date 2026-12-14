@@ -598,8 +598,13 @@ path on the same transport: it negotiates `VERSION_1`, runs the control queue,
 reads `GET_DISPLAY_INFO` (QEMU reports 1280x800), creates a
 `B8G8R8X8_UNORM` resource, attaches a 4 MiB framebuffer spanning 119 DMA
 segments, fills it with a test pattern, and publishes it with `SET_SCANOUT` and
-`RESOURCE_FLUSH`. Interrupt-driven completion, IOMedia/IOStorageFamily
-adaptation, an IOFramebuffer adapter and the BSD `ifnet` glue are still
+`RESOURCE_FLUSH`. `PearVGA` drives QEMU's standard VGA (`1234:1111`) through the
+Bochs DispiInterface at ports `0x1CE`/`0x1D0`: it enables decode, programs
+`1280x800x32` linear mode, and paints bands plus a marker into the framebuffer
+BAR. The test reads the scanout back with QEMU's QMP `screendump` and asserts the
+exact pixel values (`scripts/check-vga-scanout.py`), so the display path is
+verified end to end. Interrupt-driven completion, IOMedia/IOStorageFamily
+adaptation, an IOFramebuffer adapter, RAMFB and the BSD `ifnet` glue are still
 outstanding.
 
 ### 5. Bootable UEFI ISO
