@@ -196,12 +196,17 @@ if want PearPCIScan; then
     fi
 fi
 
-# Modern VirtIO PCI transport/device adapters.
+# Modern VirtIO PCI transport and device personalities. The network and block
+# drivers share one transport implementation, so the capability walker, split
+# queue setup and DMA handling exist in exactly one place.
 if want PearVirtIO; then
     VIRTIO_SRC=$OUT/.src/PearVirtIO
     rm -rf "$VIRTIO_SRC"
     mkdir -p "$VIRTIO_SRC/srcs"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_common.h" "$VIRTIO_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_common.cpp" "$VIRTIO_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_pci.cpp" "$VIRTIO_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_blk.cpp" "$VIRTIO_SRC/srcs/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVirtIO.kext/Contents/MacOS/PearVirtIO" ]; then
         build_one PearVirtIO "$VIRTIO_SRC" "$ROOT/src/kexts/pear_virtio/Info.plist"
     else

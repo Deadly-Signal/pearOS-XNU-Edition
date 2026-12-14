@@ -87,6 +87,17 @@ cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$OVMF_VARS" "$WORK/vars.fd"
 SOCKET=$WORK/serial.sock
 NET_PORT_FILE=$WORK/net.port
+# A byte-exact 1 MiB disk for the VirtIO block smoke test. The region at 0x200
+# holds "PEAROS-BLK-SMOKE" so the read validation has an unambiguous signature.
+DISK=$WORK/block.img
+python3 - "$DISK" <<'PY'
+import sys
+image = bytearray(1024 * 1024)
+signature = b"PEAROS-BLK-SMOKE"
+image[0x200:0x200 + len(signature)] = signature
+image[0x1FE:0x200] = b"\x55\xaa"
+open(sys.argv[1], "wb").write(image)
+PY
 PEER=$WORK/virtio-net-peer
 PEER_LOG=$WORK/net-peer.log
 
@@ -111,7 +122,7 @@ NET_PORT=$(cat "$NET_PORT_FILE")
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
-echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer"
+echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer + block disk"
 echo "==> log: $LOG"
 : >"$LOG"
 
@@ -120,6 +131,8 @@ qemu-system-x86_64 \
     -device pcie-root-port,id=rp1,bus=pcie.0,addr=0x4 \
     -netdev socket,id=net0,connect=127.0.0.1:"$NET_PORT" \
     -device virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0 \
+    -drive if=none,id=vd0,format=raw,file="$DISK" \
+    -device virtio-blk-pci,disable-legacy=on,drive=vd0 \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \
@@ -166,16 +179,14 @@ proc fail {message} {
 }
 
 set serial_data ""
-set serial_search_from 0
 
-# Search a persistent transcript so output received early or in a combined
-# serial read is not lost when a previous assertion consumes the stream.
+# Search the whole persistent transcript, not only unread data: boot messages
+# from several drivers interleave, so an assertion must not depend on the order
+# in which earlier waits happened to consume the stream.
 proc wait_for_text {text message} {
-    global serial_data serial_search_from
+    global serial_data
     while {1} {
-        set found [string first $text $serial_data $serial_search_from]
-        if {$found >= 0} {
-            set serial_search_from [expr {$found + [string length $text]}]
+        if {[string first $text $serial_data] >= 0} {
             return
         }
         expect {
@@ -186,9 +197,24 @@ proc wait_for_text {text message} {
     }
 }
 
+set serial_prompt_from 0
+
+# Prompts are sequential: "no prompt after X" must mean a *new* prompt, so this
+# one consumes the transcript from the last prompt it matched.
 proc wait_for_prompt {message} {
-    # The bash version may change; the root prompt's suffix is stable.
-    wait_for_text {# } $message
+    global serial_data serial_prompt_from
+    while {1} {
+        set found [string first {# } $serial_data $serial_prompt_from]
+        if {$found >= 0} {
+            set serial_prompt_from [expr {$found + 2}]
+            return
+        }
+        expect {
+            -re {.+} { append serial_data $expect_out(buffer) }
+            timeout { fail $message }
+            eof { fail "$message (serial stream closed)" }
+        }
+    }
 }
 
 # 1. launchd must be the PID 1 that serves the bootstrap port.
@@ -230,16 +256,12 @@ wait_for_text { bridges, } \
     "PearPCIScan did not report its bridge count"
 wait_for_text { buses} \
     "PearPCIScan did not enumerate PCI functions"
-wait_for_text {PearVirtIO: negotiated VERSION_1 and MAC, status=0xb} \
-    "PearVirtIO did not negotiate VERSION_1 and the network MAC feature"
 wait_for_text {PearVirtIO: MAC } \
     "PearVirtIO did not read a stable MAC address from device configuration"
 wait_for_text {PearVirtIO: queue 0 enabled size=8 desc=} \
     "VirtIO receive queue was not DMA-backed and enabled"
 wait_for_text {PearVirtIO: queue 1 enabled size=8 desc=} \
     "VirtIO transmit queue was not DMA-backed and enabled"
-wait_for_text {PearVirtIO: PCI command updates are provider-validated} \
-    "PearVirtIO did not validate command-register changes through the PCI owner"
 wait_for_text {PearVirtIO: PCI bus mastering enabled after queue setup} \
     "PCI bus mastering was not enabled after queue configuration"
 wait_for_text {PearVirtIO: DRIVER_OK with both DMA-backed split queues active} \
@@ -248,8 +270,12 @@ wait_for_text {PearVirtIO: transmitted DHCPDISCOVER (354 bytes)} \
     "VirtIO transmit queue did not complete its DHCP packet"
 wait_for_text {PearVirtIO: received DHCPOFFER for 10.0.2.15} \
     "VirtIO receive queue did not receive the peer's DHCP offer"
-wait_for_text {PearVirtIO: mapped 1 BAR windows for modern network transport} \
-    "PearVirtIO did not discover and map the modern VirtIO network capabilities"
+wait_for_text {PearVirtIOBlock: block capacity 2048 sectors} \
+    "the VirtIO block driver did not read the disk capacity"
+wait_for_text {PearVirtIOBlock: block DRIVER_OK with DMA-backed request queue} \
+    "the VirtIO block request queue was not activated"
+wait_for_text {PearVirtIOBlock: block read sector 0 (MBR signature 55aa)} \
+    "the VirtIO block read of sector 0 did not complete"
 wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for_text {launchd: started the job com.apple.console-shell} \

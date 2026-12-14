@@ -49,7 +49,11 @@ shared and tested PCI/resource/interrupt layer.
      allocates DMA-backed split virtqueues with XNU `IODMACommand`, publishes
      receive buffers, enables bus mastering only after queue configuration, and
      completes a DHCPDISCOVER/DHCPOFFER exchange in both directions under QEMU.
-     Interrupt completion, multi-queue support and BSD `ifnet` attachment remain.
+     The kext's second personality, `PearVirtIOBlock`, reuses that transport for
+     a read-only boot validation: capacity from device config and a
+     header/data/status request chain reading sector 0 of a QEMU disk. Interrupt
+     completion, IOMedia adaptation, multi-queue support and BSD `ifnet`
+     attachment remain.
      Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy

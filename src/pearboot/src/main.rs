@@ -571,7 +571,10 @@ fn place_payloads(
 
     for (kext, placed) in BOOTER_KEXTS.iter().zip(plan.kexts.iter().flatten()) {
         // The property name is `Driver-<bundle identifier>`; a name that does
-        // not fit is a build-time mistake, not something to truncate.
+        // not fit is a build-time mistake, not something to truncate. The
+        // kernel reads this dictionary in name order, and each driver starts
+        // lazily when its matching `PearPCIDevice` nub is published, so the
+        // order here does not gate driver startup.
         let mut name = [0u8; 40];
         let prefix = b"Driver-";
         let id = kext.identifier.as_bytes();

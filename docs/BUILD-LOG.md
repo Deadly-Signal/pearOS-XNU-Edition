@@ -589,7 +589,11 @@ mastering only after both queues are configured, and sets `DRIVER_OK`. QEMU
 drives it against `scripts/virtio-net-test-peer.rs` over the framed socket
 backend: the transmit queue emits a 354-byte DHCPDISCOVER and the receive queue
 returns a matching DHCPOFFER, proving both directions. Ethernet frame payloads
-account for the 12-byte modern `virtio_net_hdr`. Interrupt-driven completion and
+account for the 12-byte modern `virtio_net_hdr`. The same kext also carries a
+read-only `PearVirtIOBlock` personality for the shared transport: it reads the
+capacity through device config and performs a three-descriptor request chain
+(header, data, status) against a 1 MiB QEMU disk, verifying the MBR signature of
+sector 0. Interrupt-driven completion, IOMedia/IOStorageFamily adaptation and
 the BSD `ifnet` glue are still outstanding.
 
 ### 5. Bootable UEFI ISO
