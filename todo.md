@@ -205,8 +205,11 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       validates a 2D scanout at 1280x800 on the same transport.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.
-- [ ] Add VirtIO reset recovery and error injection, and attach the network
-      driver as an XNU BSD `ifnet`.
+- [x] Attach VirtIO Ethernet as a BSD `ifnet`; QEMU verifies ARP resolution
+      and 24 userspace UDP round trips through both split rings.
+- [ ] Add VirtIO reset recovery, error injection, link-change events and
+      multi-queue networking; test a TAP backend in addition to the framed
+      socket peer.
 - [ ] Replace the VirtIO GPU 2D boot validation with an `IOFramebuffer`
       adapter so the desktop can draw on the scanout (accelerated rendering
       later).
