@@ -42,6 +42,10 @@ done
 
 source "$ROOT/scripts/xnu-env.sh" >/dev/null
 
+# Concurrent --only builds must never remove another compiler's input files.
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/pear-kexts.XXXXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+
 EXTERNAL=$ROOT/xnu/EXTERNAL_HEADERS
 # Header staging output of the kernel build, not DSTROOT: it is where the
 # per-component installhdrs trees live (EXPORT_HDRS/<component>).
@@ -124,7 +128,7 @@ build_one() {
     local extra=("$@")
 
     local bundle=$OUT/$name.kext
-    local objdir=$OUT/.obj/$name
+    local objdir=$STAGE/obj/$name
     rm -rf "$objdir" "$bundle"
     mkdir -p "$objdir" "$bundle/Contents/MacOS"
 
@@ -162,7 +166,12 @@ build_one() {
     echo "kext bundle: $bundle"
     file "$linked"
     echo "undefined (KXLD resolves these from the kernel): $(nm -u "$linked" | wc -l)"
-    echo "kmod symbol present: $(nm "$linked" | grep -c ' D _kmod_info')"
+    if ! nm "$linked" | grep -E ' D _kmod_info$' >/dev/null; then
+        echo "build-kexts.sh: $name lacks _kmod_info; KXLD cannot load it" >&2
+        rm -f "$linked"
+        return 1
+    fi
+    echo "kmod symbol present: 1"
 }
 
 want() {
@@ -171,7 +180,7 @@ want() {
 
 # The stub carries its own kmod_info and driver class.
 if want PearBootStub; then
-    STUB_SRC=$OUT/.src/PearBootStub
+    STUB_SRC=$STAGE/PearBootStub
     rm -rf "$STUB_SRC"
     mkdir -p "$STUB_SRC/srcs"
     cp "$ROOT/src/kexts/pearboot_stub/stub.cpp" "$STUB_SRC/srcs/"
@@ -185,7 +194,7 @@ fi
 
 # q35 PCI root enumerator, resource owner and device-nub publisher.
 if want PearPCIScan; then
-    PCI_SRC=$OUT/.src/PearPCIScan
+    PCI_SRC=$STAGE/PearPCIScan
     rm -rf "$PCI_SRC"
     mkdir -p "$PCI_SRC/srcs"
     cp "$ROOT/src/kexts/pear_pci_scan/pci_scan.cpp" "$PCI_SRC/srcs/"
@@ -200,7 +209,7 @@ fi
 # drivers share one transport implementation, so the capability walker, split
 # queue setup and DMA handling exist in exactly one place.
 if want PearVirtIO; then
-    VIRTIO_SRC=$OUT/.src/PearVirtIO
+    VIRTIO_SRC=$STAGE/PearVirtIO
     rm -rf "$VIRTIO_SRC"
     mkdir -p "$VIRTIO_SRC/srcs"
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.h" "$VIRTIO_SRC/srcs/"
@@ -221,7 +230,7 @@ fi
 
 # VirtIO GPU 2D, on the same shared transport as the network/block drivers.
 if want PearVirtIOGpu; then
-    VIRTIO_GPU_SRC=$OUT/.src/PearVirtIOGpu
+    VIRTIO_GPU_SRC=$STAGE/PearVirtIOGpu
     rm -rf "$VIRTIO_GPU_SRC"
     mkdir -p "$VIRTIO_GPU_SRC/srcs"
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.h" "$VIRTIO_GPU_SRC/srcs/"
@@ -236,7 +245,7 @@ fi
 
 # QEMU standard VGA linear-framebuffer driver.
 if want PearVGA; then
-    VGA_SRC=$OUT/.src/PearVGA
+    VGA_SRC=$STAGE/PearVGA
     rm -rf "$VGA_SRC"
     mkdir -p "$VGA_SRC/srcs"
     cp "$ROOT/src/kexts/pear_vga/vga.cpp" "$VGA_SRC/srcs/"
@@ -249,7 +258,7 @@ fi
 
 # QEMU RAMFB over fw_cfg.
 if want PearRamfb; then
-    RAMFB_SRC=$OUT/.src/PearRamfb
+    RAMFB_SRC=$STAGE/PearRamfb
     rm -rf "$RAMFB_SRC"
     mkdir -p "$RAMFB_SRC/srcs"
     cp "$ROOT/src/kexts/pear_ramfb/ramfb.cpp" "$RAMFB_SRC/srcs/"
@@ -264,7 +273,7 @@ fi
 # (upstream expects the build system to run it through the preprocessor), so
 # unifdef it here instead of editing the vendored file.
 if want IOStorageFamily; then
-    ISF_SRC=$OUT/.src/IOStorageFamily
+    ISF_SRC=$STAGE/IOStorageFamily
     rm -rf "$ISF_SRC"
     mkdir -p "$ISF_SRC/srcs" "$ISF_SRC/extras" "$ISF_SRC/include/IOKit/storage"
     cp "$ROOT"/third_party/IOStorageFamily/*.cpp "$ISF_SRC/srcs/"
@@ -306,7 +315,7 @@ fi
 # ext4_iokit.cpp does the vfs_fsadd registration, so the bundle only needs a
 # kmod_info stub for KXLD to find.
 if want ext4; then
-    EXT4_SRC=$OUT/.src/ext4
+    EXT4_SRC=$STAGE/ext4
     rm -rf "$EXT4_SRC"
     mkdir -p "$EXT4_SRC/srcs"
     cp "$ROOT"/third_party/puredarwin-ext4/*.c "$ROOT"/third_party/puredarwin-ext4/*.h "$EXT4_SRC/srcs/" 2>/dev/null || true
@@ -318,5 +327,3 @@ if want ext4; then
         echo "==> kext already built (ext4.kext); pass --force to rebuild"
     fi
 fi
-
-rm -rf "$OUT/.src"
