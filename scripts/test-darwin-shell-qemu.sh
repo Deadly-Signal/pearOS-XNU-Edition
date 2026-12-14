@@ -283,6 +283,12 @@ wait_for_text {PearVirtIOBlock: block DRIVER_OK with DMA-backed request queue} \
     "the VirtIO block request queue was not activated"
 wait_for_text {PearVirtIOBlock: block read sector 0 (MBR signature 55aa)} \
     "the VirtIO block read of sector 0 did not complete"
+wait_for_text {PearVirtIOBlock: block wrote marker to sector 2047} \
+    "the VirtIO block driver could not write to the disk"
+wait_for_text {PearVirtIOBlock: block flush completed} \
+    "the VirtIO block flush request did not complete"
+wait_for_text {PearVirtIOBlock: block write/read-back verified at sector 2047} \
+    "the VirtIO block write did not survive a flush and read-back"
 wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
     "the VirtIO GPU control queue was not activated"
 wait_for_text {PearVirtIOGpu: 2D scanout active } \
@@ -420,8 +426,28 @@ puts "DONE"
 exit 0
 EXPECT
 
+# The block self-test writes a marker to the last sector and flushes it. Check
+# the host image once QEMU has stopped, which proves the write escaped guest
+# memory and reached the backing store rather than a cache.
+assert_disk_marker() {
+    python3 - "$DISK" <<'PY'
+import sys
+image = open(sys.argv[1], "rb").read()
+marker = b"PEAROS-VIRTIO-BLK-WRITE"
+last = image[-512:]
+if marker not in last:
+    sys.exit("test-darwin-shell-qemu.sh: block write did not reach the host disk")
+print("PASS: block write persisted to the host disk image")
+PY
+}
+
 # The shell assertions above end with DONE. The display check runs afterwards
 # from the host side because it needs QEMU's QMP monitor, not the serial line.
 python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT"
+
+# Stop QEMU so the host disk image is closed and its last sector reflects the
+# guest's flush, then assert the marker survived.
+cleanup
+assert_disk_marker
 
 echo "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"

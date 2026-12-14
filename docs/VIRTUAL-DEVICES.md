@@ -50,8 +50,9 @@ shared and tested PCI/resource/interrupt layer.
      receive buffers, enables bus mastering only after queue configuration, and
      completes a DHCPDISCOVER/DHCPOFFER exchange in both directions under QEMU.
      The kext's second personality, `PearVirtIOBlock`, reuses that transport for
-     a read-only boot validation: capacity from device config and a
-     header/data/status request chain reading sector 0 of a QEMU disk. A third
+     read, write and flush requests: capacity from device config, a
+     header/data/status chain reading sector 0, and a write/flush/read-back
+     self-test whose marker is also checked in the host image after QEMU exits. A third
      personality, `PearVirtIOGpu`, runs the 2D control path: modern
      capabilities, `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
      `RESOURCE_ATTACH_BACKING` over a multi-segment DMA framebuffer, `SET_SCANOUT`

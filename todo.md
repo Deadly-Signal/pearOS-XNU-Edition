@@ -200,8 +200,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       block personality validates capacity and a sector read, and a GPU
       personality validates a 2D scanout at 1280x800 on the same transport.
 - [ ] Finish the VirtIO block and network drivers: adapt block to
-      IOStorageFamily `IOMedia` (read/write, flush), add interrupt completion and
-      XNU BSD `ifnet` attachment for networking.
+      IOStorageFamily `IOMedia` (the read/write/flush request path is
+      QEMU-tested), add interrupt completion and XNU BSD `ifnet` attachment for
+      networking.
 - [ ] Replace the VirtIO GPU 2D boot validation with an `IOFramebuffer`
       adapter so the desktop can draw on the scanout (accelerated rendering
       later).

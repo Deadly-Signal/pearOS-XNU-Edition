@@ -590,10 +590,12 @@ drives it against `scripts/virtio-net-test-peer.rs` over the framed socket
 backend: the transmit queue emits a 354-byte DHCPDISCOVER and the receive queue
 returns a matching DHCPOFFER, proving both directions. Ethernet frame payloads
 account for the 12-byte modern `virtio_net_hdr`. The same kext also carries a
-read-only `PearVirtIOBlock` personality for the shared transport: it reads the
-capacity through device config and performs a three-descriptor request chain
-(header, data, status) against a 1 MiB QEMU disk, verifying the MBR signature of
-sector 0. A third personality, `PearVirtIOGpu` (`1af4:1050`), drives the 2D
+`PearVirtIOBlock` personality for the shared transport: it reads the capacity
+through device config and runs read, write and flush requests as three-descriptor
+chains (header, data, status). At boot it reads sector 0 (MBR signature), writes a
+marker to the last sector, flushes, reads it back and compares, and the test also
+checks the marker in the host disk image after QEMU exits, so the write is proven
+to reach the backing store. A third personality, `PearVirtIOGpu` (`1af4:1050`), drives the 2D
 path on the same transport: it negotiates `VERSION_1`, runs the control queue,
 reads `GET_DISPLAY_INFO` (QEMU reports 1280x800), creates a
 `B8G8R8X8_UNORM` resource, attaches a 4 MiB framebuffer spanning 119 DMA
