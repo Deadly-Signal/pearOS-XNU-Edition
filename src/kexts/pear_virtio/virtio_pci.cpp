@@ -200,7 +200,7 @@ PearVirtIONet::worker(void *argument, wait_result_t)
 		IOLockLock(self->lock);
 		while (self->tx.pop(entry)) {
 			if (irq && !reported) {
-				IOLog("PearVirtIO: MSI-X network completion\n");
+				IOLog("PearVirtIO: %s network completion\n", self->transport.interruptMode());
 				reported = true;
 			}
 		}

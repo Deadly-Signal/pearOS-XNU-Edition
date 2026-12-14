@@ -438,6 +438,8 @@ fn devtree_publishes_mcfg_allocations() {
 fn devtree_publishes_pci_root_windows_without_losing_translation() {
     let resource = PciRootResource {
         segment: 3,
+        root_start_bus: 32,
+        root_end_bus: 63,
         kind: 0,
         general_flags: 1,
         type_flags: 0x0C,
@@ -467,6 +469,7 @@ fn devtree_publishes_pci_root_windows_without_losing_translation() {
     assert_eq!(records.len(), PCI_ROOT_RESOURCE_RECORD_SIZE);
     assert_eq!(u16::from_le_bytes(records[0..2].try_into().unwrap()), 3);
     assert_eq!(records[2], 0);
+    assert_eq!(&records[5..8], &[32, 63, 1]);
     assert_eq!(
         u64::from_le_bytes(records[32..40].try_into().unwrap()),
         resource.translation

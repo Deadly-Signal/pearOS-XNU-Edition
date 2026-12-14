@@ -152,6 +152,7 @@ public:
 	bool configureQueue(uint16_t index, SplitQueue *queue, IOService *interruptProvider = NULL);
 	bool waitForInterrupt();
 	bool hasInterrupt() const { return fInterruptProvider != NULL; }
+	const char *interruptMode() const { return fIntx ? "INTx" : "MSI-X"; }
 	void notifyQueue(uint16_t index, SplitQueue *queue);
 	void synchronize(bool toDevice);
 	/* Acknowledge reset before reconfiguring or unmapping DMA buffers. */
@@ -185,6 +186,9 @@ public:
 
 private:
 	IOService *fInterruptProvider = NULL;
+	bool fIntx = false;
+	uint8_t fIsrBar = 0xff;
+	uint32_t fIsrOffset = 0;
 	IOMemoryMap *fBarMaps[6];
 	volatile uint8_t *fCommon;
 	volatile uint8_t *fNotify;

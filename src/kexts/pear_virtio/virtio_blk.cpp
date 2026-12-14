@@ -269,7 +269,7 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 		// Even a fast completion must have a corresponding external event.
 		// The used ring, not the interrupt alone, transfers DMA ownership.
 		if (fTransport.hasInterrupt() && !fTransport.waitForInterrupt()) {
-			IOLog("PearVirtIOBlock: MSI-X wait failed\n");
+			IOLog("PearVirtIOBlock: %s wait failed\n", fTransport.interruptMode());
 			break;
 		}
 		fTransport.synchronize(false);
@@ -288,8 +288,8 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 			switch (*status) {
 			case kBlkStatusOk:
 				if (fTransport.hasInterrupt() && (fQueueIndex == 1 || type == kBlkRequestFlush)) {
-					IOLog("PearVirtIOBlock: MSI-X completion type=%u used=%u\n",
-					    type, usedIndex);
+					IOLog("PearVirtIOBlock: %s completion type=%u used=%u\n",
+					    fTransport.interruptMode(), type, usedIndex);
 				}
 				return written == expected ? kIOReturnSuccess : kIOReturnUnderrun;
 			case kBlkStatusIOError:

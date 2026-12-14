@@ -18,6 +18,7 @@ components under their own terms.
 | `third_party/pearOS-d/` | **BSD-2-Clause** | pearOS's daemons (launchd and friends), vendored without history. See its `LICENSE` and `README.pearos.md`. |
 | `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces (and `TargetConditionals.h`) with no open-source release. |
 | `src/pearboot/` Rust crate `r-efi` 5.3.0 | **MIT OR Apache-2.0 OR LGPL-2.1-or-later** | UEFI protocol/table definitions only; pinned in `Cargo.lock`. pearBoot is MIT. |
+| `src/pearboot/` Rust crate `acpi` 6.1.1 and its transitive dependencies | **MIT option** | [rust-osdev/acpi](https://github.com/rust-osdev/acpi), pre-boot interpreter; vendored release 6.1.1 in `third_party/rust-acpi/` with local bounds and operation-region changes; other registry dependencies are pinned in `Cargo.lock`. MIT license texts in `LICENSES/pearboot-aml.txt`. Not linked into XNU. |
 
 The rule from the project brief is: **dual license, with APSL 2.0 for XNU
 alone**. MIT covers this project's original work; APSL covers Apple's kernel and

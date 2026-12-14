@@ -114,9 +114,68 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      shell prompt and requires the text area to grow.
      A userspace IOUserClient and the
      IOGraphicsFamily port (`WindowServer`/`SkyLight` ABI) remain.
-     Direct AML `_CRS`
-     evaluation is still needed when the UEFI root-bridge resource snapshot is
-     unavailable.
+     When UEFI root-bridge Configuration() is unavailable or incomplete,
+     pearBoot now loads the checksummed DSDT and SSDTs through the pinned
+     Rust `acpi` 6.1.1 interpreter (MIT/Apache-2.0). It checks table pointers
+     against the EFI memory map, discovers active PNP0A03/PNP0A08 roots via
+     `_HID`/`_CID` and `_STA`, checks `_SEG`/`_BBN`, and evaluates `_CRS`
+     as a buffer or method. Word/DWord/QWord producer windows are validated;
+     fixed consumer I/O descriptors never authorize BARs. Bus and host
+     address ranges remain separate, overlaps and RAM aliases are rejected,
+     and root bus ranges and segment IDs are preserved in the XNU device-tree
+     handoff. The firmware
+     snapshot is preferred; `PEARBOOT_FEATURES=force-aml` exercises direct
+     discovery independently. Host tests execute real AML methods referencing
+     SSDT data, and the QEMU PCI-only test asserts the actual resource source
+     before exercising BARs and VirtIO drivers.
+
+     Multiple PCI roots have independent bus ranges and BAR windows. MCFG
+     addresses are bus-zero-relative, including nonzero start buses; ECAM
+     mappings stay alive for provider calls. QEMU validates an additional
+     PCIe root at bus 64 and a device behind its bridge at bus 65. Nonzero
+     segment handling is covered by host tests, not a physical platform.
+     Both MCFG discovery and AML use the same bounded EFI memory-map
+     validation. ACPI 1.0 RSDT and valid extended RSDP with no XSDT are
+     supported, and ECAM ranges overlapping RAM are rejected before handoff.
+     Discovery no longer constructs PM1/FACS mappings, allowing
+     hardware-reduced ACPI and memory-backed fixed registers.
+     The vendored AML interpreter limits execution steps, method nesting
+     and allocations, implements Match and CopyObject, and checks arithmetic,
+     buffer fields, resource-template concatenation and package boundaries.
+     Scalar AccessAs, BankField and IndexField use the same checked field
+     machinery. Custom region handlers receive the owning region, byte
+     offset and access width; a mock indexed device exercises their reads
+     and writes. No custom hardware backend is installed by pearBoot.
+     DataTableRegion uses immutable checksummed table snapshots. Bounded
+     Load and LoadTable support validated definition blocks from buffers,
+     memory regions and the firmware catalog; failed partial loads poison
+     the disposable discovery namespace. A persistent runtime still needs
+     transactional table ownership and unloading, concurrent field/global
+     lock semantics and notification dispatch. Read-only operation regions
+     can access validated ACPI reclaim/NVS memory, PCI configuration through
+     ECAM, and the FADT PM timer. Timer uses calibrated TSC time; Sleep and
+     Stall have bounded individual and cumulative delays. Arbitrary MMIO,
+     port writes, EC/SMBus hardware transactions and general ACPI
+     initialization still require an OS-owned runtime. Physical firmware and
+     remaining interpreter error paths also need validation.
+
+     Legacy VirtIO INTx is available through AML `_PIC(1)`, `_PRT` and
+     direct or interrupt-link `_CRS` routes, bridge swizzling, validated
+     MADT IOAPIC ranges and a shared level-triggered vector. The kernel
+     reserves ISA, SCI and NMI routes from PCI allocation and dispatches each
+     registered VirtIO ISR byte or device-specific filter separately. MSI-X is
+     preferred; shared INTx is validated by disabling MSI-X in QEMU and
+     exercising block, net and GPU, including persistence and shell restart.
+     An optional EDU test kext validates non-VirtIO filter registration,
+     shared interrupt delivery, acknowledgement, and teardown. Filters must
+     not sleep or re-enter interrupt registration. The ISA API resolves MADT
+     source overrides; the PS/2 console exercises IRQ1. The opt-in fixed SCI
+     service acknowledges PM1 power-button events on its own vector and logs
+     them from a worker thread. It does not implement shutdown or AML GPE
+     dispatch. With UEFI windows available, `PEARBOOT_FEATURES=intx-routes`
+     opts into AML route discovery; `force-aml` tests AML windows and routes
+     together. Link reprogramming, full ACPI event dispatch, hotplug and
+     interrupt remapping remain outside this implementation.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status
@@ -157,15 +216,17 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
 8. **PC console keyboard.** The kernel checks the ACPI FADT's IA-PC boot
    architecture flag before touching i8042. pearBoot opts in with
    `pear_ps2_keyboard=1`. The kernel owns the controller, configures keyboard
-   set 2 with controller translation to set 1, and drains it alongside the
-   UART on the existing console input thread. Polling is bounded and does not
-   require the not-yet-implemented legacy ISA interrupt routing. The decoder
+   set 2 with controller translation to set 1, and receives IRQ1 through the
+   IOAPIC. A bounded single-producer/single-consumer buffer moves scan codes
+   from interrupt context to the console input thread, which also drains the
+   UART. Bounded polling remains a fallback (`pear_ps2_poll=1` forces it).
+   The decoder
    translates make/break events, left/right modifiers, Caps/Num Lock,
    punctuation, keypad, navigation and function keys into US ASCII and
    terminal sequences; the BSD tty handles line editing and signals. No
    keyboard input is fabricated via the serial device. This is a text-console
-   driver, not yet a general-purpose HID event service. IRQ routing, mouse
-   sharing, keyboard LEDs, international layouts, USB and VirtIO input remain
+   driver, not yet a general-purpose HID event service. Mouse sharing,
+   keyboard LEDs, international layouts, USB and VirtIO input remain
    separate work. The host decoder test and QMP shell test exercise it.
 
 The native driver remains in the kernel: a user-space-only block or network

@@ -53,6 +53,13 @@ const KEXTS: &[KextSpec] = &[
         info_out: "xnu_pci_scan_info.bin",
         exec_out: "xnu_pci_scan_exec.bin",
     },
+    #[cfg(feature = "pci-irq-test")]
+    KextSpec {
+        bundle: "PearPCIIRQTest",
+        executable: "PearPCIIRQTest",
+        info_out: "xnu_pci_irq_test_info.bin",
+        exec_out: "xnu_pci_irq_test_exec.bin",
+    },
     KextSpec {
         bundle: "PearVirtIO",
         executable: "PearVirtIO",

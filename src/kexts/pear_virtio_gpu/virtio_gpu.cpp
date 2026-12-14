@@ -399,7 +399,7 @@ PearVirtIOGpu::submitLocked(DmaBuffer *request, uint32_t requestLength,
 	}
 	++fAvailIndex;
 	if (fTransport.hasInterrupt() && fAvailIndex == 1) {
-		IOLog("PearVirtIOGpu: MSI-X control completion\n");
+		IOLog("PearVirtIOGpu: %s control completion\n", fTransport.interruptMode());
 	}
 	return true;
 }

@@ -158,16 +158,22 @@ The loader is a cargo subproject under `src/pearboot`; see
 [PEARBOOT.md](PEARBOOT.md) for the design. It embeds the kernel Mach-O and the
 kext bundles from step 6, so build those first.
 
-Install the UEFI Rust target once:
+Install nightly Rust alongside stable for pearBoot's AML interpreter:
 
 ```sh
-rustup target add x86_64-unknown-uefi
+rustup toolchain install nightly --profile minimal
+rustup target add --toolchain nightly x86_64-unknown-uefi
 ```
+
+The other Rust userspace programs still use stable. pearBoot's crate and
+transitive dependency versions are pinned by Cargo.lock.
 
 Test the pure core and build the loader:
 
 ```sh
 ./scripts/test-pearboot.sh
+cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml \
+    --target x86_64-unknown-linux-gnu --features aml
 ./scripts/build-pearboot.sh
 ```
 
@@ -193,6 +199,59 @@ python3 scripts/test-ps2-keyboard-qemu.py
 python3 scripts/test-ps2-keyboard-qemu.py --serial-only
 ```
 
+Test the direct AML resource fallback with a staged Darwin image, including
+PCI bridge traversal, BAR mapping, MSI-X, VirtIO network/block/GPU and VGA:
+
+```sh
+PEARBOOT_FEATURES=force-aml ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-aml.efi
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-aml.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --pci-only --root-source aml
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --pci-only --root-source uefi
+```
+
+The forced image is for tests; the ordinary build prefers UEFI Configuration()
+and falls back to direct AML only when that snapshot is unavailable or invalid.
+To test additional PCI roots and shared INTx (MSI-X disabled), use:
+
+```sh
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-aml.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --pci-only --multi-root --root-source aml
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-aml.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --intx --root-source aml --timeout 180
+PEARBOOT_FEATURES=intx-routes ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-intx-auto.efi
+```
+
+The last build prefers UEFI resource windows but also evaluates AML interrupt
+routes, accepting them only when the root topology matches. The regular
+`efi` build does not opt into this extra evaluation.
+
+To test a generic PCI interrupt filter (QEMU EDU shares the GPU's INTx
+line), and fixed-event SCI and keyboard interrupt delivery:
+
+```sh
+./scripts/build-kexts.sh --only PearPCIIRQTest
+PEARBOOT_FEATURES=force-aml,pci-irq-test ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-generic-irq-test.efi
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-generic-irq-test.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --intx --generic-intx --root-source aml
+PEARBOOT_FEATURES=force-aml,fixed-sci ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-fixed-sci.efi
+python3 scripts/test-ps2-keyboard-qemu.py \
+    --efi build/pearboot/pearboot-fixed-sci.efi --require-irq --fixed-sci
+```
+
+The SCI test acknowledges two QMP power-button events; it deliberately does
+not shut down the guest. The test kext is excluded from normal images.
+The forced-AML regression can additionally inject self-checking ACPI tables
+with `--aml-fixtures` to exercise the real firmware catalog and definition
+block loading, without installing an ASL compiler:
+```sh
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-generic-irq-test.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --aml-fixtures --intx --generic-intx --root-source aml
+```
 See [QEMU.md](QEMU.md) for the visible window command.
 
 To build the loader
@@ -216,6 +275,17 @@ cargo test --target x86_64-unknown-linux-gnu
 
 `tests/real_kernel.rs` validates the plan against the built kernel and skips
 when the artifact is absent.
+
+## CI bootable ISO
+
+The **Bootable x86_64 ISO** workflow runs on pushes to main and manual
+dispatches. It checks out the pinned XNU submodule, builds the cross-toolchain,
+kernel, kexts and Darwin root filesystem, embeds them in pearBoot, packages a
+UEFI ISO and tests the same loader payload in QEMU. After a successful test,
+download the `pearos-x86_64-uefi` artifact (ISO and SHA-256 checksum) from the
+Actions run. The lightweight CI workflow separately checks ISO packaging with
+a placeholder loader; that image is not a bootable OS and is not distributed.
+Neither workflow creates a GitHub release automatically.
 
 ## Clean rebuild
 

@@ -98,8 +98,11 @@ scripts/build-pearos-iso.py      # build/pearos-x86_64.iso (UEFI El Torito)
 ```
 
 `scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi` (the kernel and
-the kexts are embedded). It requires the Rust target `x86_64-unknown-uefi`
-(`rustup target add x86_64-unknown-uefi`).
+the kexts are embedded). It requires nightly Rust for the ACPI interpreter
+(`rustup toolchain install nightly --profile minimal`, then
+`rustup target add --toolchain nightly x86_64-unknown-uefi`). The pure core
+still builds on stable with its default features; enable `aml` with nightly
+for the interpreter tests. The UEFI application uses the `efi` feature.
 
 `scripts/build-pearos-iso.py` wraps that EFI application in a dynamically sized
 FAT ESP and a UEFI El Torito ISO. It requires `mtools` and `xorriso`; the ISO
@@ -113,6 +116,7 @@ Environment:
 | `PEARBOOT_KEXT_DIR` | directory holding the `.kext` bundles to embed |
 | `PEARBOOT_ROOTFS` | RAM-disk image to embed (default `build/kexts/ramdisk.ext4`) |
 | `CARGO_TARGET_DIR` | cargo build directory |
+| `PEARBOOT_FEATURES` | `efi` by default; `force-aml` bypasses UEFI PCI windows; `intx-routes` retains UEFI windows and opts into validated AML interrupt routing; `pci-irq-test` embeds the optional EDU test kext; `fixed-sci` enables fixed power-button SCI delivery |
 
 ## Next steps (boot pass)
 

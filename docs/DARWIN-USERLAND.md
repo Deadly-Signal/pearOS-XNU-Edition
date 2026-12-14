@@ -37,7 +37,8 @@ under path 2 before using one for a from-source build.
 
 `.github/workflows/darwin-userland-source.yml` (manual or weekly) builds at a
 pinned PureDarwin revision, checks the outputs are x86_64 Mach-O, packages them
-as `darwin-userland-x86_64.tar.gz`, uploads the artifact and publishes a release.
+as `darwin-userland-x86_64.tar.gz` and uploads it as a GitHub Actions artifact.
+It does not publish releases automatically.
 Then:
 
 ```sh

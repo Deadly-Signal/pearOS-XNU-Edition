@@ -185,6 +185,10 @@ Transport::probe(IOService *provider)
 				fNotifyLength = windowLength;
 				fNotifyMultiplier = multiplier;
 				++notifyCount;
+			} else if (type == 3) {
+				if (fIsrBar != 0xff) return false;
+				fIsrBar = bar;
+				fIsrOffset = offset;
 			} else if (type == 4) {
 				fDeviceConfig = base + offset;
 				fDeviceConfigLength = windowLength;
@@ -227,6 +231,8 @@ Transport::release()
 	fCommon = NULL;
 	fNotify = NULL;
 	fDeviceConfig = NULL;
+	fIsrBar = 0xff;
+	fIsrOffset = 0;
 }
 
 bool
@@ -398,6 +404,20 @@ Transport::configureQueue(uint16_t index, SplitQueue *queue, IOService *interrup
 			IOLog("PearVirtIO: queue rejected MSI-X entry zero\n");
 			return false;
 		}
+	} else if (interruptProvider && interruptProvider->getProperty("pci-intx-gsi")) {
+		if (fInterruptProvider && fInterruptProvider != interruptProvider) return false;
+		if (!fInterruptProvider) {
+			OSNumber *memoryIndex = fIsrBar < 6 ? OSDynamicCast(OSNumber,
+			    interruptProvider->getProperty(kBarMemoryIndexKeys[fIsrBar])) : NULL;
+			if (!memoryIndex || interruptProvider->callPlatformFunction("PearPCISetINTx", false,
+			    this, (void *)(uintptr_t)memoryIndex->unsigned32BitValue(),
+			    (void *)(uintptr_t)fIsrOffset, NULL) != kIOReturnSuccess) {
+				IOLog("PearVirtIO: could not route INTx\n");
+				return false;
+			}
+			fInterruptProvider = interruptProvider;
+			fIntx = true;
+		}
 	}
 	write16(fCommon, kCommonQueueSize, queue->size);
 	write64(fCommon, kCommonQueueDesc, queue->ring.iova);
@@ -443,7 +463,7 @@ bool
 Transport::waitForInterrupt()
 {
 	return fInterruptProvider && fInterruptProvider->callPlatformFunction(
-	    "PearPCIWaitMSIX", false, NULL, NULL, NULL, NULL) == kIOReturnSuccess;
+	    fIntx ? "PearPCIWaitINTx" : "PearPCIWaitMSIX", false, NULL, NULL, NULL, NULL) == kIOReturnSuccess;
 }
 
 bool
@@ -455,9 +475,12 @@ Transport::reset()
 	/* Modern PCI resets queues through the Device Status register. */
 	fCommon[kCommonDeviceStatus] = 0;
 	if (fInterruptProvider) {
-		fInterruptProvider->callPlatformFunction("PearPCISetMSIX", false,
+		IOReturn result = fInterruptProvider->callPlatformFunction(
+		    fIntx ? "PearPCISetINTx" : "PearPCISetMSIX", false,
 		    NULL, NULL, NULL, NULL);
+		if (result != kIOReturnSuccess) return false;
 		fInterruptProvider = NULL;
+		fIntx = false;
 	}
 	for (unsigned int attempt = 0; attempt < 1000; ++attempt) {
 		if (fCommon[kCommonDeviceStatus] == 0) {

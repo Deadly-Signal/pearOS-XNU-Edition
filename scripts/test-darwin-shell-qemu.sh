@@ -25,7 +25,8 @@
 #
 # Usage:
 #   scripts/test-darwin-shell-qemu.sh [--timeout SECONDS] [--smp COUNT]
-#                                    [--toybox] [--services]
+#                                    [--toybox] [--services] [--pci-only] [--root-source aml|uefi]
+#                                    [--multi-root] [--intx] [--generic-intx] [--aml-fixtures]
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
@@ -39,6 +40,12 @@ TIMEOUT=200
 SMP=2
 TOYBOX=0
 SERVICES=0
+PCI_ONLY=0
+MULTI_ROOT=0
+INTX=0
+GENERIC_INTX=0
+AML_FIXTURES=0
+ROOT_SOURCE=
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
 
 while [ $# -gt 0 ]; do
@@ -47,6 +54,14 @@ while [ $# -gt 0 ]; do
         --smp) SMP=$2; shift 2 ;;
         --toybox) TOYBOX=1; shift ;;
         --services) SERVICES=1; shift ;;
+        --pci-only) PCI_ONLY=1; shift ;;
+        --multi-root) MULTI_ROOT=1; shift ;;
+        --intx) INTX=1; shift ;;
+        --generic-intx) GENERIC_INTX=1; shift ;;
+        --aml-fixtures) AML_FIXTURES=1; shift ;;
+        --root-source)
+            case "$2" in aml|uefi) ROOT_SOURCE=$2 ;; *) echo "invalid --root-source" >&2; exit 2 ;; esac
+            shift 2 ;;
         -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "test-darwin-shell-qemu.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -105,6 +120,9 @@ cleanup() {
     if [ "$status" -ne 0 ] && [ -s "$WORK/net-peer.log" ]; then
         tail -12 "$WORK/net-peer.log" >&2
     fi
+    if [ "$status" -ne 0 ] && [ -s "$WORK/qemu.out" ]; then
+        tail -20 "$WORK/qemu.out" >&2
+    fi
     stop_vm
     if [ -n "$PEER_PID" ]; then
         kill "$PEER_PID" 2>/dev/null || true
@@ -154,14 +172,40 @@ echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net UDP peer + block + 
 echo "==> log: $LOG"
 : >"$LOG"
 
+PCI_EXTRA=()
+VIRTIO_VECTORS=
+ROOT_PORT=0x4
+if [ "$MULTI_ROOT" = 1 ]; then
+    PCI_EXTRA+=(-device pxb-pcie,id=pxb1,bus_nr=64,bus=pcie.0,addr=0x8
+        -device pcie-root-port,id=rp2,bus=pxb1,addr=0x1,chassis=2,slot=1
+        -device pci-testdev,bus=rp2)
+fi
+if [ "$INTX" = 1 ]; then
+    # Root port slot 6 and block slot 2 share the q35 PIRQ/GSI.
+    ROOT_PORT=0x6
+    VIRTIO_VECTORS=,vectors=0
+fi
+if [ "$GENERIC_INTX" = 1 ]; then
+    PCI_EXTRA+=(-device edu,addr=0x7)
+fi
+if [ "$AML_FIXTURES" = 1 ]; then
+    if [ "$ROOT_SOURCE" != aml ]; then
+        echo "--aml-fixtures requires --root-source aml" >&2
+        exit 2
+    fi
+    python3 "$ROOT/tests/qemu/acpi-fixtures.py" "$WORK"
+    PCI_EXTRA+=(-acpitable "file=$WORK/pear-oem.aml" -acpitable "file=$WORK/pear-ssdt.aml")
+fi
+
 qemu-system-x86_64 \
     -M q35 -m 2G -cpu Haswell -smp "$SMP" \
-    -device pcie-root-port,id=rp1,bus=pcie.0,addr=0x4 \
+    -device pcie-root-port,id=rp1,bus=pcie.0,addr="$ROOT_PORT" \
     -netdev socket,id=net0,connect=127.0.0.1:"$NET_PORT" \
-    -device virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0 \
+    -device "virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0$VIRTIO_VECTORS" \
     -drive if=none,id=vd0,format=raw,file="$DISK" \
-    -device virtio-blk-pci,disable-legacy=on,drive=vd0 \
-    -device virtio-gpu-pci,disable-legacy=on \
+    -device "virtio-blk-pci,disable-legacy=on,drive=vd0$VIRTIO_VECTORS" \
+    -device "virtio-gpu-pci,disable-legacy=on$VIRTIO_VECTORS" \
+    "${PCI_EXTRA[@]}" \
     -vga std \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
@@ -187,6 +231,12 @@ export SOCKET LOG
 export PEARBOOT_DARWIN_TIMEOUT=$TIMEOUT
 export PEARBOOT_DARWIN_TOYBOX=$TOYBOX
 export PEARBOOT_DARWIN_SERVICES=$SERVICES
+export PEARBOOT_DARWIN_PCI_ONLY=$PCI_ONLY
+export PEARBOOT_DARWIN_ROOT_SOURCE=$ROOT_SOURCE
+export PEARBOOT_DARWIN_MULTI_ROOT=$MULTI_ROOT
+export PEARBOOT_DARWIN_INTX=$INTX
+export PEARBOOT_DARWIN_GENERIC_INTX=$GENERIC_INTX
+export PEARBOOT_DARWIN_AML_FIXTURES=$AML_FIXTURES
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -265,6 +315,14 @@ proc run_shell {command message {output ""} {expected_status 0}} {
 # 1. launchd must be the PID 1 that serves the bootstrap port.
 wait_for_text {pearboot: MCFG ECAM base} \
     "pearBoot did not discover a valid ACPI MCFG table"
+# Assert which resource source was actually used, not merely that a map exists.
+if {$env(PEARBOOT_DARWIN_ROOT_SOURCE) eq "aml"} {
+    wait_for_text {pearboot: PCI root resources from AML _CRS} \
+        "PCI resource discovery did not use AML _CRS"
+} elseif {$env(PEARBOOT_DARWIN_ROOT_SOURCE) eq "uefi"} {
+    wait_for_text {pearboot: PCI root resources from UEFI} \
+        "PCI resource discovery did not use UEFI Configuration()"
+}
 wait_for_text {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
 wait_for_text {pearOS: GOP text console enabled} \
@@ -296,13 +354,50 @@ wait_for_text {01:00.0 BAR4 MMIO size 0x0000000000004000} \
     "the PCI owner did not safely size and claim the VirtIO common-config BAR"
 wait_for_text {nub config read verified for 01:00.0} \
     "the VirtIO nub did not provide serialized PCI config-space reads"
-wait_for_text {nub 01:00.0 exposes 2 MMIO resources} \
-    "the VirtIO nub did not expose both validated BAR mappings"
+if {$env(PEARBOOT_DARWIN_INTX) == 1} {
+    wait_for_text {nub 01:00.0 exposes 1 MMIO resources} "the VirtIO nub did not expose its validated BAR"
+} else {
+    wait_for_text {nub 01:00.0 exposes 2 MMIO resources} \
+        "the VirtIO nub did not expose both validated BAR mappings"
+}
 wait_for_text {published IOService nub 01:00.0 1af4:1041} \
     "PearPCIScan did not publish the VirtIO function to the IOKit service plane"
-foreach bdf {00:02.0 00:03.0 01:00.0} {
-    wait_for_text "MSI-X resources validated $bdf " \
-        "PearPCIScan did not validate the VirtIO MSI-X table and pending-bit array at $bdf"
+set irqmode "MSI-X"
+if {$env(PEARBOOT_DARWIN_INTX) == 1} {
+    set irqmode "INTx"
+    wait_for_text {AML INTx routes (metadata only)} "ACPI routes were not handed to the PCI provider"
+    foreach bdf {00:02.0 00:03.0 01:00.0} {
+        # Wait for the complete line, not a partial serial read of its vector.
+        set start [wait_for_text "INTx enabled $bdf GSI=" "IOAPIC route missing for $bdf"]
+        wait_for_text "\n" "Incomplete IOAPIC route for $bdf" $start
+    }
+    if {![regexp {INTx enabled 00:02\.0 GSI=([0-9]+) vector=(0x[0-9a-f]+)} $serial_data -> gsi vector] ||
+        [string first "INTx enabled 01:00.0 GSI=$gsi vector=$vector" $serial_data] < 0} {
+        fail "block and network devices did not share an IOAPIC vector"
+    }
+    puts "PASS: shared INTx GSI $gsi vector $vector"
+} else {
+    foreach bdf {00:02.0 00:03.0 01:00.0} {
+        wait_for_text "MSI-X resources validated $bdf " \
+            "PearPCIScan did not validate the VirtIO MSI-X table and pending-bit array at $bdf"
+    }
+}
+if {$env(PEARBOOT_DARWIN_MULTI_ROOT) == 1} {
+    wait_for_text {segment 0 buses 64-} "additional PCIe root was not scanned"
+    wait_for_text {41:00.0 1b36:0005} "PCI test device behind additional root was not found"
+    wait_for_text {nub config read verified for 41:00.0} "additional root device config read failed"
+    wait_for_text {published IOService nub 41:00.0 1b36:0005} "additional root device was not published"
+    puts "PASS: additional PCIe root and endpoint BAR/config access"
+}
+if {$env(PEARBOOT_DARWIN_AML_FIXTURES) == 1} {
+    wait_for_text {pearboot: AML dynamically loaded definition blocks 0x2} \
+        "injected AML definition blocks were not both executed"
+    puts "PASS: injected ACPI DataTableRegion, LoadTable and Load"
+}
+if {$env(PEARBOOT_DARWIN_GENERIC_INTX) == 1} {
+    wait_for_text {PearPCIIRQTest: EDU generic INTx filter claimed two interrupts and unregistered} \
+        "generic non-VirtIO PCI IRQ registration, delivery or teardown failed"
+    puts "PASS: EDU non-VirtIO generic interrupt filter"
 }
 wait_for_text {BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"
@@ -348,9 +443,9 @@ wait_for_text {PearFBTest: framebuffer service verified} \
     "the display client could not read its pixels back"
 # Route programming alone does not prove delivery. Each marker follows both
 # a new platform interrupt generation and a completed used-ring entry.
-wait_for_text {PearVirtIOGpu: MSI-X control completion} \
+wait_for_text "PearVirtIOGpu: $irqmode control completion" \
     "the GPU control queue did not complete through MSI-X"
-wait_for_text {PearVirtIOBlock: MSI-X completion type=0} \
+wait_for_text "PearVirtIOBlock: $irqmode completion type=0" \
     "the first VirtIO disk read did not complete through MSI-X"
 wait_for_text {PearVGA: preserving firmware text console} \
     "the VGA driver did not preserve the GOP console"
@@ -365,7 +460,7 @@ wait_for_prompt "bash never printed an interactive root prompt"
 # Three full turns of both eight-entry rings, including ARP resolution.
 run_shell {/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777} \
     "Darwin UDP echo failed on en0" {24 UDP echoes verified}
-wait_for_text {PearVirtIO: MSI-X network completion} \
+wait_for_text "PearVirtIO: $irqmode network completion" \
     "the network queue did not complete through MSI-X"
 puts "PASS: Darwin en0 sent and received 24 UDP datagrams"
 
@@ -386,11 +481,12 @@ run_shell {IFS= read -r marker < /mnt/guestwrite && printf '%s\n' "$marker"} \
     {PEAROS_GUEST_WRITE_OK}
 run_shell {/sbin/pearmount -u /mnt && test ! -e /mnt/blockmarker} \
     "the mounted VirtIO filesystem did not unmount"
-wait_for_text {PearVirtIOBlock: MSI-X completion type=4} \
+wait_for_text "PearVirtIOBlock: $irqmode completion type=4" \
     "the disk cache flush did not complete through MSI-X"
-puts "PASS: MSI-X queue completion for GPU, network, disk read and cache flush"
+puts "PASS: $irqmode queue completion for GPU, network, disk read and cache flush"
 puts "PASS: VirtIO /dev/disk0 mounted via ext4; fixture and guest-written files read back"
 
+if {$env(PEARBOOT_DARWIN_PCI_ONLY) == 0} {
 # 2b. It runs with the login environment launchd gives it.
 run_shell {echo "$PATH"} "the shell did not get the PATH launchd sets" \
     {/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}
@@ -474,6 +570,8 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
         "shell stopped after cfprefsd startup" {preferences daemon up}
 }
 
+}
+
 # Split the marker in the command so echoed input cannot produce it.
 run_shell {printf '%s%s\n' PEAR_VGA_ SHELL_OK} \
     "the shell did not print the VGA regression marker" {PEAR_VGA_SHELL_OK}
@@ -503,4 +601,8 @@ if ! cmp -s "$WORK/expected" "$WORK/actual"; then
 fi
 echo "PASS: mounted VirtIO filesystem guest write persisted to the disk image"
 
-echo "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"
+if [ "$PCI_ONLY" = 1 ]; then
+    echo "PASS: PCI resource provider -> VirtIO net/block/GPU -> Darwin shell"
+else
+    echo "PASS: launchd -> dyld/libSystem/CoreFoundation -> bash -> input -> exec -> daemons"
+fi

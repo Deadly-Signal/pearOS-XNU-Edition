@@ -86,13 +86,17 @@ echo "    (downloads only: these are prebuilt x86_64 Mach-O binaries)"
 
 # --option on the command line works for an untrusted user, unlike a substituter
 # in nix.conf, which Nix ignores unless the user is trusted. Only the PureDarwin
-# cache is named: cache.nixos.org stays the built-in default.
+# cache and the standard Nix cache are both explicitly named.
 NIX_OPTS=(
     --extra-experimental-features 'nix-command flakes'
-    --option substituters 'https://hydra.lab004.dev'
+    --option substituters 'https://cache.nixos.org https://hydra.lab004.dev'
     --option trusted-public-keys 'hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M='
-    --store "$STORE"
-)
+ )
+# The default Nix store uses the configured daemon. An absolute --store
+# argument denotes a rooted local store, not the daemon's /nix/store path.
+if [ "$STORE" != /nix/store ]; then
+    NIX_OPTS+=(--store "$STORE")
+fi
 
 : > "$ENVFILE"
 for entry in "${ATTRS[@]}"; do

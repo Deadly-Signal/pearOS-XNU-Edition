@@ -20,10 +20,24 @@ bench = false
 [features]
 default = []
 # Builds the UEFI application; host test builds only need the core library.
-efi = []
+aml = ["dep:acpi"]
+efi = ["aml"]
+# Exercise the fallback even when UEFI Configuration() is available.
+force-aml = ["efi"]
+# Keep UEFI resource windows but discover interrupt routes from AML as well.
+intx-routes = ["efi"]
+# Only embed the QEMU EDU test kext in explicit regression images.
+pci-irq-test = ["intx-routes"]
+# Opt in to the kernel fixed-event SCI service while GPE support is pending.
+fixed-sci = ["efi"]
 
 [dependencies]
 r-efi = "=5.3.0"
+acpi = { version = "=6.1.1", optional = true }
+
+[patch.crates-io]
+# Exact upstream release with local bounded-execution and I/O safety fixes.
+acpi = { path = "../../third_party/rust-acpi" }
 
 [profile.dev]
 panic = "abort"

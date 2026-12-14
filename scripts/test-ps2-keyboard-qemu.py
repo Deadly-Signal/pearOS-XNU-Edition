@@ -128,15 +128,27 @@ def connect(path, process):
     raise RuntimeError(f"QEMU socket unavailable: {path.name}")
 
 
-def test(vm):
+def test(vm, require_irq=False, fixed_sci=False):
     vm.execute("cont")
     vm.wait(rb"pearOS: PS/2 console keyboard ready")
+    if require_irq and b"pearOS: PS/2 IRQ1 routed" not in vm.data:
+        raise RuntimeError("keyboard silently fell back to polling")
     vm.wait(rb"pear-console-session: controlling tty ready")
     pos = vm.wait(PROMPT)
     print("PASS: PS/2 initialized and Darwin shell is ready", flush=True)
 
     vm.type("printf '%s%s\\n' PEAR_KBD_ OK\n")
     pos = vm.result(b"PEAR_KBD_OK", pos)
+    if require_irq and b"pearOS: PS/2 IRQ1 input delivered" not in vm.data:
+        raise RuntimeError("no keyboard IRQ delivered")
+    if fixed_sci:
+        if b"PearACPI: fixed SCI ready" not in vm.data:
+            raise RuntimeError("fixed SCI service did not attach")
+        for count in range(2):
+            before = len(vm.data)
+            vm.execute("system_powerdown")
+            vm.wait(rb"PearACPI: fixed SCI power-button event", before)
+        print("PASS: two fixed SCI power-button events acknowledged", flush=True)
 
     vm.type("echo EDIT_OX")
     vm.key("backspace")
@@ -200,6 +212,10 @@ def main():
     parser.add_argument("--efi", type=Path, default=Path(os.environ.get(
         "PEARBOOT_EFI", ROOT / "build/pearboot/pearboot.efi")))
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--require-irq", action="store_true",
+                        help="require real IRQ1 input instead of polling fallback")
+    parser.add_argument("--fixed-sci", action="store_true",
+                        help="test QMP power-button events with the fixed-sci image")
     parser.add_argument("--serial-only", action="store_true",
                         help="boot without i8042 and verify UART fallback")
     parser.add_argument("--log", type=Path, default=Path(os.environ.get(
@@ -240,7 +256,7 @@ def main():
                     if args.serial_only:
                         test_serial_only(vm)
                     else:
-                        test(vm)
+                        test(vm, args.require_irq, args.fixed_sci)
             except (OSError, RuntimeError, ValueError) as error:
                 print(f"FAIL: {error}; serial log: {args.log}", flush=True)
                 print((work / "qemu.log").read_text(errors="replace")[-2000:])

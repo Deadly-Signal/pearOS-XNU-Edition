@@ -83,20 +83,35 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-uefi
+      - name: Install nightly for AML interpreter
+        run: rustup toolchain install nightly --profile minimal --target x86_64-unknown-uefi
       - name: Install UEFI ISO tools
         run: |
           sudo apt-get update
           sudo apt-get install -y mtools xorriso
       - name: Test the pure core
         run: ./scripts/test-pearboot.sh
+      - name: Test AML interpreter and resource validation
+        run: cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml --target x86_64-unknown-linux-gnu --features aml
       - name: Build the UEFI application
         run: |
           PEARBOOT_ALLOW_MISSING_KERNEL=1 \
-            cargo build --release \
+            cargo +nightly build --locked --release \
               --manifest-path src/pearboot/Cargo.toml \
               --target x86_64-unknown-uefi --features efi
           file src/pearboot/target/x86_64-unknown-uefi/release/pearboot.efi \
             | grep -q 'PE32+ executable'
+      - name: Check forced AML fallback build
+        run: |
+          PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
+            --manifest-path src/pearboot/Cargo.toml \
+            --target x86_64-unknown-uefi --features force-aml
+          PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
+            --manifest-path src/pearboot/Cargo.toml \
+            --target x86_64-unknown-uefi --features intx-routes
+          PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
+            --manifest-path src/pearboot/Cargo.toml \
+            --target x86_64-unknown-uefi --features force-aml,pci-irq-test,fixed-sci
       - name: Package and inspect a UEFI ISO
         run: |
           set -euo pipefail
@@ -115,7 +130,7 @@ jobs:
       - name: Check the kernel-embedding contract
         run: |
           set -euo pipefail
-          if cargo build --release --manifest-path src/pearboot/Cargo.toml \
+          if cargo +nightly build --locked --release --manifest-path src/pearboot/Cargo.toml \
                --target x86_64-unknown-uefi --features efi >/dev/null 2>&1; then
             echo "ERROR: efi build succeeded without a kernel image" >&2
             exit 1
@@ -159,6 +174,6 @@ jobs:
           bash -n scripts/test-virtio-gpu-qemu.sh
           python3 -m py_compile scripts/check-virtio-gpu-scanout.py scripts/check-vga-scanout.py
           python3 -m unittest discover -s tests -p test_vga_scanout.py
-          python3 -m py_compile scripts/test-ps2-keyboard-qemu.py
+          python3 -m py_compile scripts/test-ps2-keyboard-qemu.py tests/qemu/acpi-fixtures.py
           bash -n scripts/build-launchd.sh scripts/stage-darwin-userland.sh
           clang -target x86_64-apple-macos12.0 -ffreestanding -fno-builtin -Wall -Wextra -Werror -fsyntax-only src/userspace/console/console_session.c

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.pearos.test.PCIIRQ</string>
+    <key>CFBundleName</key><string>PearPCIIRQTest</string>
+    <key>CFBundleExecutable</key><string>PearPCIIRQTest</string>
+    <key>CFBundlePackageType</key><string>KEXT</string>
+    <key>CFBundleVersion</key><string>0.1.0</string>
+    <key>OSBundleCompatibleVersion</key><string>0.1.0</string>
+    <key>OSBundleRequired</key><string>Root</string>
+    <key>OSBundleLibraries</key>
+    <dict>
+        <key>com.apple.kpi.mach</key><string>12.0</string>
+        <key>com.apple.kpi.libkern</key><string>12.0</string>
+        <key>com.apple.kpi.iokit</key><string>12.0</string>
+    </dict>
+    <key>IOKitPersonalities</key>
+    <dict>
+        <key>PearPCIIRQTest</key>
+        <dict>
+            <key>CFBundleIdentifierKernel</key><string>com.pearos.test.PCIIRQ</string>
+            <key>IOClass</key><string>PearPCIIRQTest</string>
+            <key>IOProviderClass</key><string>PearPCIDevice</string>
+            <key>IOPropertyMatch</key>
+            <dict>
+                <key>vendor-id</key><integer>4660</integer>
+                <key>device-id</key><integer>4584</integer>
+            </dict>
+        </dict>
+    </dict>
+</dict>
+</plist>

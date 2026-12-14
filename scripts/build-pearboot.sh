@@ -13,6 +13,8 @@
 #                       (default: build/xnu/obj/DEVELOPMENT_X86_64/kernel.development)
 #   PEARBOOT_KEXT_DIR   directory holding the `.kext` bundles to embed
 #                       (default: build/kexts)
+#   PEARBOOT_FEATURES   Cargo features (default: efi; force-aml or intx-routes for tests)
+# Requires nightly Rust for the pinned ACPI interpreter.
 
 set -euo pipefail
 
@@ -101,9 +103,9 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
-if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-uefi; then
+if ! rustup target list --toolchain nightly --installed 2>/dev/null | grep -qx x86_64-unknown-uefi; then
     echo "build-pearboot.sh: missing Rust target x86_64-unknown-uefi" >&2
-    echo "install it: rustup target add x86_64-unknown-uefi" >&2
+    echo "install it: rustup target add --toolchain nightly x86_64-unknown-uefi" >&2
     exit 1
 fi
 
@@ -112,10 +114,10 @@ export PEARBOOT_KEXT_DIR=$KEXT_DIR
 export CARGO_TARGET_DIR=$TARGET_DIR
 
 echo "==> pearBoot ($PROFILE, kernel $KERNEL)"
-cargo build \
-    --manifest-path "$ROOT/src/pearboot/Cargo.toml" \
+cargo +nightly build \
+    --locked --manifest-path "$ROOT/src/pearboot/Cargo.toml" \
     --target x86_64-unknown-uefi \
-    --features efi \
+    --features "${PEARBOOT_FEATURES:-efi}" \
     $PROFILE_FLAG
 
 mkdir -p "$(dirname "$OUT")"

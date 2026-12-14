@@ -1,0 +1,116 @@
+name: Bootable x86_64 ISO
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootable-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PUREDARWIN_REV: 0e59641d2b3c676192195c5d7a1b332f41ff1288
+
+jobs:
+  build:
+    name: Build and test the Darwin UEFI ISO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+
+      - name: Install Linux build dependencies
+        run: |
+          ./scripts/install-deps-debian.sh
+          sudo apt-get install -y e2fsprogs expect netcat-openbsd ovmf qemu-system-x86 xorriso
+
+      - name: Install stable Rust for Darwin
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Install nightly Rust for pearBoot
+        run: rustup toolchain install nightly --profile minimal --target x86_64-unknown-uefi
+
+      - name: Install Nix for the open-source Darwin runtime
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://hydra.lab004.dev
+            extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
+            trusted-users = root runner
+
+      - name: Fetch pinned PureDarwin runtime
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/PureDarwin/PureDarwin "$RUNNER_TEMP/PureDarwin"
+          git -C "$RUNNER_TEMP/PureDarwin" checkout "$PUREDARWIN_REV"
+          git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
+          PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh
+
+      - name: Bootstrap cross-toolchain and build XNU
+        run: |
+          set -euo pipefail
+          ./scripts/bootstrap-xnu-toolchain.sh --jobs 2 >/tmp/pear-toolchain.log 2>&1 || { tail -100 /tmp/pear-toolchain.log; exit 1; }
+          ./scripts/apply-xnu-patches.sh
+          ./scripts/stage-xnu-fakeroot.sh --jobs 2 >/tmp/pear-fakeroot.log 2>&1 || { tail -100 /tmp/pear-fakeroot.log; exit 1; }
+          ./scripts/build-xnu.sh --jobs 2 >/tmp/pear-xnu.log 2>&1 || { tail -100 /tmp/pear-xnu.log; exit 1; }
+
+      - name: Build kexts and stage the Darwin root filesystem
+        run: |
+          set -euo pipefail
+          ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
+          ./scripts/build-userland.sh
+          ./scripts/build-rootfs.sh --force
+          ./scripts/build-launchd.sh --force
+          ./scripts/build-pearos-daemons.sh --force
+          ./scripts/stage-darwin-userland.sh
+
+      - name: Build the real loader and package the ISO
+        run: |
+          set -euo pipefail
+          PEARBOOT_FEATURES=intx-routes ./scripts/build-pearboot.sh
+          ./scripts/build-pearos-iso.py --output build/pearos-x86_64.iso
+          xorriso -indev build/pearos-x86_64.iso -report_el_torito plain 2>&1 | tee /tmp/pear-eltorito.log
+          grep -q UEFI /tmp/pear-eltorito.log
+          (cd build && sha256sum pearos-x86_64.iso > pearos-x86_64.iso.sha256)
+
+      - name: Test the embedded Darwin payload in QEMU
+        run: ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+
+      - name: Upload bootable ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: pearos-x86_64-uefi
+          path: |
+            build/pearos-x86_64.iso
+            build/pearos-x86_64.iso.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload QEMU serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pearos-qemu-serial
+          path: /tmp/pearboot-darwin-shell.log
+          if-no-files-found: ignore
+          retention-days: 14

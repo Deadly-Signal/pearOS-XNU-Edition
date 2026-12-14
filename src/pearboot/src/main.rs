@@ -13,6 +13,7 @@
 #![no_main]
 
 mod arch;
+mod aml;
 
 use core::panic::PanicInfo;
 use r_efi::efi;
@@ -22,7 +23,7 @@ use r_efi::protocols::simple_text_output;
 use pearboot_core::bootargs::{self, BootArgs};
 use pearboot_core::clock::Clocks;
 use pearboot_core::acpi::{
-    self, McfgAllocation, PciRootResource, MAX_ACPI_TABLE_SIZE, MAX_PCI_ROOT_RESOURCES,
+    self, McfgAllocation, PciRootResource, MAX_PCI_ROOT_RESOURCES,
 };
 use pearboot_core::devtree::{self, BooterKextFileInfo, ConfigTable, MemoryMapEntry};
 use pearboot_core::macho::MachO;
@@ -41,7 +42,13 @@ const FSB_FREQUENCY: u64 = 100_000_000;
 /// framebuffer; with no such framebuffer, serial and the VirtIO GPU remain.
 /// pear_ps2_keyboard=1 enables the independent PC console keyboard when
 /// firmware ACPI advertises an i8042 controller.
-const CMDLINE: &[u8] = if PEARBOOT_RAMDISK.is_empty() {
+const CMDLINE: &[u8] = if cfg!(feature = "fixed-sci") {
+    if PEARBOOT_RAMDISK.is_empty() {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1"
+    } else {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 rd=md0"
+    }
+} else if PEARBOOT_RAMDISK.is_empty() {
     b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1"
 } else {
     b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 rd=md0"
@@ -521,6 +528,13 @@ static BOOTER_KEXTS: &[BooterKext] = &[
         exec: PCI_SCAN_KEXT_EXEC,
         path: PCI_SCAN_KEXT_PATH,
     },
+    #[cfg(feature = "pci-irq-test")]
+    BooterKext {
+        identifier: "com.pearos.test.PCIIRQ",
+        info: include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_irq_test_info.bin")),
+        exec: include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_irq_test_exec.bin")),
+        path: b"/pearboot/PearPCIIRQTest.kext\0",
+    },
     BooterKext {
         identifier: "com.pearos.driver.VirtIO",
         info: VIRTIO_KEXT_INFO,
@@ -838,57 +852,6 @@ fn collect_config_tables(st: *mut efi::SystemTable) -> ([ConfigTable; MAX_CONFIG
     (tables, n)
 }
 
-/// View one firmware-owned ACPI SDT after bounding its declared length.
-///
-/// The UEFI address space and firmware-reserved ACPI tables remain available
-/// here, before ExitBootServices.
-unsafe fn acpi_sdt_at(address: u64) -> Option<&'static [u8]> {
-    let address = usize::try_from(address).ok()?;
-    if address == 0 {
-        return None;
-    }
-    let header = unsafe {
-        core::slice::from_raw_parts(address as *const u8, acpi::ACPI_HEADER_SIZE)
-    };
-    let length = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
-    if !(acpi::ACPI_HEADER_SIZE..=MAX_ACPI_TABLE_SIZE).contains(&length) {
-        return None;
-    }
-    Some(unsafe { core::slice::from_raw_parts(address as *const u8, length) })
-}
-
-/// Find validated ACPI MCFG allocations through the firmware's XSDT.
-fn find_mcfg(
-    config_tables: &[ConfigTable],
-    out: &mut [McfgAllocation],
-) -> Result<usize, acpi::Error> {
-    let rsdp_address = config_tables
-        .iter()
-        .find(|table| table.guid == devtree::ACPI_20_GUID)
-        .map(|table| table.table)
-        .ok_or(acpi::Error::InvalidSignature)?;
-    // RSDP is the only ACPI root structure without a normal SDT header.
-    let rsdp_address = usize::try_from(rsdp_address).map_err(|_| acpi::Error::InvalidLength)?;
-    if rsdp_address == 0 {
-        return Err(acpi::Error::InvalidLength);
-    }
-    let rsdp = unsafe { core::slice::from_raw_parts(rsdp_address as *const u8, 36) };
-    let xsdt_address = acpi::rsdp_xsdt_address(rsdp)?;
-    let xsdt = unsafe { acpi_sdt_at(xsdt_address) }.ok_or(acpi::Error::InvalidLength)?;
-    let entries = acpi::xsdt_entry_count(xsdt)?;
-
-    for index in 0..entries {
-        let address = acpi::xsdt_entry(xsdt, index)?;
-        let Some(table) = (unsafe { acpi_sdt_at(address) }) else {
-            continue;
-        };
-        if &table[..4] == b"MCFG" {
-            return acpi::parse_mcfg(table, out);
-        }
-    }
-    Ok(0)
-}
-
 /// Copy the UEFI root bridge's bounded ACPI resource template into owned
 /// storage. `Configuration()` returns a pool allocation terminated by EndTag;
 /// this reads no more than the fixed descriptor limit before requiring it.
@@ -939,15 +902,13 @@ unsafe fn copy_root_resource_template(
     }
 
     let count = acpi::parse_pci_root_resources(&bytes[..offset], output)?;
-    for resource in output.iter_mut().take(count) {
-        resource.segment = segment;
-    }
+    acpi::assign_root(&mut output[..count], segment, None)?;
     Ok(count)
 }
 
 /// Snapshot active PCI root-bridge windows from firmware before boot services
-/// are exited. This is the UEFI equivalent of the active `_CRS` resource list;
-/// it avoids pretending that this XNU tree already has an AML interpreter.
+/// are exited. Prefer this active resource list; an incomplete snapshot
+/// is discarded in its entirety before attempting direct AML evaluation.
 fn collect_pci_root_resources(
     st: *mut efi::SystemTable,
     output: &mut [PciRootResource],
@@ -968,9 +929,13 @@ fn collect_pci_root_resources(
     if status != efi::Status::SUCCESS || handles.is_null() {
         return 0;
     }
+    if handle_count == 0 || handle_count > MAX_PCI_ROOT_BRIDGES {
+        unsafe { ((*bs).free_pool)(handles.cast()); }
+        return 0;
+    }
 
     let mut used = 0usize;
-    for index in 0..handle_count.min(MAX_PCI_ROOT_BRIDGES) {
+    for index in 0..handle_count {
         let mut interface: *mut core::ffi::c_void = core::ptr::null_mut();
         let handle = unsafe { *handles.add(index) };
         let open_status = unsafe {
@@ -981,20 +946,29 @@ fn collect_pci_root_resources(
             )
         };
         if open_status != efi::Status::SUCCESS || interface.is_null() {
-            continue;
+            used = 0;
+            break;
         }
         let protocol = interface as *mut EfiPciRootBridgeIo;
         let Some(configuration) = (unsafe { (*protocol).configuration }) else {
-            continue;
+            used = 0;
+            break;
         };
         let mut template: *mut u8 = core::ptr::null_mut();
         if unsafe { configuration(protocol, &mut template) } != efi::Status::SUCCESS
             || template.is_null()
         {
-            continue;
+            used = 0;
+            break;
         }
 
-        let segment = unsafe { (*protocol).segment_number as u16 };
+        let segment = unsafe { (*protocol).segment_number };
+        if segment > u16::MAX as u32 {
+            unsafe { ((*bs).free_pool)(template.cast()); }
+            used = 0;
+            break;
+        }
+        let segment = segment as u16;
         let remaining = &mut output[used..];
         let parsed = unsafe { copy_root_resource_template(template, segment, remaining) };
         let free_status = unsafe { ((*bs).free_pool)(template as *mut core::ffi::c_void) };
@@ -1005,8 +979,8 @@ fn collect_pci_root_resources(
             break;
         }
         match parsed {
-            Ok(count) => used += count,
-            Err(_) => {
+            Ok(count) if count != 0 => used += count,
+            _ => {
                 // A malformed root bridge invalidates the snapshot as a
                 // whole; partial resource maps must never authorize BARs.
                 used = 0;
@@ -1018,6 +992,7 @@ fn collect_pci_root_resources(
     unsafe {
         ((*bs).free_pool)(handles as *mut core::ffi::c_void);
     }
+    if acpi::validate_root_topology(&output[..used]).is_err() { return 0; }
     used
 }
 
@@ -1092,7 +1067,7 @@ fn try_load(
         start_bus: 0,
         end_bus: 0,
     }; MAX_MCFG_ALLOCATIONS];
-    let n_mcfg = match find_mcfg(&tables[..ntables], &mut mcfg_allocations) {
+    let n_mcfg = match aml::collect_mcfg(unsafe { (*st).boot_services }, &tables[..ntables], &mut mcfg_allocations) {
         Ok(count) => count,
         Err(_) => {
             console.puts("pearboot: no valid ACPI MCFG; PCI will use config mechanism 1\n");
@@ -1121,8 +1096,12 @@ fn try_load(
     // guesses that a virtual platform does not implement would make deadlines
     // fire at the wrong time.
     let bs = unsafe { &mut *(*st).boot_services };
+    let initial_tsc = rdtsc();
+    let tsc_hz = measure_tsc(console, bs).unwrap_or(0);
     let mut pci_root_resources = [PciRootResource {
         segment: 0,
+        root_start_bus: 0,
+        root_end_bus: 255,
         kind: 0,
         general_flags: 0,
         type_flags: 0,
@@ -1132,9 +1111,62 @@ fn try_load(
         translation: 0,
         length: 0,
     }; MAX_ALL_PCI_ROOT_RESOURCES];
-    let n_pci_resources = collect_pci_root_resources(st, &mut pci_root_resources);
+    let mut routes = [acpi::PciIntxRoute::EMPTY; acpi::MAX_INTX_ROUTES];
+    let mut n_routes = 0;
+    let mut n_pci_resources = if cfg!(feature = "force-aml") {
+        console.puts("pearboot: forcing AML PCI root discovery\n");
+        0
+    } else {
+        collect_pci_root_resources(st, &mut pci_root_resources)
+    };
     if n_pci_resources == 0 {
-        console.puts("pearboot: UEFI PCI root resource map unavailable; BAR assignment remains read-only\n");
+        console.puts("pearboot: trying ACPI AML PCI root resources\n");
+        match aml::collect(bs, &tables[..ntables], &mut pci_root_resources, &mut routes, tsc_hz) {
+            Ok((count, route_count, dynamic_count)) => {
+                console.hex("pearboot: AML dynamically loaded definition blocks ", dynamic_count as u64);
+                n_pci_resources = count;
+                n_routes = route_count;
+                console.puts("pearboot: PCI root resources from AML _CRS\n");
+            }
+            Err(reason) => {
+                console.puts("pearboot: AML resource discovery unavailable: ");
+                console.puts(reason);
+                console.puts("\n");
+            }
+        }
+    } else {
+        console.puts("pearboot: PCI root resources from UEFI\n");
+        if cfg!(feature = "intx-routes") {
+            // Optional AML evaluation for INTx on a UEFI-first boot. Keep
+            // firmware resource windows; accept routes only for the exact
+            // same root bus apertures, never substitute a partial BAR map.
+            let mut aml_windows = pci_root_resources;
+            match aml::collect(bs, &tables[..ntables], &mut aml_windows, &mut routes, tsc_hz) {
+                Ok((count, route_count, dynamic_count)) => {
+                    console.hex("pearboot: AML dynamically loaded definition blocks ", dynamic_count as u64);
+                    let uefi = &pci_root_resources[..n_pci_resources];
+                    let aml = &aml_windows[..count];
+                    let root_matches = |r: &PciRootResource, other: &[PciRootResource]| {
+                        other.iter().any(|o| o.kind == 2 && r.segment == o.segment &&
+                            r.root_start_bus == o.root_start_bus && r.root_end_bus == o.root_end_bus)
+                    };
+                    if aml.iter().filter(|r| r.kind == 2).all(|r| root_matches(r, uefi)) &&
+                        uefi.iter().filter(|r| r.kind == 2).all(|r| root_matches(r, aml)) {
+                        n_routes = route_count;
+                    } else {
+                        console.puts("pearboot: AML and UEFI root topology differ; ignoring INTx routes\n");
+                    }
+                }
+                Err(reason) => {
+                    console.puts("pearboot: optional AML routing unavailable: ");
+                    console.puts(reason);
+                    console.puts("\n");
+                }
+            }
+        }
+    }
+    if n_pci_resources == 0 {
+        console.puts("pearboot: PCI root resource map unavailable; BAR assignment remains read-only\n");
     } else {
         console.hex("pearboot: PCI root resource descriptors ", n_pci_resources as u64);
         for resource in &pci_root_resources[..n_pci_resources] {
@@ -1148,6 +1180,7 @@ fn try_load(
             console.hex("pearboot: PCI root resource length ", resource.length);
         }
     }
+    console.hex("pearboot: AML INTx routes ", n_routes as u64);
     let framebuffer = locate_framebuffer(bs);
     if let Some(fb) = framebuffer {
         console.hex("pearboot: GOP framebuffer ", fb.base);
@@ -1159,8 +1192,6 @@ fn try_load(
     } else {
         console.puts("pearboot: no supported GOP framebuffer; using serial\n");
     }
-    let initial_tsc = rdtsc();
-    let tsc_hz = measure_tsc(console, bs).unwrap_or(0);
     let bus_hz = measure_bus(console, bs).unwrap_or(0);
     if tsc_hz != 0 {
         console.hex("pearboot: TSC frequency ", tsc_hz);
@@ -1258,7 +1289,7 @@ fn try_load(
 
     // Write the final device tree at its planned physical address. The plan
     // reserved `devtree_capacity` bytes for it.
-    let dt = devtree::build(
+    let dt = devtree::build_with_routes(
         // SAFETY: the page range was allocated as part of the image run and is
         // `devtree_capacity` bytes long.
         unsafe {
@@ -1273,6 +1304,7 @@ fn try_load(
         framebuffer,
         &mcfg_allocations[..n_mcfg],
         &pci_root_resources[..n_pci_resources],
+        &routes[..n_routes],
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     if dt as u64 > devtree_capacity {

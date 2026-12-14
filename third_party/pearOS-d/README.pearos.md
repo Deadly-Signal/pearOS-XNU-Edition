@@ -23,4 +23,8 @@ License: BSD-2-Clause, see `LICENSE`. The sources are pearOS's own; the XPC
 protocol they implement was read from the messages libxpc sends, with no Apple
 header or binary in the tree.
 
+Local Darwin launchd change: reopen the console descriptors when the console-shell
+job exits, because XNU revokes the controlling terminal vnode on session exit.
+The console-session launcher also reopens the device before attaching its tty.
+
 See `docs/DARWIN-USERLAND.md`.

@@ -205,6 +205,14 @@ if want PearPCIScan; then
     fi
 fi
 
+# This regression kext is not part of a normal image or default build.
+if [ "$ONLY" = PearPCIIRQTest ]; then
+    IRQ_TEST_SRC=$STAGE/PearPCIIRQTest
+    mkdir -p "$IRQ_TEST_SRC/srcs"
+    cp "$ROOT/tests/kexts/pear_pci_irq/edu.cpp" "$IRQ_TEST_SRC/srcs/"
+    build_one PearPCIIRQTest "$IRQ_TEST_SRC" "$ROOT/tests/kexts/pear_pci_irq/Info.plist"
+fi
+
 # Modern VirtIO PCI transport and device personalities. The network and block
 # drivers share one transport implementation, so the capability walker, split
 # queue setup and DMA handling exist in exactly one place.

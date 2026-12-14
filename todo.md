@@ -135,7 +135,7 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       (`.github/workflows/darwin-userland-source.yml`, pinned PureDarwin rev,
       `--rebuild`). Verified: the job compiles ~1770 compiler/linker
       invocations, the outputs are x86_64 Mach-O, and the resulting image boots
-      dyld to the same point as the cached artifact. Publishes a release.
+      dyld to the same point as the cached artifact. Uploads a CI artifact.
 - [x] Build pearOS's `launchd` from `pearOS-bsd/d` with our own toolchain
       (`scripts/build-launchd.sh`); all 16 of `d`'s Darwin daemons build.
 - [x] Boot the real userland: dyld runs and resolves libSystem, libobjc and
@@ -195,14 +195,36 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       nubs; QEMU validates the VirtIO MSI-X regions against assigned BARs.
 - [x] Dispatch XNU external interrupts and route MSI-X for the VirtIO block,
       network and GPU control queues on q35.
-- [ ] Implement the remaining PCI provider/resource groundwork in
-      `docs/VIRTUAL-DEVICES.md`: direct AML `_CRS` fallback and legacy INTx
-      routing are still open; the modern VirtIO PCI/split-ring core is in place. UEFI
-      MCFG/ECAM, bridge traversal, root windows, safe assigned-BAR
-      sizing/mapping, IOKit device nubs, bus-master isolation, modern capability
-      discovery, VERSION_1/MAC negotiation, DMA-backed split queues and a
-      two-direction DHCP packet exchange are QEMU-tested. A GPU personality
-      validates a 2D scanout at 1280x800 on the same transport.
+- [x] Implement direct AML `_CRS` discovery as a fallback to UEFI PCI root
+      resources for the supported single-root q35 platform. pearBoot loads
+      DSDT/SSDT, evaluates root IDs and resources with the pinned interpreter,
+      validates producer windows and hands them to the existing PCI provider.
+- [x] Preserve independent PCI root bus ranges and segment identities; retain
+      ECAM mappings. QEMU tests an additional root and host tests cover
+      nonzero segments and MCFG start buses.
+- [x] Add bounded AML execution and validated read-only ACPI memory and
+      PCI configuration operation regions, with host tests for rejected
+      operations and execution limits.
+- [x] Resolve AML `_PRT` and interrupt links, bridge swizzling and shared
+      level-triggered IOAPIC INTx for VirtIO. QEMU disables MSI-X and verifies
+      shared block/network delivery, GPU, disk persistence and shell restart.
+- [x] Extend AML with Match, CopyObject, checked arithmetic and resource
+      concatenation, validated FADT timer reads, Timer, Sleep and Stall.
+- [x] Support device-specific PCI INTx filters and MADT ISA overrides; QEMU
+      EDU shares a line with VirtIO GPU, acknowledges events and unregisters.
+- [x] Implement opt-in fixed power-button SCI delivery; QEMU acknowledges
+      two power-button events without shutting down or losing keyboard input.
+- [x] Validate the MCFG and AML table pointers with a shared EFI memory map;
+      support legacy RSDT and hardware-reduced ACPI discovery.
+- [x] Implement read-only DataTableRegion, bounded discovery-time Load and
+      LoadTable, scalar AccessAs, bank/index fields and custom region
+      backends. Host fixtures exercise table validation, fail-closed partial
+      loads and a mock indexed device.
+- [ ] Validate nonzero PCI segments and physical firmware; complete remaining
+      AML error paths, persistent transactional namespace and field locking,
+      EC/SMBus and general OS-owned region access, GPE/Notify dispatch, link
+      programming, hotplug and interrupt remapping; see
+      `docs/VIRTUAL-DEVICES.md`.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.
 - [x] Attach VirtIO Ethernet as a BSD `ifnet`; QEMU verifies ARP resolution
@@ -232,7 +254,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       QMP tests cover real key events, Backspace, Left, Delete, Ctrl-U,
       Ctrl-C, Caps Lock and history. The console-shell launcher establishes
       a controlling tty for Bash, and inputrc maps PC editing keys.
-- [ ] Add interrupt-driven PC keyboard/mouse and the general HID input path.
+- [x] Route PC keyboard IRQ1 through IOAPIC and buffer scan codes for the
+      console thread; retain bounded polling and UART fallback.
+- [ ] Add PC mouse and the general HID input path.
 - [ ] Write virtio keyboard/pointer input support.
 - [ ] Port the pearOS desktop shell: Dock, menu bar, Control Center, Spotlight,
       Finder, Terminal, TextEdit.
@@ -240,6 +264,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Installer and first-boot experience (auto-login for the VM image).
 
 ## Phase 5 — Quality, CI and release
+
+- [x] Configure a full XNU/Darwin bootable ISO build on main and manual
+      dispatch, with QEMU payload testing and Actions artifact upload only.
+      First hosted full-build run still needs validation.
 
 - [ ] Pipeline: userspace build → kernel build → QEMU boot → desktop smoke test.
 - [ ] Reproducible-build verification in CI.

@@ -14,7 +14,7 @@ use core::fmt::Write;
 use crate::clock::Clocks;
 use crate::acpi::{
     encode_mcfg, encode_pci_root_resources, McfgAllocation, PciRootResource,
-    MCFG_ALLOCATION_SIZE, PCI_ROOT_RESOURCE_RECORD_SIZE,
+    MCFG_ALLOCATION_SIZE, PCI_ROOT_RESOURCE_RECORD_SIZE, PciIntxRoute, INTX_ROUTE_RECORD_SIZE, MAX_INTX_ROUTES,
 };
 use crate::video::Framebuffer;
 
@@ -322,6 +322,23 @@ pub fn build(
     mcfg: &[McfgAllocation],
     pci_resources: &[PciRootResource],
 ) -> Result<usize> {
+    build_with_routes(out, firmware_vendor, firmware_revision, clocks, memory_map,
+        config_tables, runtime_services, framebuffer, mcfg, pci_resources, &[])
+}
+
+pub fn build_with_routes(
+    out: &mut [u8],
+    firmware_vendor: &[u8],
+    firmware_revision: u32,
+    clocks: Clocks,
+    memory_map: &[MemoryMapEntry],
+    config_tables: &[ConfigTable],
+    runtime_services: u64,
+    framebuffer: Option<Framebuffer>,
+    mcfg: &[McfgAllocation],
+    pci_resources: &[PciRootResource],
+    routes: &[PciIntxRoute],
+) -> Result<usize> {
     let mut b = Builder::new(out);
 
     // Root: name + model + compatible = 3 properties; children chosen + efi.
@@ -334,7 +351,7 @@ pub fn build(
         "chosen",
         2 + u32::from(framebuffer.is_some())
             + u32::from(!mcfg.is_empty())
-            + u32::from(!pci_resources.is_empty()),
+            + u32::from(!pci_resources.is_empty()) + u32::from(!routes.is_empty()),
         u32::from(!memory_map.is_empty()),
     )?;
     b.prop("random-seed", &[0x5a; 64])?;
@@ -354,6 +371,14 @@ pub fn build(
         b.prop("pearOS,pci-root-resources", &encoded[..size])?;
     }
 
+    if !routes.is_empty() {
+        if routes.len() > MAX_INTX_ROUTES { return Err(Error::BufferTooSmall); }
+        let mut encoded = [0u8; INTX_ROUTE_RECORD_SIZE * MAX_INTX_ROUTES];
+        for (i, route) in routes.iter().enumerate() {
+            encoded[i*INTX_ROUTE_RECORD_SIZE..(i+1)*INTX_ROUTE_RECORD_SIZE].copy_from_slice(&route.encode());
+        }
+        b.prop("pearOS,pci-intx-routes", &encoded[..routes.len()*INTX_ROUTE_RECORD_SIZE])?;
+    }
     if !memory_map.is_empty() {
         // /chosen/memory-map/{DeviceTree,RAMDisk,Driver-*}
         // The count includes the synthetic `name` property.

@@ -34,7 +34,10 @@ The pinned fork also includes the linear GOP text-console selection
 `pear_video_console_uses_gop()` ownership query. These changes are carried
 in the submodule rather than duplicated as local patches. The PC console
 keyboard is likewise implemented in the XNU fork under `osfmk/i386`, using
-ACPI FADT detection and the existing BSD console input thread.
+ACPI FADT detection, IOAPIC IRQ1 delivery and the existing BSD console input
+thread. The same fork owns MADT source overrides, shared PCI INTx filters and
+opt-in fixed-event SCI delivery; these changes require the matching kernel
+and loader/kext build.
 
 ## Current state
 

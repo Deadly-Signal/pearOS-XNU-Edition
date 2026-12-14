@@ -26,7 +26,7 @@ on:
     - cron: "0 4 * * 1"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: darwin-userland-source
@@ -221,19 +221,3 @@ jobs:
             darwin-userland-x86_64.tar.gz
             darwin-userland-x86_64.tar.gz.sha256
           if-no-files-found: error
-
-      # A release makes the artifact usable without a login, which is what
-      # fetch-puredarwin-userland.sh needs later. Tagged by the run number so
-      # the assets of a release are never overwritten.
-      - name: Publish a release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="userland-src-$(date -u +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$tag" \
-            --repo "${{ github.repository }}" \
-            --title "Darwin userland from source ($tag)" \
-            --notes "dyld, libSystem, libobjc, libc++, libc++abi, bash, zsh and the toybox applet set, compiled from source by $(basename "$0") at PureDarwin $PUREDARWIN_REV." \
-            darwin-userland-x86_64.tar.gz darwin-userland-x86_64.tar.gz.sha256
-          echo "published $tag"
