@@ -1,0 +1,17 @@
+[package]
+name = "pear-aml"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+acpi = { path = "../../../third_party/rust-acpi" }
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = "s"

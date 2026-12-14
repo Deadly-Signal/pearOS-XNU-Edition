@@ -24,6 +24,9 @@ branch; keep this directory for what is not on the branch.
 The shared x86 external-interrupt dispatcher lives in the fork's
 `iokit/Kernel/PearPlatformExpert.cpp`. Rebuild the kernel before embedding
 the MSI-X-capable PCI and VirtIO kexts (see [BUILD-LOG](../../docs/BUILD-LOG.md)).
+The same file owns SCI/GPE masking and worker dispatch. The fork links
+`PEAR_AML_ARCHIVE` from `scripts/build-xnu.sh`; `PearAmlRuntime.inc` provides
+the XNU allocator, timer and SystemIO boundary for `src/kernel/aml`.
 
 The console mirror and video-console attach helpers are fork additions in
 `osfmk/console/serial_console.c` and `osfmk/console/video_console.c`; their

@@ -759,3 +759,17 @@ Run `cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml
 exercise 40 AML load/unload cycles across the 32-live-block limit, shared
 scopes, aliases, stale handles and rejected removal with host-owned children.
 The full AML suite also checks that pending notifications block removal.
+
+### 13. Resident AML worker on q35
+
+The XNU link now includes a freestanding Rust archive. `aml-runtime`
+copies the DSDT and SSDTs through `/chosen` and opts into deferred SCI/GPE
+dispatch. The worker validates lengths, signatures and checksums again,
+creates one namespace and registers a bounded q35 SystemIO handler.
+See [BUILDING](BUILDING.md) for the kernel and EFI build commands.
+
+`scripts/test-aml-runtime-qemu.sh` added a PCI test device behind a bridge
+and observed GPE 1 and `Notify \_SB_.PCI0.S28_.S08_ value=1`. After Bash
+started, a second insertion produced `S10_` and a second GPE completion.
+The same SCI route then acknowledged a power-button event. This exercises
+live firmware notification; binding a new driver is a separate step.

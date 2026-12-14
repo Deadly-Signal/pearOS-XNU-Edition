@@ -323,7 +323,7 @@ pub fn build(
     pci_resources: &[PciRootResource],
 ) -> Result<usize> {
     build_with_routes(out, firmware_vendor, firmware_revision, clocks, memory_map,
-        config_tables, runtime_services, framebuffer, mcfg, pci_resources, &[])
+        config_tables, runtime_services, framebuffer, mcfg, pci_resources, &[], &[])
 }
 
 pub fn build_with_routes(
@@ -338,6 +338,7 @@ pub fn build_with_routes(
     mcfg: &[McfgAllocation],
     pci_resources: &[PciRootResource],
     routes: &[PciIntxRoute],
+    aml_tables: &[u8],
 ) -> Result<usize> {
     let mut b = Builder::new(out);
 
@@ -351,10 +352,14 @@ pub fn build_with_routes(
         "chosen",
         2 + u32::from(framebuffer.is_some())
             + u32::from(!mcfg.is_empty())
-            + u32::from(!pci_resources.is_empty()) + u32::from(!routes.is_empty()),
+            + u32::from(!pci_resources.is_empty()) + u32::from(!routes.is_empty())
+            + u32::from(!aml_tables.is_empty()),
         u32::from(!memory_map.is_empty()),
     )?;
     b.prop("random-seed", &[0x5a; 64])?;
+    if !aml_tables.is_empty() {
+        b.prop("pearOS,aml-tables", aml_tables)?;
+    }
     if let Some(framebuffer) = framebuffer {
         b.prop("pearOS,framebuffer", &framebuffer.to_device_tree_bytes())?;
     }

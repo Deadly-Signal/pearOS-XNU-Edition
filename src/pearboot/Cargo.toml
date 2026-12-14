@@ -30,6 +30,8 @@ intx-routes = ["efi"]
 pci-irq-test = ["intx-routes"]
 # Opt in to the kernel fixed-event SCI service while GPE support is pending.
 fixed-sci = ["efi"]
+# Hand validated firmware AML to the kernel alongside fixed-event SCI.
+aml-runtime = ["fixed-sci"]
 
 [dependencies]
 r-efi = "=5.3.0"

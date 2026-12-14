@@ -266,11 +266,18 @@ pub fn collect_mcfg(bs: *mut efi::BootServices, config: &[ConfigTable], out: &mu
     }
 }
 
-fn discover(bs: &efi::BootServices, config: &[ConfigTable], out: &mut [acpi::PciRootResource], routes: &mut [acpi::PciIntxRoute], tsc_hz: u64)
-    -> Result<(usize, usize, usize), &'static str>
+struct Catalog<'a> {
+    fadt: &'a [u8],
+    dsdt: &'a [u8],
+    ssdts: Vec<&'a [u8]>,
+    mcfg_table: Option<&'a [u8]>,
+    extra_tables: Vec<&'a [u8]>,
+}
+
+fn catalog<'a>(map: &'a FirmwareMap, config: &[ConfigTable], pci: bool)
+    -> Result<Catalog<'a>, &'static str>
 {
-    let map = FirmwareMap::new(bs)?;
-    let (root, extended) = root_table(&map, config)?;
+    let (root, extended) = root_table(map, config)?;
     let entries = acpi::root_entry_count(root, extended).map_err(|_| "invalid ACPI root")?;
     if entries > 256 { return Err("too many ACPI tables"); }
     let mut fadt = None;
@@ -287,6 +294,7 @@ fn discover(bs: &efi::BootServices, config: &[ConfigTable], out: &mut [acpi::Pci
                 fadt = Some(map.table(address)?);
             }
             b"SSDT" => ssdts.push(map.table(address)?),
+            _ if !pci => continue,
             b"MCFG" => {
                 if mcfg_table.is_some() { return Err("duplicate MCFG"); }
                 mcfg_table = Some(map.table(address)?);
@@ -301,6 +309,30 @@ fn discover(bs: &efi::BootServices, config: &[ConfigTable], out: &mut [acpi::Pci
     let fadt = fadt.ok_or("missing FADT")?;
     let dsdt_address = acpi::fadt_dsdt_address(fadt).map_err(|_| "invalid DSDT pointer")?;
     let dsdt = map.table(dsdt_address)?;
+    Ok(Catalog { fadt, dsdt, ssdts, mcfg_table, extra_tables })
+}
+
+// Fields drop in declaration order: release the bytes before disabling EFI
+// allocation. The caller drops the snapshot immediately after building /chosen.
+pub struct Snapshot {
+    pub bytes: Vec<u8>,
+    _scope: PoolScope,
+}
+
+pub fn snapshot(bs: *mut efi::BootServices, config: &[ConfigTable]) -> Result<Snapshot, &'static str> {
+    SERVICES.store(bs, Ordering::Relaxed);
+    let scope = PoolScope;
+    let map = FirmwareMap::new(unsafe { &*bs })?;
+    let tables = catalog(&map, config, false)?;
+    let bytes = aml_resources::snapshot_tables(tables.dsdt, &tables.ssdts)?;
+    Ok(Snapshot { bytes, _scope: scope })
+}
+
+fn discover(bs: &efi::BootServices, config: &[ConfigTable], out: &mut [acpi::PciRootResource], routes: &mut [acpi::PciIntxRoute], tsc_hz: u64)
+    -> Result<(usize, usize, usize), &'static str>
+{
+    let map = FirmwareMap::new(bs)?;
+    let Catalog { fadt, dsdt, ssdts, mcfg_table, extra_tables } = catalog(&map, config, true)?;
     let mut mcfg = vec![acpi::McfgAllocation { base: 0, segment: 0, start_bus: 0, end_bus: 0 }; 256];
     let n = match mcfg_table {
         Some(table) => parse_firmware_mcfg(&map, table, &mut mcfg)?,

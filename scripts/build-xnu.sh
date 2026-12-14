@@ -73,8 +73,16 @@ if [ ! -f "$XNU_FAKEROOT/usr/local/lib/kernel/libfirehose_kernel.a" ]; then
     exit 1
 fi
 
+# Build core/alloc for the kernel ABI (no red zone or SIMD). Reusing the
+# userspace Darwin stdlib here would corrupt interrupted thread state.
+AML_DIR=$ROOT/src/kernel/aml
+AML_TARGET=$ROOT/build/kernel-aml
+cargo +nightly build --locked --release -Zbuild-std=core,alloc -Zjson-target-spec \
+    --manifest-path "$AML_DIR/Cargo.toml" --target "$AML_DIR/x86_64-pear-kernel.json" \
+    --target-dir "$AML_TARGET" --jobs "$JOBS"
 echo "==> xnu $KERNEL_CONFIGS X86_64 (LTO=$BUILD_LTO, jobs=$JOBS)"
 make -C "$ROOT/xnu" build \
+    PEAR_AML_ARCHIVE="$AML_TARGET/x86_64-pear-kernel/release/libpear_aml.a" \
     OBJROOT="$OBJROOT" \
     SYMROOT="$SYMROOT" \
     DSTROOT="$DSTROOT" \

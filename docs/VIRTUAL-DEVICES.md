@@ -181,15 +181,21 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      not sleep or re-enter interrupt registration. The ISA API resolves MADT
      source overrides; the PS/2 console exercises IRQ1. The opt-in fixed SCI
      service acknowledges PM1 power-button events on its own vector and logs
-     them from a worker thread. It does not implement shutdown or AML GPE
-     dispatch. With UEFI windows available, `PEARBOOT_FEATURES=intx-routes`
+     them from a worker thread. `aml-runtime` additionally passes full
+     checksummed DSDT/SSDT data in `/chosen/pearOS,aml-tables`. The SCI
+     worker owns a persistent Rust interpreter. The filter masks active GPEs
+     and acknowledges edge events before evaluation. The worker acknowledges
+     level events afterward and only re-enables successful sources. The q35
+     SystemIO handler permits 32-bit reads of PCIU/PCID and writes to BNUM;
+     other hardware access is denied. QEMU exercises `_E01` and Notify on
+     insertion. With UEFI windows available, `PEARBOOT_FEATURES=intx-routes`
      opts into AML route discovery; `force-aml` tests AML windows and routes
      together. The interpreter can run `_Lxx`, `_Exx` and `_Qxx`, queue
      Notify, and coordinate `_EJ0`/`_STA` with a host quiesce/rescan callback.
      `program_link` checks a single IRQ descriptor against `_PRS`, invokes
      `_SRS`, verifies `_CRS` and attempts restoration on failure. These paths
-     have host tests; XNU still needs a resident interpreter, SCI/GPE worker
-     integration and live driver removal/rescan. The DMAR reader validates
+     have host tests; XNU still needs EC queries, link policy and live driver
+     removal/rescan in response to Notify. The DMAR reader validates
      remapping unit and IOAPIC paths but does not enable VT-d.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy

@@ -1,0 +1,21 @@
+{
+  "arch": "x86_64",
+  "llvm-target": "x86_64-apple-macosx",
+  "os": "macos",
+  "vendor": "apple",
+  "is-like-darwin": true,
+  "binary-format": "mach-o",
+  "archive-format": "darwin",
+  "linker-flavor": "darwin-cc",
+  "linker-is-gnu": false,
+  "target-pointer-width": 64,
+  "data-layout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+  "cpu": "x86-64",
+  "rustc-abi": "softfloat",
+  "features": "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float",
+  "frame-pointer": "always",
+  "max-atomic-width": 64,
+  "disable-redzone": true,
+  "panic-strategy": "abort",
+  "eh-frame-header": false
+}

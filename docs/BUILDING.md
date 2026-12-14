@@ -81,11 +81,17 @@ build/xnu/fakeroot/
 
 ## 4. Kernel
 
+The kernel links a freestanding Rust AML interpreter. Install the sources
+for `core` and `alloc` before running the wrapper:
+
 ```sh
+rustup toolchain install nightly --profile minimal --component rust-src
 ./scripts/build-xnu.sh --jobs 2
 ```
 
-which is equivalent to:
+The wrapper builds `src/kernel/aml` with the Mach-O soft-float kernel target
+(no red zone or SIMD), then passes its archive to XNU. To rerun just the
+kernel make step after building that archive:
 
 ```sh
 cd xnu
@@ -94,6 +100,7 @@ export OBJROOT=$PWD/../build/xnu/obj \
        SYMROOT=$PWD/../build/xnu/sym \
        DSTROOT=$PWD/../build/xnu/fakeroot
 make -j2 build \
+    PEAR_AML_ARCHIVE="$PWD/../build/kernel-aml/x86_64-pear-kernel/release/libpear_aml.a" \
     ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT \
     MACHINE_CONFIGS=NONE \
     ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=x86_64 \
@@ -158,10 +165,9 @@ The loader is a cargo subproject under `src/pearboot`; see
 [PEARBOOT.md](PEARBOOT.md) for the design. It embeds the kernel Mach-O and the
 kext bundles from step 6, so build those first.
 
-Install nightly Rust alongside stable for pearBoot's AML interpreter:
+Add the UEFI target to the nightly Rust installation from step 4:
 
 ```sh
-rustup toolchain install nightly --profile minimal
 rustup target add --toolchain nightly x86_64-unknown-uefi
 ```
 
@@ -245,6 +251,19 @@ python3 scripts/test-ps2-keyboard-qemu.py \
 
 The SCI test acknowledges two QMP power-button events; it deliberately does
 not shut down the guest. The test kext is excluded from normal images.
+
+For the q35 resident interpreter, build the kernel from step 4, stage the
+Darwin shell ramdisk, then enable the AML handoff and run the GPE test:
+
+```sh
+PEARBOOT_FEATURES=aml-runtime,intx-routes ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-runtime.efi
+./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-runtime.efi
+```
+
+QMP adds two endpoints on a conventional PCI bridge. The test requires a
+distinct firmware Device Check notification for each, plus fixed SCI delivery.
+
 The forced-AML regression can additionally inject self-checking ACPI tables
 with `--aml-fixtures` to exercise the real firmware catalog and definition
 block loading, without installing an ASL compiler:

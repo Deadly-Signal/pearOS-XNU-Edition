@@ -45,8 +45,8 @@ jobs:
         with:
           targets: x86_64-apple-darwin
 
-      - name: Install nightly Rust for pearBoot
-        run: rustup toolchain install nightly --profile minimal --target x86_64-unknown-uefi
+      - name: Install nightly Rust for pearBoot and kernel AML
+        run: rustup toolchain install nightly --profile minimal --component rust-src --target x86_64-unknown-uefi
 
       - name: Install Nix for the open-source Darwin runtime
         uses: cachix/install-nix-action@v31
@@ -94,6 +94,12 @@ jobs:
 
       - name: Test the embedded Darwin payload in QEMU
         run: ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+
+      - name: Exercise resident AML and deferred GPE dispatch
+        run: |
+          PEARBOOT_FEATURES=aml-runtime,intx-routes ./scripts/build-pearboot.sh \
+            --output build/pearboot/pearboot-runtime.efi
+          ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-runtime.efi --timeout 240
 
       - name: Upload bootable ISO
         uses: actions/upload-artifact@v4

@@ -42,7 +42,13 @@ const FSB_FREQUENCY: u64 = 100_000_000;
 /// framebuffer; with no such framebuffer, serial and the VirtIO GPU remain.
 /// pear_ps2_keyboard=1 enables the independent PC console keyboard when
 /// firmware ACPI advertises an i8042 controller.
-const CMDLINE: &[u8] = if cfg!(feature = "fixed-sci") {
+const CMDLINE: &[u8] = if cfg!(feature = "aml-runtime") {
+    if PEARBOOT_RAMDISK.is_empty() {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1"
+    } else {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 rd=md0"
+    }
+} else if cfg!(feature = "fixed-sci") {
     if PEARBOOT_RAMDISK.is_empty() {
         b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1"
     } else {
@@ -1206,10 +1212,21 @@ fn try_load(
         initial_tsc,
     };
 
-    // The memory-map entries carry physical addresses, so they can only be
-    // built once the image run is reserved. Plan with the tree's fixed maximum
-    // capacity instead, so adding entries later cannot change the layout.
-    let devtree_capacity = DEVICE_TREE_MAX as u64;
+    // Snapshot independently of the PCI discovery path, including on OVMF
+    // systems that supply all PCI windows through EFI Configuration().
+    let snapshot = if cfg!(feature = "aml-runtime") {
+        Some(aml::snapshot(bs, &tables[..ntables]).map_err(|reason| {
+            console.puts("pearboot: AML snapshot failed: ");
+            console.puts(reason);
+            console.puts("\n");
+            efi::Status::LOAD_ERROR
+        })?)
+    } else { None };
+    let aml_tables = snapshot.as_ref().map_or(&[][..], |s| s.bytes.as_slice());
+    // Add the property name, length and aligned data to the base tree budget.
+    let devtree_capacity = DEVICE_TREE_MAX as u64 + if snapshot.is_some() {
+        36 + aml_tables.len().next_multiple_of(4) as u64
+    } else { 0 };
 
     let layout = plan::plan(
         &macho,
@@ -1305,8 +1322,10 @@ fn try_load(
         &mcfg_allocations[..n_mcfg],
         &pci_root_resources[..n_pci_resources],
         &routes[..n_routes],
+        aml_tables,
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
+    drop(snapshot);
     if dt as u64 > devtree_capacity {
         console.puts("pearboot: device tree overflowed its reservation\n");
         return Err(efi::Status::LOAD_ERROR);

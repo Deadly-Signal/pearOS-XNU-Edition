@@ -402,6 +402,18 @@ fn devtree_publishes_gop_framebuffer() {
 }
 
 #[test]
+fn devtree_preserves_large_unaligned_aml_property() {
+    let tables = vec![0x5a; 16385];
+    let mut buf = vec![0; 32768];
+    let len = devtree::build_with_routes(&mut buf, b"OVMF\0", 0, Clocks::default(),
+        &[], &[], 0, None, &[], &[], &[], &tables).unwrap();
+    let tree = &buf[..len];
+    let chosen = find_child(tree, 0, "chosen").unwrap();
+    assert_eq!(property_value(tree, chosen, "pearOS,aml-tables"), Some(tables.as_slice()));
+    assert!(find_child(tree, 0, "efi").is_some());
+}
+
+#[test]
 fn devtree_publishes_mcfg_allocations() {
     let allocation = McfgAllocation {
         base: 0xe000_0000,
@@ -425,6 +437,7 @@ fn devtree_publishes_mcfg_allocations() {
     .expect("build");
     let tree = &buf[..len];
     let chosen = find_child(tree, 0, "chosen").expect("/chosen");
+    assert!(property_value(tree, chosen, "pearOS,aml-tables").is_none());
     let property = property_value(tree, chosen, "pearOS,pci-mcfg").unwrap();
     assert_eq!(property.len(), MCFG_ALLOCATION_SIZE);
     assert_eq!(

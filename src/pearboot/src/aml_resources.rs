@@ -11,6 +11,18 @@ use ::acpi::{
 };
 use crate::acpi;
 
+/// Preserve SDT headers: their length fields delimit the unpadded stream.
+pub fn snapshot_tables(dsdt: &[u8], ssdts: &[&[u8]]) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    for (index, table) in core::iter::once(dsdt).chain(ssdts.iter().copied()).enumerate() {
+        let signature = if index == 0 { b"DSDT" } else { b"SSDT" };
+        let length = acpi::validate_sdt(table, signature).map_err(|_| "invalid AML table")?;
+        bytes.try_reserve(length).map_err(|_| "cannot allocate AML snapshot")?;
+        bytes.extend_from_slice(&table[..length]);
+    }
+    Ok(bytes)
+}
+
 /// Read-only access to validated firmware memory and PCI configuration.
 pub trait FirmwareReads {
     fn memory(&self, address: usize, width: usize) -> Option<u64>;
@@ -483,6 +495,19 @@ mod tests {
         bytes.extend_from_slice(aml);
         checksum(&mut bytes);
         bytes
+    }
+
+    #[test]
+    fn snapshot_preserves_full_tables_in_firmware_order() {
+        let dsdt = table(b"DSDT", &[1]);
+        let first = table(b"SSDT", &[2, 3]);
+        let mut last = table(b"SSDT", &[4]);
+        assert_eq!(snapshot_tables(&dsdt, &[&first, &last]).unwrap(),
+            [dsdt.as_slice(), &first, &last].concat());
+        assert!(snapshot_tables(&first, &[]).is_err());
+        assert!(snapshot_tables(&dsdt, &[&dsdt]).is_err());
+        last[36] ^= 1;
+        assert!(snapshot_tables(&dsdt, &[&first, &last]).is_err());
     }
 
     fn checksum(bytes: &mut [u8]) {
