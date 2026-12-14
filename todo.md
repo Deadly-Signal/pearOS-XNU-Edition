@@ -219,8 +219,11 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Port Apple's IOGraphicsFamily (`IOFramebuffer`) so WindowServer/SkyLight
       can use the display, or add a userspace `PearFramebuffer` IOUserClient
       for the pearOS display server.
-- [ ] Extend the QEMU standard VGA driver (linear-mode painting is QEMU-tested
-      with a pixel-level screendump assertion) with the same display contract;
+- [ ] Verify the default standard VGA GOP text console end to end in QEMU:
+      buffered kernel messages, subsequent console output, and shell prompt
+      visible in screendumps, with serial input still working. The shell tests
+      assert XNU glyphs instead of the previous test pattern.
+- [ ] Extend the QEMU standard VGA driver with the display service contract;
       keep it separate from the long-term VirtIO GPU display interface.
 - [x] Add RAMFB support through `fw_cfg` and its DMA setup; QEMU verifies the
       published scanout pixels.

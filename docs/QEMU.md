@@ -110,9 +110,21 @@ Notes:
 - QEMU/TCG does not implement `MSR_PLATFORM_INFO`'s bus ratio, so a kernel patch
   (`patches/xnu/...-tsc-granularity`) falls back to a granularity of 1 when it
   reads zero.
-- pearBoot boots with `serial=1`; without it XNU switches its console to a
-  graphical console after `PE_init_printf` and the remaining boot log (including
-  panics) is lost on a headless machine.
+- pearBoot boots with `serial=3 pear_gop_console=1`. Serial remains the input
+  and output tty; XNU also acquires a validated linear GOP framebuffer as
+  text, replays buffered kernel messages, and mirrors the console stream.
+  With no usable GOP, the serial path and VirtIO-only console remain available.
+  For a visible standard VGA boot, use a window instead of `-nographic`:
+
+  ```sh
+  qemu-system-x86_64 -M q35 -cpu Haswell -m 2G -smp 2 -vga std \
+      -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+      -cdrom build/pearos-x86_64.iso -serial stdio -monitor none
+  ```
+
+  The QEMU window displays the kernel and shell console; type commands in the
+  serial terminal until a graphical keyboard driver is available. Early
+  messages emitted exclusively to the UART may not appear on the display.
 - Spacebar/Ansi escapes in the log come from OVMF's text console; the script
   strips them.
 

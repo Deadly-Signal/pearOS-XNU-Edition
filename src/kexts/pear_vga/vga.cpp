@@ -2,14 +2,12 @@
  *
  * QEMU standard VGA (1234:1111) linear-framebuffer driver.
  *
- * This drives the real display path: it programs the Bochs DispiInterface into a
- * 32-bit 1280x800 linear mode and paints solid bands plus a positioning marker
- * into the framebuffer BAR. The QEMU test reads the display back with the
- * monitor's `screendump` command, so the assertion is about actual scanout
- * pixels rather than a log line.
+ * The kernel's native video console owns the firmware GOP framebuffer.
+ * Normal matching must leave the firmware mode and its pixels untouched.
+ * The old Bochs DispiInterface paint test is retained only for an explicit
+ * diagnostic boot (pear_vga_test=1, with the GOP text console disabled).
  *
- * Text mode and mode validation beyond what this driver needs are left to a
- * future IOFramebuffer adapter.
+ * A future IOFramebuffer adapter will provide a full display contract.
  */
 #include <libkern/libkern.h>
 #include <IOKit/IODeviceMemory.h>
@@ -19,6 +17,11 @@
 #include <string.h>
 
 #define super IOService
+
+extern "C" {
+bool pear_video_console_uses_gop(void);
+boolean_t PE_parse_boot_argn(const char *name, void *value, int size);
+}
 
 /* Bochs DispiInterface register indices. */
 enum : uint16_t {
@@ -179,14 +182,6 @@ PearVGA::start(IOService *provider)
 		IOLog("PearVGA: validated framebuffer BAR is unavailable\n");
 		return false;
 	}
-	fFramebufferMap = provider->mapDeviceMemoryWithIndex(
-	    framebufferIndex->unsigned32BitValue(), kIOMapDefaultCache);
-	if (!fFramebufferMap || !fFramebufferMap->getVirtualAddress()) {
-		IOLog("PearVGA: could not map the framebuffer BAR\n");
-		return false;
-	}
-	fFramebuffer = (volatile uint32_t *)fFramebufferMap->getVirtualAddress();
-
 	/*
 	 * Enable I/O and memory decode through the PCI owner (bits 0 and 1). The
 	 * scanner deliberately leaves bus mastering off, and a display adapter never
@@ -209,6 +204,35 @@ PearVGA::start(IOService *provider)
 		return false;
 	}
 
+	/*
+	 * XNU has already mapped and acquired GOP. Do not reset the mode,
+	 * clear the pixels or create an alias mapping over its framebuffer.
+	 */
+	if (pear_video_console_uses_gop()) {
+		IOLog("PearVGA: preserving firmware text console\n");
+		registerService();
+		return true;
+	}
+
+	unsigned int paintTest = 0;
+	if (!PE_parse_boot_argn("pear_vga_test", &paintTest, sizeof(paintTest)) ||
+	    paintTest == 0) {
+		IOLog("PearVGA: no GOP text console; leaving firmware mode unchanged\n");
+		registerService();
+		return true;
+	}
+
+	fFramebufferMap = provider->mapDeviceMemoryWithIndex(
+	    framebufferIndex->unsigned32BitValue(), kIOMapDefaultCache);
+	if (!fFramebufferMap || !fFramebufferMap->getVirtualAddress()) {
+		IOLog("PearVGA: could not map the framebuffer BAR\n");
+		return false;
+	}
+	fFramebuffer = (volatile uint32_t *)fFramebufferMap->getVirtualAddress();
+	if (fFramebufferMap->getLength() < (uint64_t)kWidth * kHeight * 4) {
+		IOLog("PearVGA: framebuffer BAR is too small for the diagnostic mode\n");
+		return false;
+	}
 	if (!enableLinearMode()) {
 		return false;
 	}

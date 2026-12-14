@@ -75,6 +75,15 @@ mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$OVMF_VARS" "$WORK/vars.fd"
 SOCKET=$WORK/serial.sock
+VGA_QMP_PORT=$(python3 - <<'PY'
+import socket
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    print(sock.getsockname()[1])
+PY
+)
+VGA_SCREENSHOT=$WORK/screen.ppm
+export ROOT VGA_QMP_PORT VGA_SCREENSHOT
 
 echo "==> shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
@@ -86,7 +95,8 @@ qemu-system-x86_64 \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \
-    -display none -monitor none \
+    -vga std -display none -monitor none \
+    -qmp "tcp:127.0.0.1:$VGA_QMP_PORT,server=on,wait=off" \
     -serial "unix:$SOCKET,server=on,wait=off" \
     -no-reboot -no-shutdown \
     >"$WORK/qemu.out" 2>&1 &
@@ -130,6 +140,16 @@ proc wait_for {pattern message} {
         -re $pattern {}
         timeout { fail $message }
     }
+}
+
+# Check the standard VGA display before the bootstrap shell takes over.
+wait_for {pearOS: GOP text console enabled} "XNU did not acquire the GOP console"
+if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
+    $env(VGA_QMP_PORT) "$env(VGA_SCREENSHOT).boot.ppm" \
+    --expect-any {pearOS: GOP text console enabled} \
+    --expect-any {pearos-pci:} --expect-any {Darwin Kernel Version} \
+    --expect-any {PearVGA:} >@ stdout 2>@ stderr} message]} {
+    fail "kernel text missing from VGA scanout: $message"
 }
 
 # 1. The kernel reaches userspace: pearinit prints its banner.
@@ -189,6 +209,16 @@ wait_for {pearinit: shell exited, raw status 0 \(signal 0\)} \
 wait_for {pearOS bootstrap shell \(pearsh\)} "init did not restart the shell"
 wait_for {/ # } "restarted shell has no prompt"
 
+# pearsh's real prompt and builtin output must also reach the VGA pixels.
+send "help\r"
+wait_for {pearOS bootstrap shell} "help produced no output"
+wait_for {/ # } "no prompt after help"
+if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
+    $env(VGA_QMP_PORT) $env(VGA_SCREENSHOT) \
+    --expect-text {pearOS bootstrap shell} --expect-text {/ #} \
+    >@ stdout 2>@ stderr} message]} {
+    fail "bootstrap shell missing from VGA scanout: $message"
+}
 puts "PASS: kernel -> pearinit -> pearsh -> builtins -> exec -> restart"
 exit 0
 EXPECT

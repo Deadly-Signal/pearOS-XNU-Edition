@@ -29,6 +29,10 @@ The console mirror and video-console attach helpers are fork additions in
 `osfmk/console/serial_console.c` and `osfmk/console/video_console.c`; their
 symbols are exported through `config/IOKit.exports` because KXLD only permits
 third-party kexts to depend on Apple's public KPI interfaces.
+The pinned fork also includes the linear GOP text-console selection
+(`pear_gop_console=1`) and the exported
+`pear_video_console_uses_gop()` ownership query. These changes are carried
+in the submodule rather than duplicated as local patches.
 
 ## Current state
 

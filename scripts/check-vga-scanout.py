@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Verify the pearOS VGA driver's painted scanout through QEMU QMP.
+"""Assert real XNU text on a QEMU VGA scanout, not just non-black pixels.
 
-The VGA kext paints a white marker at (64,64) and three solid bands. This tool
-asks QEMU for a `screendump` and checks those exact pixels, so a regression in
-the driver's mode programming or framebuffer writes fails the boot test loudly
-instead of only showing up on a screen nobody looks at.
+Use the pinned kernel's 8x16 ISO font and recognize its monochrome glyphs in
+a QMP screendump. A firmware splash or old test pattern cannot satisfy this.
 """
+import argparse
 import json
+from pathlib import Path
+import re
 import socket
 import sys
+import time
 
-EXPECTED = (1280, 800)
-# Sampled away from the marker block so each band is unambiguous.
-CHECKS = {
-    (80, 80): (255, 255, 255),   # white marker
-    (10, 10): (32, 32, 32),      # top band 0x00202020
-    (640, 400): (64, 128, 64),   # middle band 0x00408040
-    (640, 700): (32, 64, 128),   # bottom band 0x00204080
-}
+FONT = Path(__file__).resolve().parents[1] / "xnu/osfmk/console/iso_font.c"
+CELL_WIDTH = 8
+CELL_HEIGHT = 16
+THRESHOLD = bytes([0] * 128 + [1] * 128)
 
 
 def qmp_execute(sock, replies, command, arguments=None):
@@ -59,46 +57,100 @@ def qmp_check(port, path, block_drive):
 
 def parse_ppm(path):
     """Return (width, height, pixel bytes) for a binary PPM."""
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     fields, index = [], 0
     while len(fields) < 4:
-        while data[index:index + 1].isspace():
+        while index < len(data) and data[index:index + 1].isspace():
             index += 1
+        if index >= len(data):
+            raise ValueError("truncated PPM header")
         if data[index:index + 1] == b"#":
-            while data[index:index + 1] not in (b"\n", b""):
-                index += 1
+            end = data.find(b"\n", index)
+            if end == -1:
+                raise ValueError("unterminated PPM comment")
+            index = end + 1
             continue
         end = index
-        while not data[end:end + 1].isspace():
+        while end < len(data) and not data[end:end + 1].isspace():
             end += 1
         fields.append(data[index:end])
         index = end
-    index += 1
-    magic, width, height, _ = fields
-    if magic != b"P6":
-        sys.exit("VGA screendump is not a binary PPM: %r" % magic)
-    return int(width), int(height), data[index:]
+    magic, width, height, maximum = fields
+    width, height = int(width), int(height)
+    pixels = data[index + 1:]
+    if (magic != b"P6" or maximum != b"255" or width <= 0 or height <= 0
+            or len(pixels) != width * height * 3):
+        raise ValueError("invalid VGA PPM geometry or pixel payload")
+    return width, height, pixels
+
+
+def load_font(path):
+    """Read the font actually compiled into the pinned XNU kernel."""
+    source = Path(path).read_text(encoding="utf-8")
+    body = source.split("iso_font[256 * 16] = {", 1)[1].split("};", 1)[0]
+    raw = bytes(int(v, 16) for v in re.findall(r"0x([0-9a-fA-F]{2})\b", body))
+    if len(raw) != 256 * CELL_HEIGHT:
+        raise ValueError("unexpected XNU ISO font size")
+    return [raw[i:i + CELL_HEIGHT] for i in range(0, len(raw), CELL_HEIGHT)]
+
+
+def glyph_rows(width, height, pixels):
+    """Read 8x16 cells using the LSB-first bit order of vc_render_char."""
+    # XNU's normal text is monochrome. Check both polarities below.
+    binary = pixels[::3].translate(THRESHOLD)
+    rows = []
+    for y in range(0, height - CELL_HEIGHT + 1, CELL_HEIGHT):
+        cells = []
+        for x in range(0, width - CELL_WIDTH + 1, CELL_WIDTH):
+            cells.append(bytes(
+                sum(binary[(y + dy) * width + x + dx] << dx
+                    for dx in range(CELL_WIDTH))
+                for dy in range(CELL_HEIGHT)
+            ))
+        rows.append(cells)
+    return rows
+
+
+def contains_text(rows, font, text):
+    expected = [font[ord(c)] for c in text]
+    inverse = [bytes(value ^ 255 for value in glyph) for glyph in expected]
+    for row in rows:
+        for x in range(len(row) - len(expected) + 1):
+            if row[x:x + len(expected)] in (expected, inverse):
+                return True
+    return False
 
 
 def main():
-    if len(sys.argv) not in (3, 4):
-        sys.exit("usage: check-vga-scanout.py QMP-PORT SCREENSHOT [BLOCK-DRIVE]")
-    port = int(sys.argv[1])
-    path = sys.argv[2]
-    qmp_check(port, path, sys.argv[3] if len(sys.argv) == 4 else None)
-    width, height, pixels = parse_ppm(path)
-    if (width, height) != EXPECTED:
-        sys.exit("VGA scanout is %dx%d, expected %dx%d" %
-                 (width, height, EXPECTED[0], EXPECTED[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("qmp_port", type=int)
+    parser.add_argument("screenshot")
+    parser.add_argument("block_drive", nargs="?")
+    parser.add_argument("--expect-text", action="append", default=[],
+                        help="text that must appear (repeat for multiple)")
+    parser.add_argument("--expect-any", action="append", default=[],
+                        help="at least one of these strings must appear")
+    parser.add_argument("--font", type=Path, default=FONT)
+    args = parser.parse_args()
+    wanted = args.expect_text + args.expect_any
+    if not wanted or any(not text or not text.isascii() for text in wanted):
+        parser.error("supply non-empty ASCII --expect-text or --expect-any")
+    font = load_font(args.font)
 
-    for (x, y), expected in CHECKS.items():
-        offset = (y * width + x) * 3
-        actual = tuple(pixels[offset:offset + 3])
-        if actual != expected:
-            sys.exit("VGA pixel (%d,%d) is %s, expected %s" %
-                     (x, y, actual, expected))
-    print("PASS: VGA scanout %dx%d matches the driver's painted pattern" %
-          (width, height))
+    # The serial byte may reach the host before the video mirror paints it.
+    deadline = time.monotonic() + 5
+    while True:
+        qmp_check(args.qmp_port, args.screenshot, args.block_drive)
+        width, height, pixels = parse_ppm(args.screenshot)
+        rows = glyph_rows(width, height, pixels)
+        found = {text for text in wanted if contains_text(rows, font, text)}
+        if all(text in found for text in args.expect_text) and (
+                not args.expect_any or any(text in found for text in args.expect_any)):
+            print(f"PASS: VGA text at {width}x{height}: {', '.join(sorted(found))}")
+            return
+        if time.monotonic() >= deadline:
+            sys.exit(f"FAIL: VGA scanout missing expected text; found {sorted(found)!r}")
+        time.sleep(0.1)
 
 
 if __name__ == "__main__":

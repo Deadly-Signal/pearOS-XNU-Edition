@@ -143,9 +143,10 @@ if [ ! -s "$NET_PORT_FILE" ]; then
 fi
 NET_PORT=$(cat "$NET_PORT_FILE")
 
-# QEMU QMP endpoint used to read the VGA scanout back after the driver paints it.
+# QEMU QMP endpoint used to verify actual VGA console glyphs.
 VGA_QMP_PORT=${VGA_QMP_PORT:-5599}
 VGA_SCREENSHOT=$WORK/screen.ppm
+export ROOT VGA_QMP_PORT VGA_SCREENSHOT
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
@@ -266,6 +267,17 @@ wait_for_text {pearboot: MCFG ECAM base} \
     "pearBoot did not discover a valid ACPI MCFG table"
 wait_for_text {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
+wait_for_text {pearOS: GOP text console enabled} \
+    "XNU did not acquire the GOP text console"
+# Check real kernel glyphs, not the UEFI screen or serial output alone.
+if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
+    $env(VGA_QMP_PORT) "$env(VGA_SCREENSHOT).boot.ppm" \
+    --expect-any {pearOS: GOP text console enabled} \
+    --expect-any {pearos-pci:} --expect-any {Darwin Kernel Version} \
+    --expect-any {PearVGA:} --expect-any {PearVirtIO} \
+    >@ stdout 2>@ stderr} message]} {
+    fail "kernel text missing from VGA scanout: $message"
+}
 wait_for_text {pearos-pci: validated } \
     "PearPCIScan did not validate pearBoot's PCI root-bridge resources"
 wait_for_text { PCI root resource windows} \
@@ -326,14 +338,12 @@ wait_for_text {PearVirtIOGpu: framebuffer service published} \
     "the VirtIO GPU did not publish its display service"
 wait_for_text {PearFBTest: service reports } \
     "a display client could not describe the framebuffer service"
-wait_for_text {PearVirtIOGpu: kernel console mirrored to the scanout} \
-    "the kernel text console was not attached to the scanout"
+wait_for_text {PearVirtIOGpu: keeping the firmware text console} \
+    "the secondary GPU took over the primary VGA text console"
 wait_for_text {PearVirtIOGpu: mode change active 1024x768} \
     "the display service did not switch the scanout mode"
-wait_for_text {PearFBTest: console text present, } \
-    "the display client could not read console text back from the scanout"
-wait_for_text {PearFBTest: mode 1024x768 painted, checksum } \
-    "the display client could not paint through the mapped scanout"
+wait_for_text {PearFBTest: secondary display mapping verified} \
+    "the secondary display did not expose its mapped framebuffer"
 wait_for_text {PearFBTest: framebuffer service verified} \
     "the display client could not read its pixels back"
 # Route programming alone does not prove delivery. Each marker follows both
@@ -342,10 +352,8 @@ wait_for_text {PearVirtIOGpu: MSI-X control completion} \
     "the GPU control queue did not complete through MSI-X"
 wait_for_text {PearVirtIOBlock: MSI-X completion type=0} \
     "the first VirtIO disk read did not complete through MSI-X"
-wait_for_text {PearVGA: linear mode 1280x800 x32 enabled} \
-    "the QEMU standard VGA did not enter linear framebuffer mode"
-wait_for_text {PearVGA: framebuffer painted 1280x800} \
-    "the VGA driver did not paint the framebuffer"
+wait_for_text {PearVGA: preserving firmware text console} \
+    "the VGA driver did not preserve the GOP console"
 wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for_text {launchd: started the job com.apple.console-shell} \
@@ -466,6 +474,9 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
         "shell stopped after cfprefsd startup" {preferences daemon up}
 }
 
+# Split the marker in the command so echoed input cannot produce it.
+run_shell {printf '%s%s\n' PEAR_VGA_ SHELL_OK} \
+    "the shell did not print the VGA regression marker" {PEAR_VGA_SHELL_OK}
 puts "DONE"
 exit 0
 EXPECT
@@ -478,7 +489,8 @@ fi
 
 # The shell assertions above end with DONE. The display check runs afterwards
 # from the host side because it needs QEMU's QMP monitor, not the serial line.
-python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT" vd0
+python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT" vd0 \
+    --expect-text PEAR_VGA_SHELL_OK --expect-text bash-
 
 # QEMU must close the disposable backing file before the host checks persistence.
 stop_vm

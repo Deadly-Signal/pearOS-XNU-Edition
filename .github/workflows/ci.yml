@@ -155,5 +155,7 @@ jobs:
         run: |
           bash -n scripts/build-kexts.sh
           bash -n scripts/test-darwin-shell-qemu.sh
+          bash -n scripts/test-shell-qemu.sh
           bash -n scripts/test-virtio-gpu-qemu.sh
-          python3 -m py_compile scripts/check-virtio-gpu-scanout.py
+          python3 -m py_compile scripts/check-virtio-gpu-scanout.py scripts/check-vga-scanout.py
+          python3 -m unittest discover -s tests -p test_vga_scanout.py

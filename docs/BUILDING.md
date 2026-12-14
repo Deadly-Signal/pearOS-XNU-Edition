@@ -132,7 +132,9 @@ This produces `PearPCIScan`, `PearVirtIO` (network and storage),
 `build/kexts/IOStorageFamily.kext` (vendored Apple storage family) and
 `build/kexts/ext4.kext` (vendored PureDarwin ext4). Each is an
 `MH_KEXT_BUNDLE` whose undefined symbols KXLD resolves against the running
-kernel. The IOStorageFamily `Info.plist` is unifdef'd and gets the pearOS
+kernel. The GOP text-console mirror and display ownership query require the
+matching pinned XNU commit; rebuild the kernel and all kexts before embedding
+an updated loader. The IOStorageFamily `Info.plist` is unifdef'd and gets the pearOS
 `PearIOStorageBootstrap` anchor at build time; the vendored sources are not
 edited. Requires the kernel build (step 4) for `EXPORT_HDRS`.
 
@@ -169,7 +171,20 @@ Test the pure core and build the loader:
 ./scripts/build-pearboot.sh
 ```
 
-`scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi`. To build it
+`scripts/build-pearboot.sh` writes `build/pearboot/pearboot.efi`. Rebuild the ISO
+after changing the kernel, loader or display drivers:
+
+```sh
+./scripts/build-pearos-iso.py
+```
+
+To validate the text console on the bootstrap root image, run
+`./scripts/test-shell-qemu.sh`. On a staged Darwin userland image, run
+`./scripts/test-darwin-shell-qemu.sh` and
+`./scripts/test-virtio-gpu-qemu.sh` to exercise primary VGA and VirtIO-only
+displays respectively. See [QEMU.md](QEMU.md) for the visible window command.
+
+To build the loader
 through the main meson project instead:
 
 ```sh
