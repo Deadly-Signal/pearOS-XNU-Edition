@@ -66,7 +66,10 @@ if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
                       PearVirtIO/PearVirtIO \
                       PearVirtIOGpu/PearVirtIOGpu \
                   PearVGA/PearVGA \
+                  PearRamfb/PearRamfb \
                       PearVGA/PearVGA \
+                  PearRamfb/PearRamfb \
+                      PearRamfb/PearRamfb \
                       IOStorageFamily/IOStorageFamily \
                       ext4/ext4; do
         if [ ! -f "$KEXT_DIR/${bundle_exe%%/*}.kext/Contents/MacOS/${bundle_exe##*/}" ]; then
@@ -80,6 +83,7 @@ for bundle_exe in PearBootStub/PearBootStub \
                   PearVirtIO/PearVirtIO \
                   PearVirtIOGpu/PearVirtIOGpu \
                   PearVGA/PearVGA \
+                  PearRamfb/PearRamfb \
                   IOStorageFamily/IOStorageFamily \
                   ext4/ext4; do
     bundle=${bundle_exe%%/*}

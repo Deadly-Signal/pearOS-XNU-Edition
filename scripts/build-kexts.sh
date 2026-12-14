@@ -242,6 +242,19 @@ if want PearVGA; then
     fi
 fi
 
+# QEMU RAMFB over fw_cfg.
+if want PearRamfb; then
+    RAMFB_SRC=$OUT/.src/PearRamfb
+    rm -rf "$RAMFB_SRC"
+    mkdir -p "$RAMFB_SRC/srcs"
+    cp "$ROOT/src/kexts/pear_ramfb/ramfb.cpp" "$RAMFB_SRC/srcs/"
+    if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearRamfb.kext/Contents/MacOS/PearRamfb" ]; then
+        build_one PearRamfb "$RAMFB_SRC" "$ROOT/src/kexts/pear_ramfb/Info.plist"
+    else
+        echo "==> kext already built (PearRamfb.kext); pass --force to rebuild"
+    fi
+fi
+
 # Apple's IOStorageFamily. The Info.plist has one `#if TARGET_OS_OSX` block
 # (upstream expects the build system to run it through the preprocessor), so
 # unifdef it here instead of editing the vendored file.

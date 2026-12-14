@@ -72,6 +72,12 @@ const KEXTS: &[KextSpec] = &[
         exec_out: "xnu_vga_exec.bin",
     },
     KextSpec {
+        bundle: "PearRamfb",
+        executable: "PearRamfb",
+        info_out: "xnu_ramfb_info.bin",
+        exec_out: "xnu_ramfb_exec.bin",
+    },
+    KextSpec {
         bundle: "IOStorageFamily",
         executable: "IOStorageFamily",
         info_out: "xnu_iostoragefamily_info.bin",

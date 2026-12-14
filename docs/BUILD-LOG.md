@@ -603,8 +603,13 @@ Bochs DispiInterface at ports `0x1CE`/`0x1D0`: it enables decode, programs
 `1280x800x32` linear mode, and paints bands plus a marker into the framebuffer
 BAR. The test reads the scanout back with QEMU's QMP `screendump` and asserts the
 exact pixel values (`scripts/check-vga-scanout.py`), so the display path is
-verified end to end. Interrupt-driven completion, IOMedia/IOStorageFamily
-adaptation, an IOFramebuffer adapter, RAMFB and the BSD `ifnet` glue are still
+verified end to end. `PearRamfb` drives QEMU's fw_cfg RAMFB device: it walks the
+fw_cfg file directory through the DMA interface, allocates a physically
+contiguous scanout matching QEMU's exact `stride * (height - 1) + line` size,
+paints a pattern, and publishes a `RAMFBCfg` descriptor with an fw_cfg DMA write.
+`scripts/test-ramfb-qemu.sh` boots RAMFB as the only display adapter and asserts
+its pixels via `screendump`. Interrupt-driven completion, IOMedia/IOStorageFamily
+adaptation, an IOFramebuffer adapter and the BSD `ifnet` glue are still
 outstanding.
 
 ### 5. Bootable UEFI ISO

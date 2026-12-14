@@ -458,6 +458,11 @@ const VGA_KEXT_INFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_vga_i
 const VGA_KEXT_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_vga_exec.bin"));
 const VGA_KEXT_PATH: &[u8] = b"/pearboot/PearVGA.kext\0";
 
+/// QEMU RAMFB over fw_cfg.
+const RAMFB_KEXT_INFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ramfb_info.bin"));
+const RAMFB_KEXT_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ramfb_exec.bin"));
+const RAMFB_KEXT_PATH: &[u8] = b"/pearboot/PearRamfb.kext\0";
+
 /// Apple's IOStorageFamily: defines IOStorage, IOMedia, IOBlockStorageDriver
 /// and the partition schemes. It has to be loaded before root selection runs
 /// because `IOService::setRootMedia()` looks `IOBlockStorageDriver` up by name
@@ -529,6 +534,12 @@ static BOOTER_KEXTS: &[BooterKext] = &[
         info: VGA_KEXT_INFO,
         exec: VGA_KEXT_EXEC,
         path: VGA_KEXT_PATH,
+    },
+    BooterKext {
+        identifier: "com.pearos.ramfb",
+        info: RAMFB_KEXT_INFO,
+        exec: RAMFB_KEXT_EXEC,
+        path: RAMFB_KEXT_PATH,
     },
     BooterKext {
         identifier: "com.apple.filesystems.ext4",
