@@ -210,11 +210,17 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Add VirtIO reset recovery, error injection, link-change events and
       multi-queue networking; test a TAP backend in addition to the framed
       socket peer.
-- [ ] Replace the VirtIO GPU 2D boot validation with an `IOFramebuffer`
-      adapter so the desktop can draw on the scanout (accelerated rendering
-      later).
+- [x] Publish the VirtIO GPU scanout as the `PearFramebuffer` display service
+      with mode enumeration/switching, mapped pixel access and rect
+      presentation; QEMU verifies a 1024x768 mode switch and its pixels.
+- [x] Mirror the kernel console (kernel log, panics and the BSD console tty, so
+      the shell) onto the VirtIO GPU scanout through the kernel video console;
+      QEMU verifies text before and after the shell prompt.
+- [ ] Port Apple's IOGraphicsFamily (`IOFramebuffer`) so WindowServer/SkyLight
+      can use the display, or add a userspace `PearFramebuffer` IOUserClient
+      for the pearOS display server.
 - [ ] Extend the QEMU standard VGA driver (linear-mode painting is QEMU-tested
-      with a pixel-level screendump assertion) with an IOFramebuffer adapter;
+      with a pixel-level screendump assertion) with the same display contract;
       keep it separate from the long-term VirtIO GPU display interface.
 - [x] Add RAMFB support through `fw_cfg` and its DMA setup; QEMU verifies the
       published scanout pixels.

@@ -236,6 +236,9 @@ if want PearVirtIOGpu; then
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.h" "$VIRTIO_GPU_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.cpp" "$VIRTIO_GPU_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio_gpu/virtio_gpu.cpp" "$VIRTIO_GPU_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio_gpu/pear_framebuffer.h" "$VIRTIO_GPU_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio_gpu/gpu_console.h" "$VIRTIO_GPU_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio_gpu/gpu_console.cpp" "$VIRTIO_GPU_SRC/srcs/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVirtIOGpu.kext/Contents/MacOS/PearVirtIOGpu" ]; then
         build_one PearVirtIOGpu "$VIRTIO_GPU_SRC" "$ROOT/src/kexts/pear_virtio_gpu/Info.plist"
     else

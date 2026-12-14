@@ -215,6 +215,9 @@ proc wait_for_text {text message {start 0}} {
             -re {.+} {
                 append serial_data $expect_out(buffer)
                 if {[string first {panic(cpu } $serial_data] >= 0} {
+                    # The panic text arrives in pieces; let the log capture the
+                    # registers and backtrace before stopping the VM.
+                    after 5000
                     fail "XNU panicked; see the serial log"
                 }
             }
@@ -319,6 +322,20 @@ wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
     "the VirtIO GPU control queue was not activated"
 wait_for_text {PearVirtIOGpu: 2D scanout active } \
     "the VirtIO GPU 2D scanout did not become active"
+wait_for_text {PearVirtIOGpu: framebuffer service published} \
+    "the VirtIO GPU did not publish its display service"
+wait_for_text {PearFBTest: service reports } \
+    "a display client could not describe the framebuffer service"
+wait_for_text {PearVirtIOGpu: kernel console mirrored to the scanout} \
+    "the kernel text console was not attached to the scanout"
+wait_for_text {PearVirtIOGpu: mode change active 1024x768} \
+    "the display service did not switch the scanout mode"
+wait_for_text {PearFBTest: console text present, } \
+    "the display client could not read console text back from the scanout"
+wait_for_text {PearFBTest: mode 1024x768 painted, checksum } \
+    "the display client could not paint through the mapped scanout"
+wait_for_text {PearFBTest: framebuffer service verified} \
+    "the display client could not read its pixels back"
 # Route programming alone does not prove delivery. Each marker follows both
 # a new platform interrupt generation and a completed used-ring entry.
 wait_for_text {PearVirtIOGpu: MSI-X control completion} \

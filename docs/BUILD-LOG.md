@@ -702,3 +702,25 @@ peer log to show one ARP reply and 24 echoes. Those round trips wrap both
 eight-entry rings, exercising descriptor and DMA-slot reuse, and the guest
 reports `MSI-X network completion`. Storage, GPU, VGA and shell checks also
 pass in that boot.
+
+### 10. Display service and text console on the VirtIO GPU
+
+The scanout is published as `PearFramebuffer`; an in-bundle `PearFBTest` client
+switches to 1024x768 and reads the surface back. The kernel console also mirrors
+into it: the fork exports `pear_console_set_mirror` from `_cnputc` and
+`pear_video_console_attach`/`pear_video_console_putc` from the video console, so
+kernel logs, panics and the BSD console tty (the shell) render as text while the
+serial console stays active.
+
+Two bugs surfaced and were fixed during bring-up: a `DmaBuffer` (16 KiB of
+segment array) placed on the 16 KiB kernel stack during a mode change, and
+concurrent `present()` calls from the console thread and the test client
+corrupting the shared control queue. Scanouts now live in two member slots, and
+every control command is serialized by one lock.
+
+`scripts/test-virtio-gpu-qemu.sh` boots with `-vga none`, waits for the display
+client, and checks a 1024x768 screendump for text pixels and the console
+refresh marker. It observed 10390 text pixels before the shell prompt and 22754
+after it, so the shell is drawn through the same mirror. The main Darwin test
+still passes its VGA pixel, storage, network, MSI-X and shell checks while
+asserting the console attach and mode-switch markers.

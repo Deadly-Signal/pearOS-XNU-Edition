@@ -47,6 +47,27 @@
 				<integer>4176</integer>
 			</dict>
 		</dict>
+		<!-- The display service consumers match. It is attached below the GPU
+		     device, so a client never needs the PCI nub or virtio internals. -->
+		<key>PearFramebuffer</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.gpu</string>
+			<key>IOClass</key>
+			<string>PearFramebuffer</string>
+			<key>IOProviderClass</key>
+			<string>PearVirtIOGpu</string>
+		</dict>
+		<!-- In-bundle client used by the QEMU boot test. -->
+		<key>PearFBTest</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.gpu</string>
+			<key>IOClass</key>
+			<string>PearFBTest</string>
+			<key>IOProviderClass</key>
+			<string>PearFramebuffer</string>
+		</dict>
 	</dict>
 </dict>
 </plist>

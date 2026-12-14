@@ -78,7 +78,31 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      directory through the fw_cfg DMA interface, allocates a physically
      contiguous framebuffer of QEMU's exact required size, and publishes a
      `RAMFBCfg` descriptor with a fw_cfg DMA write; a separate boot test asserts
-     its pixels. An `IOFramebuffer` adapter and multi-queue support remain.
+     its pixels.
+
+     Apple's `IOFramebuffer` belongs to IOGraphicsFamily, which is not in the
+     kernel tree this project boots, so the driver publishes `PearFramebuffer`
+     instead: a child display service that owns mode policy. `PearFBGetInfo`
+     describes width/height/stride/depth/format/base, `PearFBGetModes` lists the
+     advertised set (1280x800, 1024x768, 800x600, 640x480), `PearFBSetMode`
+     rebuilds the 2D resource and switches `SET_SCANOUT` before retiring the old
+     resource, and `PearFBMapPixels`/`PearFBPresent` hand a kernel client the
+     mapped backing and push a rectangle with `TRANSFER_TO_HOST_2D` followed by
+     `RESOURCE_FLUSH`. An in-bundle `PearFBTest` client negotiates 1024x768,
+     reads the console pixels back and reports how much text is visible.
+
+     The scanout also carries a text console. XNU's console has one active sink,
+     so the fork adds a mirror hook in `_cnputc` and a helper that points the
+     kernel video console (`iso_font`, VT100 handling, scrolling) at a
+     driver-owned framebuffer. `PearGpuConsole` feeds every console character
+     through a lock-free ring, renders it with `pear_video_console_putc` and
+     presents the frame, so kernel logs, panics and the BSD console tty (the
+     shell) appear on the scanout while the serial console keeps working.
+     `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
+     requires text pixels and the refresh marker at 1024x768, then waits for the
+     shell prompt and requires the text area to grow.
+     A userspace IOUserClient and the
+     IOGraphicsFamily port (`WindowServer`/`SkyLight` ABI) remain.
      Direct AML `_CRS`
      evaluation is still needed when the UEFI root-bridge resource snapshot is
      unavailable.
@@ -108,8 +132,9 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
 6. **VirtIO GPU 2D.** Start with the control queue and a single software-backed
    2D resource: `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
    `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D` and
-   `RESOURCE_FLUSH`. Connect it to a kernel framebuffer/IOKit display service.
-   Keep Mesa/virgl, blobs, host sharing and accelerated rendering out of this
+   `RESOURCE_FLUSH`. Publish the scanout through `PearFramebuffer` with mode
+   enumeration/switching, a mapped pixel view and rect presentation. Keep
+   Mesa/virgl, blobs, host sharing and accelerated rendering out of this
    milestone; QEMU documents 2D as software-rendered in the guest.
 7. **VGA compatibility/fallback.** QEMU standard VGA is useful as an early
    fallback and diagnostics path, but it is not the long-term graphics API.

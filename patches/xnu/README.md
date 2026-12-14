@@ -25,6 +25,11 @@ The shared x86 external-interrupt dispatcher lives in the fork's
 `iokit/Kernel/PearPlatformExpert.cpp`. Rebuild the kernel before embedding
 the MSI-X-capable PCI and VirtIO kexts (see [BUILD-LOG](../../docs/BUILD-LOG.md)).
 
+The console mirror and video-console attach helpers are fork additions in
+`osfmk/console/serial_console.c` and `osfmk/console/video_console.c`; their
+symbols are exported through `config/IOKit.exports` because KXLD only permits
+third-party kexts to depend on Apple's public KPI interfaces.
+
 ## Current state
 
 Five Linux portability patches apply in series to the pristine

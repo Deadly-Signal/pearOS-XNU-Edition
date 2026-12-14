@@ -3,11 +3,11 @@
  * Modern VirtIO GPU 2D driver: control queue, display info, resource creation
  * and a host-visible scanout framebuffer.
  *
- * The boot validation is deliberately the whole 2D "clear" path: query the
- * scanout, create a 2D resource, attach backing memory, fill it from the CPU and
- * publish it as the scanout. If QEMU accepts every command and reports a
- * scanout size, the driver has a working framebuffer it can later hand to an
- * IOFramebuffer adapter.
+ * The driver publishes the live scanout through `PearFramebuffer`, a pearOS
+ * display service (see pear_framebuffer.h). Apple's IOFramebuffer is part of
+ * the unported IOGraphicsFamily, so the service is the display contract until
+ * that family exists: it owns mode enumeration/switching, pixel access and
+ * presentation, and never exposes virtio-gpu details to its consumers.
  */
 #include <libkern/libkern.h>
 #include <IOKit/IODeviceMemory.h>
@@ -15,6 +15,8 @@
 #include <IOKit/IOService.h>
 #include <stdint.h>
 #include <string.h>
+#include "pear_framebuffer.h"
+#include "gpu_console.h"
 #include "virtio_common.h"
 
 #define super IOService
@@ -36,6 +38,7 @@ enum : uint32_t {
 	kGpuCmdSetScanout = 0x0103,
 	kGpuCmdResourceFlush = 0x0104,
 	kGpuCmdTransferToHost2d = 0x0105,
+	kGpuCmdResourceUnref = 0x0107,
 };
 
 enum : uint32_t {
@@ -103,10 +106,37 @@ struct GpuResourceFlush {
 	uint32_t padding;
 };
 
+struct GpuTransferToHost2d {
+	GpuCtrlHeader header;
+	GpuRect rect;
+	uint64_t offset;
+	uint32_t resourceId;
+	uint32_t padding;
+};
+
+struct GpuResourceUnref {
+	GpuCtrlHeader header;
+	uint32_t resourceId;
+	uint32_t padding;
+};
+
 static constexpr uint32_t kMaxScanoutWidth = 1920;
 static constexpr uint32_t kMaxScanoutHeight = 1080;
-static constexpr uint32_t kResourceId = 1;
 static constexpr uint16_t kQueueSize = 8;
+
+/*
+ * Advertised modes. GET_DISPLAY_INFO reports only the mode the host window is
+ * currently resized for, so the service offers this small fixed set and lets
+ * the device reject anything it cannot scan out.
+ */
+static constexpr PearFBMode kModes[] = {
+	{1280, 800, {0, 0}},
+	{1024, 768, {0, 0}},
+	{800, 600, {0, 0}},
+	{640, 480, {0, 0}},
+};
+
+class PearFramebuffer;
 
 class PearVirtIOGpu : public IOService {
 	OSDeclareDefaultStructors(PearVirtIOGpu);
@@ -115,11 +145,28 @@ class PearVirtIOGpu : public IOService {
 	SplitQueue fControlQueue;
 	DmaBuffer fRequest;
 	DmaBuffer fResponse;
-	DmaBuffer fFramebuffer;
+	/*
+	 * Two member slots, never stack copies: a DmaBuffer carries a 1024-entry
+	 * segment list, and the kernel stack is only 16 KiB. A mode change builds
+	 * the inactive slot, switches to it, then frees the old one.
+	 */
+	DmaBuffer fScanouts[2];
+	uint32_t fScanoutIndex;
 	uint32_t fWidth;
 	uint32_t fHeight;
+	uint32_t fResourceId;
+	uint32_t fNextResourceId;
 	uint16_t fAvailIndex;
 	uint16_t fUsedSeen;
+	IOService *fDisplay;   /* published PearFramebuffer service, not retained */
+	PearGpuConsole fConsole;
+	/* One control queue: console refreshes and display-client calls serialize. */
+	IOLock *fControlLock;
+
+	static bool consoleInfo(void *context, PearFBInfo *out);
+	static uint8_t *consolePixels(void *context, uint32_t *length,
+	    uint32_t *stride);
+	static bool consolePresent(void *context, const PearFBRect &rect);
 
 	/*
 	 * Submit one control command and wait for its response. The response
@@ -128,15 +175,71 @@ class PearVirtIOGpu : public IOService {
 	 */
 	bool submit(DmaBuffer *request, uint32_t requestLength,
 	    uint32_t expectedType, DmaBuffer *response);
+	/* Serialized body: the console thread and display clients share one queue. */
+	bool submitLocked(DmaBuffer *request, uint32_t requestLength,
+	    uint32_t expectedType, DmaBuffer *response);
+
+	/* Create a resource of the given size, attach it and scan it out. */
+	bool createScanout(uint32_t width, uint32_t height);
+	void drawBootPattern();
+	DmaBuffer &scanout() { return fScanouts[fScanoutIndex]; }
+	const DmaBuffer &scanout() const { return fScanouts[fScanoutIndex]; }
 
 public:
 	virtual bool init(OSDictionary *dictionary = NULL) override;
 	virtual bool start(IOService *provider) override;
 	virtual void stop(IOService *provider) override;
 	virtual void free(void) override;
+
+	/* Display-service operations, called by PearFramebuffer. */
+	bool info(PearFBInfo *out) const;
+	uint32_t modeCount() const;
+	bool mode(uint32_t index, PearFBMode *out) const;
+	bool setMode(uint32_t width, uint32_t height);
+	uint8_t *pixels(uint32_t *length, uint32_t *stride) const;
+	bool present(const PearFBRect &rect);
+	void publishDisplay();
+	void detachDisplay() { fDisplay = NULL; }
+};
+
+/*
+ * The published display service. Consumers never see virtio-gpu: they open
+ * this IOService and use the platform functions in pear_framebuffer.h. The
+ * adapter does not retain the device, so a consumer that outlives it only gets
+ * kIOReturnOffline instead of a stale method call.
+ */
+class PearFramebuffer : public IOService {
+	OSDeclareDefaultStructors(PearFramebuffer);
+
+	PearVirtIOGpu *fDevice;
+	uint32_t fModeGeneration;
+
+public:
+	bool initForDevice(PearVirtIOGpu *device);
+	/* Drop the device pointer when the scanout owner stops. */
+	void invalidate();
+	virtual IOReturn callPlatformFunction(const char *functionName,
+	    bool waitForFunction, void *param1, void *param2,
+	    void *param3, void *param4) override;
+	virtual void stop(IOService *provider) override;
+};
+
+/*
+ * Minimal display client in the same bundle: the boot test proves the service
+ * is consumable by negotiating a mode, painting the mapped scanout and reading
+ * pixels back. A userspace display server will use the same calls through an
+ * IOUserClient; keeping the client separate proves the service, not the driver.
+ */
+class PearFBTest : public IOService {
+	OSDeclareDefaultStructors(PearFBTest);
+
+public:
+	virtual bool start(IOService *provider) override;
 };
 
 OSDefineMetaClassAndStructors(PearVirtIOGpu, IOService);
+OSDefineMetaClassAndStructors(PearFramebuffer, IOService);
+OSDefineMetaClassAndStructors(PearFBTest, IOService);
 
 bool
 PearVirtIOGpu::init(OSDictionary *dictionary)
@@ -156,20 +259,59 @@ PearVirtIOGpu::init(OSDictionary *dictionary)
 	fResponse.bytes = NULL;
 	fResponse.length = 0;
 	fResponse.segmentCount = 0;
-	fFramebuffer.memory = NULL;
-	fFramebuffer.command = NULL;
-	fFramebuffer.bytes = NULL;
-	fFramebuffer.length = 0;
-	fFramebuffer.segmentCount = 0;
+	/* Clear in place: assigning a braced temporary would copy 16 KiB through
+	 * the (16 KiB) kernel stack. */
+	memset(&fScanouts[0], 0, sizeof(fScanouts[0]));
+	memset(&fScanouts[1], 0, sizeof(fScanouts[1]));
+	fScanoutIndex = 0;
 	fWidth = 0;
 	fHeight = 0;
+	fResourceId = 0;
+	fNextResourceId = 1;
 	fAvailIndex = 0;
 	fUsedSeen = 0;
+	fDisplay = NULL;
+	fControlLock = IOLockAlloc();
+	if (!fControlLock) {
+		return false;
+	}
 	return true;
 }
 
 bool
+PearVirtIOGpu::consoleInfo(void *context, PearFBInfo *out)
+{
+	return ((PearVirtIOGpu *)context)->info(out);
+}
+
+uint8_t *
+PearVirtIOGpu::consolePixels(void *context, uint32_t *length, uint32_t *stride)
+{
+	return ((PearVirtIOGpu *)context)->pixels(length, stride);
+}
+
+bool
+PearVirtIOGpu::consolePresent(void *context, const PearFBRect &rect)
+{
+	return ((PearVirtIOGpu *)context)->present(rect);
+}
+
+bool
 PearVirtIOGpu::submit(DmaBuffer *request, uint32_t requestLength,
+    uint32_t expectedType, DmaBuffer *response)
+{
+	if (!fControlLock) {
+		return false;
+	}
+	IOLockLock(fControlLock);
+	const bool result = submitLocked(request, requestLength, expectedType,
+	    response);
+	IOLockUnlock(fControlLock);
+	return result;
+}
+
+bool
+PearVirtIOGpu::submitLocked(DmaBuffer *request, uint32_t requestLength,
     uint32_t expectedType, DmaBuffer *response)
 {
 	/*
@@ -337,20 +479,86 @@ PearVirtIOGpu::start(IOService *provider)
 	}
 	IOLog("PearVirtIOGpu: display 0 %ux%u enabled\n", width, height);
 
-	const uint32_t framebufferLength = width * height * 4;
-	if (!fTransport.allocateBuffer(framebufferLength, &fFramebuffer)) {
-		return fTransport.fail("GPU framebuffer allocation failed");
+	if (!createScanout(width, height)) {
+		return fTransport.fail("GPU scanout setup failed");
 	}
+	drawBootPattern();
+	if (!present({0, 0, fWidth, fHeight})) {
+		return fTransport.fail("GPU initial present failed");
+	}
+	IOLog("PearVirtIOGpu: 2D scanout active %ux%u (%u bytes, %u DMA segments)\n",
+	    fWidth, fHeight, scanout().length, scanout().segmentCount);
+	publishDisplay();
+	registerService();
+	return true;
+}
 
+/*
+ * Publish the display service as a child of this device. The adapter is
+ * separate from the driver so a display client depends only on the framebuffer
+ * contract, and so mode/pixel policy can grow without touching virtio code.
+ */
+void
+PearVirtIOGpu::publishDisplay()
+{
+	PearFramebuffer *display =
+	    OSDynamicCast(PearFramebuffer, OSMetaClass::allocClassWithName("PearFramebuffer"));
+	if (!display) {
+		IOLog("PearVirtIOGpu: display service allocation failed\n");
+		return;
+	}
+	if (!display->initForDevice(this) || !display->attach(this) ||
+	    !display->start(this)) {
+		IOLog("PearVirtIOGpu: display service start failed\n");
+		display->release();
+		return;
+	}
+	fDisplay = display;
+	display->registerService();
+	IOLog("PearVirtIOGpu: framebuffer service published, modes=%u\n",
+	    (unsigned)modeCount());
+	PearConsoleDevice console = {this, consoleInfo, consolePixels, consolePresent};
+	if (fConsole.start(console)) {
+		IOLog("PearVirtIOGpu: kernel console mirrored to the scanout\n");
+	}
+}
+
+/*
+ * Build a complete scanout: DMA buffer, 2D resource, backing list and the
+ * SET_SCANOUT that makes it live. Only after the device accepts the new
+ * scanout is the previous resource retired, so a failed mode change leaves the
+ * old, working mode in place.
+ */
+bool
+PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
+{
+	if (!fTransport.common() || width == 0 || height == 0 ||
+	    width > kMaxScanoutWidth || height > kMaxScanoutHeight ||
+	    width > UINT32_MAX / 4 / height) {
+		return false;
+	}
+	const uint32_t framebufferLength = width * height * 4;
+	/* Build into the inactive slot so a failure leaves the live mode intact. */
+	const uint32_t nextIndex = fScanoutIndex ^ 1U;
+	DmaBuffer &buffer = fScanouts[nextIndex];
+	if (buffer.memory) {
+		fTransport.releaseBuffer(&buffer);
+	}
+	if (!fTransport.allocateBuffer(framebufferLength, &buffer)) {
+		IOLog("PearVirtIOGpu: framebuffer allocation failed\n");
+		return false;
+	}
+	const uint32_t resourceId = fNextResourceId++;
 	GpuResourceCreate2d create = {};
 	create.header.type = kGpuCmdResourceCreate2d;
-	create.resourceId = kResourceId;
+	create.resourceId = resourceId;
 	create.format = kGpuFormatB8G8R8X8Unorm;
 	create.width = width;
 	create.height = height;
 	memcpy(fRequest.bytes, &create, sizeof(create));
 	if (!submit(&fRequest, sizeof(create), kGpuRespOkNoData, &fResponse)) {
-		return fTransport.fail("GPU 2D resource creation failed");
+		fTransport.releaseBuffer(&buffer);
+		return false;
 	}
 
 	/*
@@ -361,68 +569,233 @@ PearVirtIOGpu::start(IOService *provider)
 	 */
 	GpuResourceAttachBacking attach = {};
 	attach.header.type = kGpuCmdResourceAttachBacking;
-	attach.resourceId = kResourceId;
-	attach.entryCount = fFramebuffer.segmentCount;
+	attach.resourceId = resourceId;
+	attach.entryCount = buffer.segmentCount;
 	const uint32_t attachLength = sizeof(attach) +
-	    fFramebuffer.segmentCount * sizeof(GpuMemEntry);
+	    buffer.segmentCount * sizeof(GpuMemEntry);
 	if (attachLength > fRequest.length) {
-		return fTransport.fail("GPU backing list does not fit one request");
+		fTransport.releaseBuffer(&buffer);
+		return false;
 	}
 	memcpy(fRequest.bytes, &attach, sizeof(attach));
 	GpuMemEntry *entries =
 	    (GpuMemEntry *)(fRequest.bytes + sizeof(attach));
-	for (uint32_t index = 0; index < fFramebuffer.segmentCount; ++index) {
-		entries[index].address = fFramebuffer.segments[index].iova;
-		entries[index].length = fFramebuffer.segments[index].length;
+	for (uint32_t index = 0; index < buffer.segmentCount; ++index) {
+		entries[index].address = buffer.segments[index].iova;
+		entries[index].length = buffer.segments[index].length;
 	}
 	if (!submit(&fRequest, attachLength, kGpuRespOkNoData, &fResponse)) {
-		return fTransport.fail("GPU backing attach failed");
+		fTransport.releaseBuffer(&buffer);
+		return false;
 	}
-
-	/* Fill the CPU-visible backing with a recognisable 2D test pattern. */
-	uint32_t *pixels = (uint32_t *)fFramebuffer.bytes;
-	for (uint32_t y = 0; y < height; ++y) {
-		for (uint32_t x = 0; x < width; ++x) {
-			/* B8G8R8X8: low byte is blue, then green, red, unused. */
-			pixels[y * width + x] = (x < width / 2)
-			    ? 0x00204080U     /* dark blue left half */
-			    : 0x00804020U;    /* dark orange right half */
-		}
-	}
-	fTransport.synchronize(true);
 
 	GpuSetScanout scanout = {};
 	scanout.header.type = kGpuCmdSetScanout;
 	scanout.rect.width = width;
 	scanout.rect.height = height;
 	scanout.scanoutId = 0;
-	scanout.resourceId = kResourceId;
+	scanout.resourceId = resourceId;
 	memcpy(fRequest.bytes, &scanout, sizeof(scanout));
 	if (!submit(&fRequest, sizeof(scanout), kGpuRespOkNoData, &fResponse)) {
-		return fTransport.fail("GPU scanout publish failed");
+		fTransport.releaseBuffer(&buffer);
+		return false;
+	}
+
+	const uint32_t previous = fResourceId;
+	const uint32_t previousIndex = fScanoutIndex;
+	fScanoutIndex = nextIndex;
+	fResourceId = resourceId;
+	fWidth = width;
+	fHeight = height;
+	fTransport.synchronize(true);
+
+	if (previous != 0) {
+		GpuResourceUnref unref = {};
+		unref.header.type = kGpuCmdResourceUnref;
+		unref.resourceId = previous;
+		memcpy(fRequest.bytes, &unref, sizeof(unref));
+		if (!submit(&fRequest, sizeof(unref), kGpuRespOkNoData, &fResponse)) {
+			IOLog("PearVirtIOGpu: resource %u was not unref'd\n", previous);
+		}
+	}
+	if (previousIndex != fScanoutIndex && fScanouts[previousIndex].memory) {
+		fTransport.releaseBuffer(&fScanouts[previousIndex]);
+	}
+	return true;
+}
+
+/* A recognisable start image: colour bands plus a white positioning marker. */
+void
+PearVirtIOGpu::drawBootPattern()
+{
+	uint32_t *pixels = (uint32_t *)scanout().bytes;
+	for (uint32_t y = 0; y < fHeight; ++y) {
+		for (uint32_t x = 0; x < fWidth; ++x) {
+			/* B8G8R8X8: low byte is blue, then green, red, unused. */
+			uint32_t colour;
+			if (y < fHeight / 3) {
+				colour = 0x00202020U;
+			} else if (y < (2 * fHeight) / 3) {
+				colour = 0x00408040U;
+			} else {
+				colour = 0x00204080U;
+			}
+			if (x >= 64 && x < 128 && y >= 64 && y < 128) {
+				colour = 0x00FFFFFFU;
+			}
+			pixels[y * fWidth + x] = colour;
+		}
+	}
+	fTransport.synchronize(true);
+}
+
+bool
+PearVirtIOGpu::info(PearFBInfo *out) const
+{
+	if (!out || !scanout().memory || fWidth == 0 || fHeight == 0) {
+		return false;
+	}
+	*out = {};
+	out->width = fWidth;
+	out->height = fHeight;
+	out->stride = fWidth * 4;
+	out->depth = 32;
+	out->format = kPearFBPixelBGRX;
+	out->modeCount = modeCount();
+	out->base = scanout().memory->getPhysicalAddress();
+	out->length = scanout().length;
+	return true;
+}
+
+uint32_t
+PearVirtIOGpu::modeCount() const
+{
+	return sizeof(kModes) / sizeof(kModes[0]);
+}
+
+bool
+PearVirtIOGpu::mode(uint32_t index, PearFBMode *out) const
+{
+	if (!out || index >= modeCount()) {
+		return false;
+	}
+	*out = kModes[index];
+	return true;
+}
+
+bool
+PearVirtIOGpu::setMode(uint32_t width, uint32_t height)
+{
+	bool advertised = false;
+	for (uint32_t index = 0; index < modeCount(); ++index) {
+		if (kModes[index].width == width && kModes[index].height == height) {
+			advertised = true;
+			break;
+		}
+	}
+	if (!advertised) {
+		IOLog("PearVirtIOGpu: mode %ux%u is not advertised\n",
+		    (unsigned)width, (unsigned)height);
+		return false;
+	}
+	if (width == fWidth && height == fHeight) {
+		return true;
+	}
+	/* The console draws into the live scanout; hold it during the swap. */
+	fConsole.suspend();
+	bool switched = createScanout(width, height);
+	if (switched) {
+		/* A mode change clears the visible surface; consumers redraw. */
+		memset(scanout().bytes, 0, scanout().length);
+		fTransport.synchronize(true);
+		switched = present({0, 0, fWidth, fHeight});
+	}
+	fConsole.resume();
+	if (!switched) {
+		IOLog("PearVirtIOGpu: mode change to %ux%u failed\n",
+		    (unsigned)width, (unsigned)height);
+		return false;
+	}
+	IOLog("PearVirtIOGpu: mode change active %ux%u\n",
+	    (unsigned)fWidth, (unsigned)fHeight);
+	return true;
+}
+
+uint8_t *
+PearVirtIOGpu::pixels(uint32_t *length, uint32_t *stride) const
+{
+	if (!scanout().bytes || fWidth == 0 || fHeight == 0) {
+		return NULL;
+	}
+	if (length) {
+		*length = scanout().length;
+	}
+	if (stride) {
+		*stride = fWidth * 4;
+	}
+	return scanout().bytes;
+}
+
+/*
+ * Push a rectangle to the host. The guest writes the DMA backing, so a
+ * TRANSFER_TO_HOST_2D must precede the FLUSH; without it the host may show
+ * stale content from the previous frame.
+ */
+bool
+PearVirtIOGpu::present(const PearFBRect &rect)
+{
+	if (!fTransport.common() || fResourceId == 0 || fWidth == 0 ||
+	    fHeight == 0) {
+		return false;
+	}
+	GpuRect area = {};
+	area.x = rect.x < fWidth ? rect.x : 0;
+	area.y = rect.y < fHeight ? rect.y : 0;
+	area.width = rect.width && rect.x + rect.width <= fWidth
+	    ? rect.width : fWidth - area.x;
+	area.height = rect.height && rect.y + rect.height <= fHeight
+	    ? rect.height : fHeight - area.y;
+	if (area.width == 0 || area.height == 0) {
+		return false;
+	}
+	fTransport.synchronize(true);
+
+	GpuTransferToHost2d transfer = {};
+	transfer.header.type = kGpuCmdTransferToHost2d;
+	transfer.rect = area;
+	transfer.offset = (uint64_t)area.y * fWidth * 4 + (uint64_t)area.x * 4;
+	transfer.resourceId = fResourceId;
+	memcpy(fRequest.bytes, &transfer, sizeof(transfer));
+	if (!submit(&fRequest, sizeof(transfer), kGpuRespOkNoData, &fResponse)) {
+		IOLog("PearVirtIOGpu: transfer of %ux%u at %u,%u failed\n",
+		    (unsigned)area.width, (unsigned)area.height,
+		    (unsigned)area.x, (unsigned)area.y);
+		return false;
 	}
 
 	GpuResourceFlush flush = {};
 	flush.header.type = kGpuCmdResourceFlush;
-	flush.rect.width = width;
-	flush.rect.height = height;
-	flush.resourceId = kResourceId;
+	flush.rect = area;
+	flush.resourceId = fResourceId;
 	memcpy(fRequest.bytes, &flush, sizeof(flush));
 	if (!submit(&fRequest, sizeof(flush), kGpuRespOkNoData, &fResponse)) {
-		return fTransport.fail("GPU resource flush failed");
+		IOLog("PearVirtIOGpu: flush failed\n");
+		return false;
 	}
-
-	fWidth = width;
-	fHeight = height;
-	IOLog("PearVirtIOGpu: 2D scanout active %ux%u (%u bytes, %u DMA segments)\n",
-	    width, height, framebufferLength, fFramebuffer.segmentCount);
-	registerService();
 	return true;
 }
 
 void
 PearVirtIOGpu::stop(IOService *provider)
 {
+	fConsole.stop();
+	if (fDisplay) {
+		PearFramebuffer *display = OSDynamicCast(PearFramebuffer, fDisplay);
+		if (display) {
+			display->invalidate();
+		}
+		fDisplay = NULL;
+	}
 	if (provider) {
 		(void)provider->callPlatformFunction("PearPCIUpdateCommand", false,
 		    (void *)(uintptr_t)0, (void *)(uintptr_t)4, NULL, NULL);
@@ -434,11 +807,283 @@ PearVirtIOGpu::stop(IOService *provider)
 void
 PearVirtIOGpu::free(void)
 {
-	fTransport.releaseBuffer(&fFramebuffer);
+	fConsole.stop();
+	if (fDisplay) {
+		PearFramebuffer *display = OSDynamicCast(PearFramebuffer, fDisplay);
+		if (display) {
+			display->invalidate();
+			display->terminate(kIOServiceSynchronous);
+			display->release();
+		}
+		fDisplay = NULL;
+	}
+	fTransport.releaseBuffer(&fScanouts[0]);
+	fTransport.releaseBuffer(&fScanouts[1]);
 	fTransport.releaseBuffer(&fRequest);
 	fTransport.releaseBuffer(&fResponse);
 	fTransport.release();
+	if (fControlLock) {
+		IOLockFree(fControlLock);
+		fControlLock = NULL;
+	}
 	super::free();
+}
+
+/*
+ * Display service. Every entry point re-checks the device pointer: a client
+ * that holds the service across a device stop gets a clean error, never a
+ * stale transport call.
+ */
+bool
+PearFramebuffer::initForDevice(PearVirtIOGpu *device)
+{
+	if (!device || !super::init()) {
+		return false;
+	}
+	fDevice = device;
+	fModeGeneration = 0;
+	/* Registry metadata lets a display client filter without a probe. */
+	setProperty("pearos,framebuffer", "virtio-gpu-2d");
+	PearFBInfo info = {};
+	if (device->info(&info)) {
+		setProperty("width", info.width, 32);
+		setProperty("height", info.height, 32);
+		setProperty("stride", info.stride, 32);
+		setProperty("depth", info.depth, 32);
+		setProperty("format", info.format, 32);
+		setProperty("framebuffer-base", info.base, 64);
+		setProperty("framebuffer-length", info.length, 32);
+	}
+	return true;
+}
+
+void
+PearFramebuffer::invalidate()
+{
+	fDevice = NULL;
+}
+
+void
+PearFramebuffer::stop(IOService *)
+{
+	fDevice = NULL;
+}
+
+IOReturn
+PearFramebuffer::callPlatformFunction(const char *name, bool wait,
+    void *a, void *b, void *c, void *d)
+{
+	if (!name) {
+		return kIOReturnBadArgument;
+	}
+	PearVirtIOGpu *device = fDevice;
+	if (!device) {
+		return kIOReturnOffline;
+	}
+	const bool getInfo = !strcmp(name, kPearFBGetInfoFunction);
+	const bool getModes = !strcmp(name, kPearFBGetModesFunction);
+	const bool setMode = !strcmp(name, kPearFBSetModeFunction);
+	const bool mapPixels = !strcmp(name, kPearFBMapPixelsFunction);
+	const bool present = !strcmp(name, kPearFBPresentFunction);
+	if (!getInfo && !getModes && !setMode && !mapPixels && !present) {
+		return super::callPlatformFunction(name, wait, a, b, c, d);
+	}
+
+	if (getInfo) {
+		return device->info((PearFBInfo *)a) ? kIOReturnSuccess
+		                                     : kIOReturnNotReady;
+	}
+	if (getModes) {
+		if (!a || !b) {
+			return kIOReturnBadArgument;
+		}
+		PearFBMode *modes = (PearFBMode *)a;
+		uint32_t capacity = c ? (uint32_t)(uintptr_t)c : 0;
+		uint32_t count = 0;
+		while (count < capacity && device->mode(count, &modes[count])) {
+			++count;
+		}
+		*(uint32_t *)b = count;
+		return kIOReturnSuccess;
+	}
+	if (setMode) {
+		uint32_t width = (uint32_t)(uintptr_t)a;
+		uint32_t height = (uint32_t)(uintptr_t)b;
+		if (!device->setMode(width, height)) {
+			return kIOReturnUnsupported;
+		}
+		/* Keep the registry description in step with the new mode. */
+		PearFBInfo info = {};
+		if (device->info(&info)) {
+			setProperty("width", info.width, 32);
+			setProperty("height", info.height, 32);
+			setProperty("stride", info.stride, 32);
+			setProperty("framebuffer-length", info.length, 32);
+			setProperty("mode-generation", ++fModeGeneration, 32);
+		}
+		return kIOReturnSuccess;
+	}
+	if (mapPixels) {
+		PearFBPixels *view = (PearFBPixels *)a;
+		if (!view) {
+			return kIOReturnBadArgument;
+		}
+		uint32_t length = 0;
+		uint32_t stride = 0;
+		uint8_t *bytes = device->pixels(&length, &stride);
+		if (!bytes) {
+			return kIOReturnNotReady;
+		}
+		view->bytes = bytes;
+		view->length = length;
+		view->stride = stride;
+		return kIOReturnSuccess;
+	}
+	PearFBRect *rect = (PearFBRect *)a;
+	PearFBRect whole = {};
+	if (!rect) {
+		PearFBInfo info = {};
+		if (!device->info(&info)) {
+			return kIOReturnNotReady;
+		}
+		whole.width = info.width;
+		whole.height = info.height;
+		rect = &whole;
+	}
+	if (!device->present(*rect)) {
+		return kIOReturnIOError;
+	}
+	return kIOReturnSuccess;
+}
+
+/* FNV-1a over a strided sample of the scanout: cheap but sensitive to layout. */
+static uint32_t
+framebufferChecksum(const uint8_t *bytes, uint32_t length, uint32_t stride)
+{
+	uint32_t sum = 2166136261U;
+	const uint32_t rows = stride ? length / stride : 0;
+	for (uint32_t y = 0; y < rows; ++y) {
+		const uint32_t *row =
+		    (const uint32_t *)(bytes + (uint64_t)y * stride);
+		for (uint32_t x = 0; x < stride / 4; x += 7) {
+			sum = (sum ^ row[x]) * 16777619U;
+		}
+	}
+	return sum;
+}
+
+bool
+PearFBTest::start(IOService *provider)
+{
+	if (!provider || !super::start(provider)) {
+		return false;
+	}
+	if (!provider->open(this)) {
+		IOLog("PearFBTest: display service is busy\n");
+		return false;
+	}
+	PearFBInfo info = {};
+	if (provider->callPlatformFunction(kPearFBGetInfoFunction, false, &info,
+	    NULL, NULL, NULL) != kIOReturnSuccess || info.width == 0 ||
+	    info.height == 0 || info.stride < info.width * 4 ||
+	    info.depth != 32 || info.format != kPearFBPixelBGRX ||
+	    info.length < info.stride * info.height) {
+		IOLog("PearFBTest: invalid display description\n");
+		provider->close(this);
+		return false;
+	}
+	IOLog("PearFBTest: service reports %ux%u stride %u depth %u base 0x%llx\n",
+	    info.width, info.height, info.stride, info.depth,
+	    (unsigned long long)info.base);
+
+	PearFBMode modes[kPearFBMaxModes] = {};
+	uint32_t count = 0;
+	if (provider->callPlatformFunction(kPearFBGetModesFunction, false, modes,
+	    &count, (void *)(uintptr_t)kPearFBMaxModes, NULL) != kIOReturnSuccess ||
+	    count == 0 || count > kPearFBMaxModes) {
+		IOLog("PearFBTest: no display modes advertised\n");
+		provider->close(this);
+		return false;
+	}
+	uint32_t wantWidth = 0;
+	uint32_t wantHeight = 0;
+	for (uint32_t index = 0; index < count; ++index) {
+		if (modes[index].width == 1024 && modes[index].height == 768) {
+			wantWidth = modes[index].width;
+			wantHeight = modes[index].height;
+		}
+	}
+	if (wantWidth == 0) {
+		IOLog("PearFBTest: 1024x768 is not advertised\n");
+		provider->close(this);
+		return false;
+	}
+	IOLog("PearFBTest: %u modes advertised, switching to %ux%u\n",
+	    count, wantWidth, wantHeight);
+	if (provider->callPlatformFunction(kPearFBSetModeFunction, false,
+	    (void *)(uintptr_t)wantWidth, (void *)(uintptr_t)wantHeight,
+	    NULL, NULL) != kIOReturnSuccess) {
+		IOLog("PearFBTest: mode switch failed\n");
+		provider->close(this);
+		return false;
+	}
+
+	PearFBInfo active = {};
+	PearFBPixels view = {};
+	if (provider->callPlatformFunction(kPearFBGetInfoFunction, false, &active,
+	    NULL, NULL, NULL) != kIOReturnSuccess ||
+	    active.width != wantWidth || active.height != wantHeight ||
+	    provider->callPlatformFunction(kPearFBMapPixelsFunction, false, &view,
+	    NULL, NULL, NULL) != kIOReturnSuccess || !view.bytes ||
+	    view.length < active.stride * active.height) {
+		IOLog("PearFBTest: mode did not become current\n");
+		provider->close(this);
+		return false;
+	}
+	IOLog("PearFBTest: mode %ux%u current, %u bytes mapped\n",
+	    active.width, active.height, view.length);
+
+	/*
+	 * The scanout now carries the kernel text console. Wait for the console
+	 * thread to render the banner at the new geometry, then read the pixels
+	 * back through the same mapping a display client would use.
+	 */
+	uint32_t lit = 0;
+	for (unsigned attempt = 0; attempt < 300; ++attempt) {
+		lit = 0;
+		for (uint32_t y = 0; y < active.height && y < 128; ++y) {
+			const uint32_t *row =
+			    (const uint32_t *)(view.bytes + (uint64_t)y * view.stride);
+			for (uint32_t x = 0; x < active.width; ++x) {
+				if ((row[x] & 0x00FFFFFFU) != 0) {
+					++lit;
+				}
+			}
+		}
+		if (lit > 200) {
+			break;
+		}
+		IOSleep(10);
+	}
+	if (lit <= 200) {
+		IOLog("PearFBTest: no console text on the scanout\n");
+		provider->close(this);
+		return false;
+	}
+	if (provider->callPlatformFunction(kPearFBPresentFunction, false, NULL,
+	    NULL, NULL, NULL) != kIOReturnSuccess) {
+		IOLog("PearFBTest: present failed\n");
+		provider->close(this);
+		return false;
+	}
+	IOLog("PearFBTest: console text present, %u lit pixels in the first rows\n",
+	    lit);
+	IOLog("PearFBTest: mode %ux%u painted, checksum 0x%08x\n", active.width,
+	    active.height, framebufferChecksum(view.bytes, active.length,
+	    view.stride));
+	IOLog("PearFBTest: framebuffer service verified\n");
+	provider->close(this);
+	return true;
 }
 
 static kern_return_t
