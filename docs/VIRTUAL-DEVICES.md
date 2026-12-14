@@ -45,11 +45,12 @@ shared and tested PCI/resource/interrupt layer.
      ranges as `IODeviceMemory`. Child drivers can use provider-mediated config
      reads/command updates and map BARs through IOKit. The first `PearVirtIO`
      network adapter discovers/maps modern capabilities, negotiates
-     `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC. It also
-     maps an aligned page with XNU `IODMACommand`; it intentionally keeps bus
-     mastering off until queues are fully configured. Split virtqueues,
-     interrupts and packet I/O remain.
-    Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
+     `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC. It
+     allocates DMA-backed split virtqueues with XNU `IODMACommand`, publishes
+     receive buffers, enables bus mastering only after queue configuration, and
+     completes a DHCPDISCOVER/DHCPOFFER exchange in both directions under QEMU.
+     Interrupt completion, multi-queue support and BSD `ifnet` attachment remain.
+     Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status
@@ -116,6 +117,7 @@ Keep QEMU serial logs as CI artifacts and fail fast on XNU panic markers.
 - [Linux VirtIO driver documentation](https://docs.kernel.org/driver-api/virtio/virtio.html) — useful transport/virtqueue architecture reference, not an XNU API.
 - [FreeBSD VirtIO GPU driver](https://cgit.freebsd.org/src/tree/sys/dev/virtio/gpu/virtio_gpu.c) and [FreeBSD virtio_gpu(4)](https://man.freebsd.org/cgi/man.cgi?query=virtio_gpu&sektion=4) — BSD-licensed reference for a 2D framebuffer frontend; adapt protocol ideas, not FreeBSD kernel glue.
 - [XNU IOKit headers](https://github.com/apple-oss-distributions/xnu/tree/main/iokit/IOKit) — kernel service and memory abstractions relevant to kext integration.
+- `scripts/virtio-net-test-peer.rs` — local framed-socket Ethernet peer used by the QEMU test to answer the driver's DHCPDISCOVER deterministically.
 
 Reviewed 2026-12-14. Pin exact upstream revisions and audit each license before
 copying implementation code into `third_party/`.

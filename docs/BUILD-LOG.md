@@ -583,11 +583,14 @@ reads. The nub provides a locked, validated command-register update operation;
 the VirtIO driver leaves bus mastering disabled until queue activation. The
 first `PearVirtIO` network transport validates the modern
 capability chain, maps BAR4, resets the function, negotiates `VERSION_1` and
-`MAC`, and reads QEMU's `52:54:00:12:34:57` address. An aligned page is mapped
-through XNU `IODMACommand` to a device-visible IOVA, while the driver confirms
-bus mastering remains off. QEMU asserts status `0x0b`, successful DMA mapping
-and the disabled bus-master state. Virtqueues, interrupts and packet I/O remain
-unimplemented.
+`MAC`, and reads the device's MAC address. It allocates DMA-backed split
+virtqueues through XNU `IODMACommand`, publishes receive buffers, enables bus
+mastering only after both queues are configured, and sets `DRIVER_OK`. QEMU
+drives it against `scripts/virtio-net-test-peer.rs` over the framed socket
+backend: the transmit queue emits a 354-byte DHCPDISCOVER and the receive queue
+returns a matching DHCPOFFER, proving both directions. Ethernet frame payloads
+account for the 12-byte modern `virtio_net_hdr`. Interrupt-driven completion and
+the BSD `ifnet` glue are still outstanding.
 
 ### 5. Bootable UEFI ISO
 

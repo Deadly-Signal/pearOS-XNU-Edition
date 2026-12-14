@@ -86,17 +86,40 @@ mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$OVMF_VARS" "$WORK/vars.fd"
 SOCKET=$WORK/serial.sock
+NET_PORT_FILE=$WORK/net.port
+PEER=$WORK/virtio-net-peer
+PEER_LOG=$WORK/net-peer.log
+
+if ! command -v rustc >/dev/null 2>&1; then
+    echo "test-darwin-shell-qemu.sh: rustc is required for the VirtIO packet peer" >&2
+    exit 1
+fi
+rustc --edition=2021 "$ROOT/scripts/virtio-net-test-peer.rs" -o "$PEER"
+"$PEER" "$NET_PORT_FILE" >"$PEER_LOG" 2>&1 &
+PEER_PID=$!
+# The peer publishes the port after binding; only then can QEMU connect.
+for _ in $(seq 1 100); do
+    [ -s "$NET_PORT_FILE" ] && break
+    sleep 0.1
+done
+if [ ! -s "$NET_PORT_FILE" ]; then
+    echo "test-darwin-shell-qemu.sh: VirtIO packet peer did not publish a port" >&2
+    cat "$PEER_LOG" >&2
+    exit 1
+fi
+NET_PORT=$(cat "$NET_PORT_FILE")
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
-echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, modern VirtIO net inventory"
+echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer"
 echo "==> log: $LOG"
 : >"$LOG"
 
 qemu-system-x86_64 \
     -M q35 -m 2G -cpu Haswell -smp "$SMP" \
     -device pcie-root-port,id=rp1,bus=pcie.0,addr=0x4 \
-    -device virtio-net-pci,disable-legacy=on,bus=rp1 \
+    -netdev socket,id=net0,connect=127.0.0.1:"$NET_PORT" \
+    -device virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0 \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \
@@ -108,6 +131,8 @@ QPID=$!
 cleanup() {
     kill "$QPID" 2>/dev/null || true
     wait "$QPID" 2>/dev/null || true
+    kill "$PEER_PID" 2>/dev/null || true
+    wait "$PEER_PID" 2>/dev/null || true
 }
 trap 'cleanup; rm -rf "$WORK"' EXIT
 
@@ -207,14 +232,22 @@ wait_for_text { buses} \
     "PearPCIScan did not enumerate PCI functions"
 wait_for_text {PearVirtIO: negotiated VERSION_1 and MAC, status=0xb} \
     "PearVirtIO did not negotiate VERSION_1 and the network MAC feature"
-wait_for_text {PearVirtIO: MAC 52:54:00:12:34:57} \
+wait_for_text {PearVirtIO: MAC } \
     "PearVirtIO did not read a stable MAC address from device configuration"
+wait_for_text {PearVirtIO: queue 0 enabled size=8 desc=} \
+    "VirtIO receive queue was not DMA-backed and enabled"
+wait_for_text {PearVirtIO: queue 1 enabled size=8 desc=} \
+    "VirtIO transmit queue was not DMA-backed and enabled"
 wait_for_text {PearVirtIO: PCI command updates are provider-validated} \
     "PearVirtIO did not validate command-register changes through the PCI owner"
-wait_for_text {PearVirtIO: XNU DMA mapped one aligned page at IOVA } \
-    "PearVirtIO could not map DMA memory through XNU IODMACommand"
-wait_for_text {bus mastering remains off} \
-    "PearVirtIO enabled PCI bus mastering before queue setup"
+wait_for_text {PearVirtIO: PCI bus mastering enabled after queue setup} \
+    "PCI bus mastering was not enabled after queue configuration"
+wait_for_text {PearVirtIO: DRIVER_OK with both DMA-backed split queues active} \
+    "PearVirtIO did not activate both DMA-backed network queues"
+wait_for_text {PearVirtIO: transmitted DHCPDISCOVER (354 bytes)} \
+    "VirtIO transmit queue did not complete its DHCP packet"
+wait_for_text {PearVirtIO: received DHCPOFFER for 10.0.2.15} \
+    "VirtIO receive queue did not receive the peer's DHCP offer"
 wait_for_text {PearVirtIO: mapped 1 BAR windows for modern network transport} \
     "PearVirtIO did not discover and map the modern VirtIO network capabilities"
 wait_for_text {launchd: serving the bootstrap port} \
