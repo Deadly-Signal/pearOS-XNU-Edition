@@ -186,16 +186,22 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      worker owns a persistent Rust interpreter. The filter masks active GPEs
      and acknowledges edge events before evaluation. The worker acknowledges
      level events afterward and only re-enables successful sources. The q35
-     SystemIO handler permits 32-bit reads of PCIU/PCID and writes to BNUM;
-     other hardware access is denied. QEMU exercises `_E01` and Notify on
-     insertion. With UEFI windows available, `PEARBOOT_FEATURES=intx-routes`
-     opts into AML route discovery; `force-aml` tests AML windows and routes
-     together. The interpreter can run `_Lxx`, `_Exx` and `_Qxx`, queue
-     Notify, and coordinate `_EJ0`/`_STA` with a host quiesce/rescan callback.
-     `program_link` checks a single IRQ descriptor against `_PRS`, invokes
-     `_SRS`, verifies `_CRS` and attempts restoration on failure. These paths
-     have host tests; XNU still needs EC queries, link policy and live driver
-     removal/rescan in response to Notify. The DMAR reader validates
+     SystemIO handler permits 32-bit PCIU/PCID reads plus 32-bit BNUM and
+     B0EJ writes; other hardware access is denied. Eject register writes are
+     gated in Rust on a single-slot permit for the resolved bridge. Device
+     Check rescans through firmware `_ADR`, allocates unassigned BARs only
+     from reserved bridge/root windows, and publishes a nub synchronously.
+     Eject Request asks every client to verify quiescence, disables DMA and
+     interrupts, terminates the nub, then runs `_EJ0` and releases BAR claims
+     only after config space confirms the endpoint disappeared. QEMU exercises
+     insert, driver attach, eject and slot reuse. With UEFI windows available,
+     `PEARBOOT_FEATURES=intx-routes` opts into AML route discovery; `force-aml`
+     tests AML windows and routes together. The interpreter can run `_Lxx`,
+     `_Exx` and `_Qxx`, queue Notify, and coordinate `_EJ0`/`_STA` with a host
+     quiesce/rescan callback. `program_link` checks a single IRQ descriptor
+     against `_PRS`, invokes `_SRS`, verifies `_CRS` and attempts restoration
+     on failure. XNU still needs EC queries, link policy, full table lifetime
+     management and broader driver support. The DMAR reader validates
      remapping unit and IOAPIC paths but does not enable VT-d.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy

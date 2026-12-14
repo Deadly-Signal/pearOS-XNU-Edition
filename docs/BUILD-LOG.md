@@ -266,6 +266,19 @@ Result: the kernel runs `pstart`, `vstart`, `PE_init_platform`, `Idle_PTs_init`,
 0xffffff8000200000`). It then panics in the boot thread; the serial log now
 shows the panic text with `serial=1`.
 
+## RAM-disk root readiness during early ACPI hotplug
+
+The generic IOBSD resource-matching barrier in `IOFindBSDRoot()` has a
+30-second timeout. Early PCI hotplug concurrent with kext linking can reach
+that timeout before ext4 has registered, causing ENODEV on the first mount
+and a later root-vnode panic. pearBoot marks an embedded ext-family RAM disk
+with `pear_root_ext4=1`; the XNU root selector requires `PearExt4RootReady`,
+published only after `vfs_fsadd()` succeeds. A bounded timeout reports the
+missing filesystem directly instead of entering the mount retry path.
+The AML runtime QEMU regression checks readiness precedes root selection
+and rejects mount retries or PID 1 failures. TSC calibration also retries
+with longer sampling intervals when short firmware stalls disagree.
+
 ## 2026-12-12 — Commpage write fault and measured clocks
 
 Boot now reaches BSD init and userland root mount with no panic.
@@ -769,7 +782,18 @@ creates one namespace and registers a bounded q35 SystemIO handler.
 See [BUILDING](BUILDING.md) for the kernel and EFI build commands.
 
 `scripts/test-aml-runtime-qemu.sh` added a PCI test device behind a bridge
-and observed GPE 1 and `Notify \_SB_.PCI0.S28_.S08_ value=1`. After Bash
-started, a second insertion produced `S10_` and a second GPE completion.
-The same SCI route then acknowledged a power-button event. This exercises
-live firmware notification; binding a new driver is a separate step.
+and observed GPE 1 and `Notify \_SB_.PCI0.S28_.S08_ value=1`. After the shell
+started, a second insertion produced `S10_` and a second GPE completion,
+followed by an eject request for each slot. Device Check resolved `_ADR`
+through the bridge, assigned BAR0 from the bridge's reserved 2 MiB window,
+and attached the verified pci-testdev MMIO driver. Eject Request stopped and
+unmapped that driver, cleared bus mastering and interrupts, ran `_EJ0`, and
+released the BAR claim once config space showed the slot empty. A third
+insertion reused the same BAR address. The same SCI route then acknowledged a
+power-button event.
+
+`scripts/fetch-puredarwin-userland.sh --check-cache` probes the upstream
+binary cache with a bounded timeout. If `hydra.lab004.dev` is down, the
+bootable-ISO workflow warns, continues with the static bootstrap root image,
+and runs the AML test against that image; it no longer waits indefinitely in
+Nix substitution and still publishes a bootable ISO.

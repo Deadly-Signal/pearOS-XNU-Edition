@@ -15,11 +15,16 @@
 #
 # Usage:
 #   scripts/fetch-puredarwin-userland.sh [--force]
+#   scripts/fetch-puredarwin-userland.sh --check-cache
+#
+# Cancel with the shell's EX_TEMPFAIL status (75) when the upstream cache is
+# unreachable, so CI can continue with the bootstrap root image.
 #
 # Environment:
 #   PEAROS_PD_FLAKE   PureDarwin checkout (default: third_party/PureDarwin)
 #   PEAROS_NIX_STORE  store the artifacts land in (default: /nix/store)
 #   PEAROS_PD_OUT     where to write store-paths.env (default: build/darwin-pd)
+#   PEAROS_PD_CACHE   binary cache URL (default: https://hydra.lab004.dev)
 
 set -euo pipefail
 
@@ -27,26 +32,49 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FLAKE=${PEAROS_PD_FLAKE:-$ROOT/third_party/PureDarwin}
 STORE=${PEAROS_NIX_STORE:-/nix/store}
 OUT=${PEAROS_PD_OUT:-$ROOT/build/darwin-pd}
+CACHE_URL=${PEAROS_PD_CACHE:-https://hydra.lab004.dev}
 FORCE=0
+CHECK_CACHE=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --force) FORCE=1; shift ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        --check-cache) CHECK_CACHE=1; shift ;;
+        -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
         *) echo "fetch-puredarwin-userland.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 
-if ! command -v nix >/dev/null 2>&1; then
-    echo "fetch-puredarwin-userland.sh: nix not found" >&2
-    echo "  install it from https://nixos.org/download (flakes enabled)" >&2
-    exit 1
-fi
+# Probe the narinfo endpoint with a hard timeout before asking Nix to resolve
+# the flake. Nix's own file transfer retries can otherwise spend many minutes
+# behind a stalled proxy or an upstream HTTP 5xx.
+check_cache() {
+    local body status attempt
+    body=$(mktemp "${TMPDIR:-/tmp}/pear-cache.XXXXXX")
+    status=000
+    for attempt in 1 2; do
+        status=$(curl -sS --connect-timeout 5 --max-time 15 -o "$body" \
+            -w '%{http_code}' "$CACHE_URL/nix-cache-info" 2>/dev/null) || status=000
+        if [ "$status" = 200 ] && grep -q '^StoreDir:' "$body"; then
+            rm -f "$body"
+            return 0
+        fi
+        [ "$attempt" = 1 ] && sleep 2
+    done
+    rm -f "$body"
+    echo "fetch-puredarwin-userland.sh: PureDarwin binary cache unavailable" >&2
+    echo "  $CACHE_URL/nix-cache-info returned HTTP $status" >&2
+    echo "  This is an upstream outage; retry later or set PEAROS_USERLAND_TARBALL." >&2
+    return 75
+}
 
-if [ ! -f "$FLAKE/flake.nix" ]; then
-    echo "fetch-puredarwin-userland.sh: no PureDarwin flake at $FLAKE" >&2
-    echo "  clone it: git clone --depth 1 https://github.com/PureDarwin/PureDarwin $FLAKE" >&2
-    exit 1
+if [ "$CHECK_CACHE" = 1 ]; then
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "fetch-puredarwin-userland.sh: curl is required for --check-cache" >&2
+        exit 1
+    fi
+    check_cache
+    exit $?
 fi
 
 ENVFILE=$OUT/store-paths.env
@@ -54,6 +82,24 @@ if [ "$FORCE" != 1 ] && [ -f "$ENVFILE" ]; then
     echo "==> PureDarwin store paths already recorded ($ENVFILE); pass --force to refresh"
     cat "$ENVFILE"
     exit 0
+fi
+
+if ! command -v nix >/dev/null 2>&1; then
+    echo "fetch-puredarwin-userland.sh: nix not found" >&2
+    echo "  install it from https://nixos.org/download (flakes enabled)" >&2
+    exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+    echo "fetch-puredarwin-userland.sh: curl not found (needed for cache probe)" >&2
+    exit 1
+fi
+check_cache
+
+if [ ! -f "$FLAKE/flake.nix" ]; then
+    echo "fetch-puredarwin-userland.sh: no PureDarwin flake at $FLAKE" >&2
+    echo "  clone it: git clone --depth 1 https://github.com/PureDarwin/PureDarwin $FLAKE" >&2
+    exit 1
 fi
 
 mkdir -p "$OUT"
@@ -91,23 +137,32 @@ NIX_OPTS=(
     --extra-experimental-features 'nix-command flakes'
     --option substituters 'https://cache.nixos.org https://hydra.lab004.dev'
     --option trusted-public-keys 'hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M='
- )
+    --option connect-timeout 10
+    --option stalled-download-timeout 60
+    --option filetransfer-retry-attempts 1
+)
 # The default Nix store uses the configured daemon. An absolute --store
 # argument denotes a rooted local store, not the daemon's /nix/store path.
 if [ "$STORE" != /nix/store ]; then
     NIX_OPTS+=(--store "$STORE")
 fi
 
-: > "$ENVFILE"
+# Write only after every package succeeded: a partial fetch must not replace
+# an existing store-paths.env with an incomplete one.
+TMPFILE=$(mktemp "$OUT/.store-paths.XXXXXX")
+trap 'rm -f "$TMPFILE"' EXIT
+NIX_ERROR=$(mktemp "${TMPDIR:-/tmp}/pear-nix.XXXXXX")
+trap 'rm -f "$TMPFILE" "$NIX_ERROR"' EXIT
 for entry in "${ATTRS[@]}"; do
     attr=${entry%%:*}
     var=${entry#*:}
     echo "    $attr"
-    path=$(nix build --no-link "${NIX_OPTS[@]}" --print-out-paths "$FLAKE#$attr" 2>/dev/null | tail -1)
+    path=$(nix build --no-link "${NIX_OPTS[@]}" --print-out-paths "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1)
     # The path Nix prints is the store path *inside* $STORE; with a custom
     # --store it is not literally $path on this filesystem.
     if [ -z "$path" ]; then
         echo "fetch-puredarwin-userland.sh: could not fetch $attr" >&2
+        tail -20 "$NIX_ERROR" >&2
         exit 1
     fi
     # A custom --store is a different root: /nix/store/<hash>-name there is
@@ -117,8 +172,11 @@ for entry in "${ATTRS[@]}"; do
     if [ -d "$local_path" ]; then
         path=$local_path
     fi
-    echo "$var=$path" >> "$ENVFILE"
+    echo "$var=$path" >> "$TMPFILE"
 done
+mv "$TMPFILE" "$ENVFILE"
+rm -f "$NIX_ERROR"
+trap - EXIT
 
 echo
 echo "store paths recorded in $ENVFILE"

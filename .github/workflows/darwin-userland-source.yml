@@ -61,6 +61,9 @@ jobs:
       # The flake takes `corecrypto-src` from ./external/corecrypto, which is a
       # git submodule. Without it the native-ld build fails at configure with
       # "include could not find ... corecrypto-src/pd/host-static.cmake".
+      - name: Check the PureDarwin binary cache
+        run: ./scripts/fetch-puredarwin-userland.sh --check-cache
+
       - name: Check out the flake
         run: |
           set -euo pipefail

@@ -31,6 +31,22 @@
 	</dict>
 	<key>IOKitPersonalities</key>
 	<dict>
+		<key>PearPCITest</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.driver.PCIScan</string>
+			<key>IOClass</key>
+			<string>PearPCITest</string>
+			<key>IOProviderClass</key>
+			<string>PearPCIDevice</string>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>vendor-id</key>
+				<integer>6966</integer>
+				<key>device-id</key>
+				<integer>5</integer>
+			</dict>
+		</dict>
 		<key>PearPCIScan</key>
 		<dict>
 			<key>IOClass</key>

@@ -6,8 +6,8 @@ extern crate alloc;
 use acpi::{Handler, Handle, PhysicalMapping, PciAddress};
 use acpi::aml::{AmlError, GpeTrigger, Interpreter, namespace::AmlName, object::Object,
     op_region::{OpRegion, RegionHandler, RegionSpace}};
-use alloc::{boxed::Box, format, rc::Rc};
-use core::{alloc::{GlobalAlloc, Layout}, cell::Cell, ffi::c_void};
+use alloc::{boxed::Box, format, rc::Rc, sync::Arc, vec};
+use core::{alloc::{GlobalAlloc, Layout}, cell::Cell, ffi::c_void, sync::atomic::{AtomicU64, Ordering}};
 
 extern "C" {
     fn pear_aml_alloc(size: usize, align: usize) -> *mut u8;
@@ -17,6 +17,12 @@ extern "C" {
     fn pear_aml_time() -> u64;
     fn pear_aml_delay(us: u32);
     fn pear_aml_port(port: u16, width: u32, write: bool, value: *mut u32) -> bool;
+    fn pear_aml_pci(op: u32, segment: u16, bus: u8, dev: u8, function: u8) -> u32;
+}
+
+fn pci(op: u32, address: PciAddress) -> u32 {
+    // The boot-lifetime provider serializes all configuration cycles.
+    unsafe { pear_aml_pci(op, address.segment(), address.bus(), address.device(), address.function()) }
 }
 
 struct Kernel;
@@ -35,7 +41,13 @@ fn log(message: &str) {
     unsafe { pear_aml_log(message.as_ptr(), message.len()) }
 }
 
-struct Ports;
+// A nonzero permit binds one _EJ0 call to the selected q35 bridge and
+// slot. The high word contains BSEL, the low word a one-hot eject mask.
+#[derive(Default)]
+struct Ports {
+    permit: AtomicU64,
+    selected: AtomicU64,
+}
 impl Ports {
     fn access(region: &OpRegion, offset: usize, width: usize, write: bool, mut data: u32)
         -> Result<u64, AmlError> {
@@ -48,12 +60,23 @@ impl Ports {
         Ok(data as u64)
     }
 }
-impl RegionHandler for Ports {
+struct OwnedPorts(Arc<Ports>);
+impl RegionHandler for OwnedPorts {
     fn read(&self, r: &OpRegion, o: usize, w: usize) -> Result<u64, AmlError> {
-        Self::access(r, o, w, false, 0)
+        Ports::access(r, o, w, false, 0)
     }
     fn write(&self, r: &OpRegion, o: usize, w: usize, v: u64) -> Result<(), AmlError> {
-        Self::access(r, o, w, true, v as u32).map(|_| ())
+        let port = r.base.checked_add(o as u64).ok_or(AmlError::IndexOutOfBounds)?;
+        if port == 0xcc8 {
+            let permit = self.0.permit.swap(0, Ordering::Relaxed);
+            if permit == 0 || v != permit & 0xffff_ffff ||
+                self.0.selected.load(Ordering::Relaxed) != permit >> 32 {
+                return Err(AmlError::HostAccessDenied);
+            }
+        }
+        Ports::access(r, o, w, true, v as u32)?;
+        if port == 0xcd0 { self.0.selected.store(v, Ordering::Relaxed); }
+        Ok(())
     }
 }
 
@@ -94,9 +117,18 @@ impl Handler for Host {
     deny_access!(read_io_u8, write_io_u8, u8, _p: u16);
     deny_access!(read_io_u16, write_io_u16, u16, _p: u16);
     deny_access!(read_io_u32, write_io_u32, u32, _p: u16);
-    deny_access!(read_pci_u8, write_pci_u8, u8, _a: PciAddress, _o: u16);
+    // Only the two bridge topology reads used by pci_address_for_device.
+    fn read_pci_u8(&self, a: PciAddress, offset: u16) -> u8 {
+        if offset != 0x0e { return self.deny(); }
+        (pci(0x0c, a) >> 16) as u8
+    }
+    fn write_pci_u8(&self, _: PciAddress, _: u16, _: u8) { self.deny() }
     deny_access!(read_pci_u16, write_pci_u16, u16, _a: PciAddress, _o: u16);
-    deny_access!(read_pci_u32, write_pci_u32, u32, _a: PciAddress, _o: u16);
+    fn read_pci_u32(&self, a: PciAddress, offset: u16) -> u32 {
+        if offset != 0x18 { return self.deny(); }
+        pci(0x18, a)
+    }
+    fn write_pci_u32(&self, _: PciAddress, _: u16, _: u32) { self.deny() }
     fn nanos_since_boot(&self) -> u64 { unsafe { pear_aml_time() } }
     fn stall(&self, us: u64) {
         let Some(left) = self.0.delay.get().checked_sub(us) else { return self.deny(); };
@@ -120,7 +152,7 @@ impl Handler for Host {
     }
 }
 
-struct Runtime { host: Host, vm: Interpreter<Host> }
+struct Runtime { host: Host, vm: Interpreter<Host>, ports: Arc<Ports> }
 impl Runtime {
     fn load(mut data: &[u8]) -> Result<Box<Self>, AmlError> {
         let host = Host::default();
@@ -140,9 +172,10 @@ impl Runtime {
             data = &data[len..];
             sig = b"SSDT";
         }
-        vm.install_region_handler(RegionSpace::SystemIO, Ports);
+        let ports = Arc::new(Ports::default());
+        vm.install_region_handler(RegionSpace::SystemIO, OwnedPorts(ports.clone()));
         vm.enable_notifications();
-        Ok(Box::new(Self { host, vm }))
+        Ok(Box::new(Self { host, vm, ports }))
     }
     fn trigger(&self, n: u8) -> i32 {
         let mut result = 0;
@@ -155,6 +188,38 @@ impl Runtime {
         }
         result
     }
+    fn hotplug(&self, path: &AmlName, value: u8) -> Result<(), AmlError> {
+        let address = self.vm.pci_address_for_device(path)?;
+        if value == 1 {
+            if pci(1, address) != 0 { return Err(AmlError::HostAccessDenied); }
+            return Ok(());
+        }
+        let method = "_EJ0".parse::<AmlName>()?.resolve(path)?;
+        let object = self.vm.namespace.lock().get(method.clone())?;
+        if !matches!(&*object, Object::Method { flags, .. } if flags.arg_count() == 1) {
+            return Err(AmlError::InvalidEventMethod);
+        }
+        let selector = "BSEL".parse::<AmlName>()?.resolve(&path.parent()?)?;
+        let bus = self.vm.evaluate(selector, vec![])?.as_integer()?;
+        let slot = "_SUN".parse::<AmlName>()?.resolve(path)?;
+        let device = self.vm.evaluate(slot, vec![])?.as_integer()?;
+        if bus > u32::MAX as u64 || device != address.device() as u64 || address.function() != 0 {
+            return Err(AmlError::PrtInvalidAddress);
+        }
+        // Never grant a firmware eject until the PCI provider has stopped
+        // all clients and verified the endpoint's interrupt and DMA state.
+        if pci(3, address) != 0 { return Err(AmlError::TableBusy); }
+        self.ports.selected.store(u64::MAX, Ordering::Relaxed);
+        self.ports.permit.store((bus << 32) | (1 << device), Ordering::Relaxed);
+        let result = self.vm.evaluate(method, vec![Object::Integer(1).wrap()]);
+        self.ports.permit.store(0, Ordering::Relaxed);
+        // Even a failing AML method may have already removed the device.
+        let confirmed = pci(4, address);
+        result?;
+        if confirmed != 0 { return Err(AmlError::HostAccessDenied); }
+        Ok(())
+    }
+
     fn dispatch(&mut self, n: u8) -> Result<(), AmlError> {
         self.host.reset();
         let trigger = match self.trigger(n) {
@@ -165,15 +230,27 @@ impl Runtime {
         result?;
         self.host.aml_checkpoint()?;
         for event in notifications {
+            let mut target = None;
             self.vm.namespace.lock().traverse(|scope, level| {
                 for (name, (flags, object)) in &level.values {
                     if !flags.is_alias() && core::ptr::eq(&**object, &*event.target) {
                         let path = AmlName::from_name_seg(*name).resolve(scope)?;
-                        log(&format!("Notify {path} value={}", event.value));
+                        target = Some(path);
+                        break;
                     }
                 }
-                Ok(true)
+                Ok(target.is_none())
             })?;
+            if let Some(path) = target {
+                log(&format!("Notify {path} value={}", event.value));
+                if matches!(event.value, 1 | 3) && matches!(&*event.target, Object::Device) {
+                    // A declined request is not a GPE failure. Re-enable
+                    // the source so other slots remain operational.
+                    if let Err(error) = self.hotplug(&path, event.value) {
+                        log(&format!("hotplug {path} failed: {error:?}"));
+                    }
+                }
+            }
         }
         Ok(())
     }

@@ -229,9 +229,13 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       host unloading without reverting stores to existing objects.
 - [x] Link the resident AML interpreter into XNU and dispatch SCI/GPE on its
       worker. QEMU verifies two PCI insertions via q35 SystemIO and Notify.
+- [x] Serve q35 Device Check and Eject Request from the resident worker:
+      allocate reserved bridge BAR windows, attach a verified MMIO test
+      driver, quiesce and release it, then confirm QEMU ejected the slot and
+      reuse its BAR on the next insertion.
 - [ ] Validate live physical firmware and nonzero-segment hardware. Finish
       AML error handling, additional region owners, EC/SMBus, link allocation
-      and PCI driver attach/removal. Enable and verify interrupt remapping;
+      and broader PCI driver support. Enable and verify interrupt remapping;
       see `docs/VIRTUAL-DEVICES.md`.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.

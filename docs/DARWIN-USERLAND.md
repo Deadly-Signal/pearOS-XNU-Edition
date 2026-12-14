@@ -33,6 +33,13 @@ passed with `--option substituters` on the command line, because Nix ignores a
 (`PEAROS_NIX_STORE`) works and needs no root — but see the broken-symlink note
 under path 2 before using one for a from-source build.
 
+The script first probes `$PEAROS_PD_CACHE/nix-cache-info` (default
+`https://hydra.lab004.dev`) with a bounded timeout. On an upstream outage it
+exits 75 (`EX_TEMPFAIL`) without touching an existing `store-paths.env`. The
+bootable-ISO workflow treats that as an upstream cache outage: it emits a
+warning and builds/tests the ISO with the static bootstrap root image. Once
+the cache is available again, the normal Darwin userland stage resumes.
+
 ### Path 2: compile from source in CI
 
 `.github/workflows/darwin-userland-source.yml` (manual or weekly) builds at a

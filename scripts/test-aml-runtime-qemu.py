@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Exercise q35's ACPI PCI insertion GPE twice, then check fixed SCI delivery."""
+"""Exercise q35 PCI insert, driver matching, eject and slot reuse through AML."""
 import argparse
 import os
 from pathlib import Path
 import runpy
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,19 +24,51 @@ def exercise(vm):
     vm.wait(rb"PearACPI: fixed SCI ready")
     # Bridge 05.0 is S28. Its _E01 -> PCNT -> DVNT path uses slot << 3
     # for the child NameSeg. Distinct targets prove a second edge was handled.
-    for slot, target in ((1, b"S08"), (2, b"S10")):
+    first_bar = None
+    for slot, target in ((1, b"S08"), (2, b"S10"), (1, b"S08")):
         if slot == 2:
-            # The same resident VM must still dispatch after BSD init.
-            vm.wait(rb"bash-[0-9]")
-            print("PASS: Darwin shell reached between insertions", flush=True)
+            # The same resident VM must still dispatch after BSD init. A CI
+            # run without the upstream PureDarwin userland boots the static
+            # bootstrap shell instead, so accept either shell prompt.
+            vm.wait(rb"(?:bash-[0-9]|pearOS bootstrap shell \(pearsh\))")
+            ready = vm.data.find(b"pearOS: ext4 root filesystem ready")
+            root = vm.data.find(b"BSD root: md0")
+            if ready < 0 or root < ready:
+                raise RuntimeError("BSD selected the RAM disk before ext4 readiness")
+            if re.search(rb"cannot mount root|mount\(\d+\) failed|failed loading /sbin/launchd|panic\(cpu", vm.data):
+                raise RuntimeError("root mount or PID 1 failed during early hotplug")
+            print("PASS: ext4 registered before first root mount; shell reached between insertions", flush=True)
         start = len(vm.data)
         vm.execute("device_add", {"driver": "pci-testdev", "id": f"probe{slot}",
                                   "bus": "hp", "addr": str(slot)})
-        # Notify may be queued separately from method completion.
         vm.wait(rb"PearAML: GPE 0x0*1 complete", start)
         vm.wait(rb"PearAML: Notify [^\r\n]*\b" + target +
                 rb"_?\b[^\r\n]*value=(?:0x)?0*1\b", start)
-        print(f"PASS: GPE 1 and {target.decode()} Device Check", flush=True)
+        inserted = re.search(rb"inserted 01:0%d\.0 BAR0=0x([0-9a-f]+)" % slot, vm.data[start:])
+        if not inserted or b"PearPCITest: attached" not in vm.data[start:]:
+            raise RuntimeError("Device Check did not bind and verify the MMIO driver")
+        bar = int(inserted.group(1), 16)
+        if not bar or (first_bar is not None and first_bar != bar):
+            raise RuntimeError("the released bridge aperture was not reused")
+        first_bar = bar
+        print(f"PASS: GPE 1 and {target.decode()} Device Check, driver attached BAR0={bar:#x}", flush=True)
+        start = len(vm.data)
+        vm.execute("device_del", {"id": f"probe{slot}"})
+        vm.wait(rb"PearAML: GPE 0x0*1 complete", start)
+        end = vm.data[start:]
+        markers = [target + b"_ value=3", b"PearPCITest: stopped",
+                   b"quiesced 01:0%d.0 DMA and interrupts disabled" % slot,
+                   b"removed 01:0%d.0, BAR claims released" % slot]
+        offset = 0
+        for marker in markers:
+            position = end.find(marker, offset)
+            if position < 0:
+                raise RuntimeError(f"missing or out-of-order eject marker {marker!r}")
+            offset = position + len(marker)
+        devices = vm.execute("qom-list", {"path": "/machine/peripheral"})
+        if any(device["name"] == f"probe{slot}" for device in devices):
+            raise RuntimeError("QEMU retained the ejected endpoint")
+        print(f"PASS: {target.decode()} stopped, quiesced and absent from QEMU", flush=True)
     start = len(vm.data)
     vm.execute("system_powerdown")
     vm.wait(rb"PearACPI: fixed SCI power-button event", start)
@@ -68,7 +101,7 @@ def main():
             "-m", "2G", "-smp", "2", "-nic", "none", "-vga", "std",
             # A conventional bridge avoids native PCIe slot interrupts.
             "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=on",
-            "-device", "pci-bridge,id=hp,chassis_nr=1,addr=5",
+            "-device", "pci-bridge,id=hp,chassis_nr=1,addr=5,mem-reserve=2M,io-reserve=4K",
             "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,unit=1,file={work / 'vars.fd'}",
             "-drive", f"format=raw,file=fat:rw:{work / 'esp'}",

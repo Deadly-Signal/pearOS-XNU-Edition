@@ -197,7 +197,7 @@ if want PearPCIScan; then
     PCI_SRC=$STAGE/PearPCIScan
     rm -rf "$PCI_SRC"
     mkdir -p "$PCI_SRC/srcs"
-    cp "$ROOT/src/kexts/pear_pci_scan/pci_scan.cpp" "$PCI_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_pci_scan/"{pci_scan.cpp,*.h} "$PCI_SRC/srcs/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearPCIScan.kext/Contents/MacOS/PearPCIScan" ]; then
         build_one PearPCIScan "$PCI_SRC" "$ROOT/src/kexts/pear_pci_scan/Info.plist"
     else

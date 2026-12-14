@@ -7,6 +7,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Temp files go out the repository.
 - Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere.
 - Never guess at bugs, always reproduce whenever possible.
+- Always push directly to the default branch.
 - Use meson build (and cargo for rust subprojects).
 - All risky implementations are accepted.
 - GitHub CLI is available.

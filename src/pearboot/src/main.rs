@@ -46,18 +46,18 @@ const CMDLINE: &[u8] = if cfg!(feature = "aml-runtime") {
     if PEARBOOT_RAMDISK.is_empty() {
         b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1"
     } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 rd=md0"
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_root_ext4=1 rd=md0"
     }
 } else if cfg!(feature = "fixed-sci") {
     if PEARBOOT_RAMDISK.is_empty() {
         b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1"
     } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 rd=md0"
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_root_ext4=1 rd=md0"
     }
 } else if PEARBOOT_RAMDISK.is_empty() {
     b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1"
 } else {
-    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 rd=md0"
+    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_root_ext4=1 rd=md0"
 };
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
@@ -736,7 +736,7 @@ fn collect_memory_map(
 // ---------------------------------------------------------------------------
 
 /// Us per sample; long enough to average out firmware stall granularity.
-const CLOCK_SAMPLES: usize = 4;
+const CLOCK_SAMPLES: usize = 8;
 
 /// Measure the TSC frequency against the firmware stall service.
 ///
@@ -746,15 +746,28 @@ const CLOCK_SAMPLES: usize = 4;
 fn measure_tsc(console: &Console, bs: &mut efi::BootServices) -> Option<u64> {
     use pearboot_core::clock::{consensus, tsc_frequency, CLOCK_SAMPLE_US};
     let mut samples = [None; CLOCK_SAMPLES];
-    for sample in samples.iter_mut() {
-        let before = rdtsc();
-        if is_error((bs.stall)(CLOCK_SAMPLE_US)) {
-            break;
+    // Retry using longer intervals if the firmware stall is noisy under
+    // host scheduling. Keep the same agreement requirement; never replace
+    // a measured TSC with a guessed nominal frequency here.
+    let mut estimate = None;
+    for duration in [CLOCK_SAMPLE_US, 5 * CLOCK_SAMPLE_US, 10 * CLOCK_SAMPLE_US] {
+        samples.fill(None);
+        for i in 0..samples.len() {
+            let before = rdtsc();
+            if is_error((bs.stall)(duration)) {
+                break;
+            }
+            let after = rdtsc();
+            samples[i] = tsc_frequency(after.wrapping_sub(before), duration as u64);
+            if i >= 2 {
+                if let Some(hz) = consensus(&samples[..=i]) {
+                    estimate = Some(hz);
+                    break;
+                }
+            }
         }
-        let after = rdtsc();
-        *sample = tsc_frequency(after.wrapping_sub(before), CLOCK_SAMPLE_US as u64);
+        if estimate.is_some() { break; }
     }
-    let estimate = consensus(&samples);
     if estimate.is_none() {
         console.puts("pearboot: no stable TSC measurement\n");
     }

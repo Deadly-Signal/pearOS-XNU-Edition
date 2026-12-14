@@ -10,6 +10,7 @@
  * the ext4 equivalent.
  */
 #include <IOKit/IOService.h>
+#include <IOKit/IOLib.h>
 
 extern "C" {
     int ext4_vfs_register(void);
@@ -32,8 +33,15 @@ org_puredarwin_filesystems_ext4::start(IOService *provider)
 {
     if (!super::start(provider))
         return false;
-    if (ext4_vfs_register() != 0)
+    int error = ext4_vfs_register();
+    if (error != 0) {
+        IOLog("pearos: ext4 VFS registration failed: %d\n", error);
         return false;
+    }
+    // The generic IOBSD match can time out while other kexts are linking.
+    // Publish only after vfs_fsadd has installed the vnode operation vectors.
+    publishResource("PearExt4RootReady");
+    IOLog("pearos: ext4 VFS ready\n");
     registerService();
     return true;
 }

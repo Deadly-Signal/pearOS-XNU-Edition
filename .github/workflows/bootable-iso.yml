@@ -58,8 +58,15 @@ jobs:
             trusted-users = root runner
 
       - name: Fetch pinned PureDarwin runtime
+        id: userland
         run: |
           set -euo pipefail
+          if ! ./scripts/fetch-puredarwin-userland.sh --check-cache; then
+            echo "::warning title=PureDarwin cache unavailable::Upstream https://hydra.lab004.dev is unavailable; continuing with the static bootstrap root image."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
           git clone --filter=blob:none https://github.com/PureDarwin/PureDarwin "$RUNNER_TEMP/PureDarwin"
           git -C "$RUNNER_TEMP/PureDarwin" checkout "$PUREDARWIN_REV"
           git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
@@ -81,7 +88,11 @@ jobs:
           ./scripts/build-rootfs.sh --force
           ./scripts/build-launchd.sh --force
           ./scripts/build-pearos-daemons.sh --force
-          ./scripts/stage-darwin-userland.sh
+          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
+            ./scripts/stage-darwin-userland.sh
+          else
+            echo "::notice title=Bootstrap root image::Skipping the Darwin userland stage; the ISO carries the static bootstrap shell."
+          fi
 
       - name: Build the real loader and package the ISO
         run: |
@@ -93,7 +104,12 @@ jobs:
           (cd build && sha256sum pearos-x86_64.iso > pearos-x86_64.iso.sha256)
 
       - name: Test the embedded Darwin payload in QEMU
-        run: ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+        run: |
+          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
+            ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+          else
+            ./scripts/test-shell-qemu.sh --timeout 240
+          fi
 
       - name: Exercise resident AML and deferred GPE dispatch
         run: |

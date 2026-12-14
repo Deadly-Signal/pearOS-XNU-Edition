@@ -3,7 +3,7 @@
  * Early PCI root enumerator for q35 bring-up. It owns configuration access
  * during discovery, sizes firmware-assigned BARs with decode temporarily
  * disabled, restores device state, and publishes validated IOKit device nubs.
- * It does not assign unconfigured BARs or enable bus mastering.
+ * New hotplug endpoints may use reserved bridge windows after discovery.
  */
 // Host integration tests provide the IOKit boundary and memory-backed ECAM.
 #ifndef PEAR_PCI_HOST_TEST
@@ -14,6 +14,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOLib.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
@@ -55,6 +56,7 @@ public:
 	    bool waitForFunction, void *param1, void *param2,
 	    void *param3, void *param4) override;
 	void setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function);
+	bool quiesce();
 	void setMSIXResource(uint8_t cap, uint8_t index, uint32_t offset, uint16_t count)
 	{
 		fMsixCap = cap;
@@ -583,6 +585,10 @@ PearPCIDevice::callPlatformFunction(const char *functionName,
 	(void)waitForFunction;
 	(void)param3;
 	(void)param4;
+#ifndef PEAR_PCI_HOST_TEST
+	// A retained, terminated nub must never access a reused BDF.
+	if (isInactive()) return kIOReturnNotOpen;
+#endif
 	if (functionName && !strcmp(functionName, "PearPCIRegisterINTxFilter")) {
 		return setINTxFilter(static_cast<IOService *>(param1), param2, true);
 	}
@@ -1126,7 +1132,8 @@ pci_log_assigned_resources(uint16_t segment, uint8_t bus, uint8_t device, uint8_
 static bool
 pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function,
     uint32_t id, uint32_t classReg, uint32_t headerReg,
-    const PciBarInfo *bars, const PciInterruptInfo *interruptInfo, const IntxRoute *route)
+    const PciBarInfo *bars, const PciInterruptInfo *interruptInfo, const IntxRoute *route,
+    PearPCIDevice **live = NULL)
 {
 	IOService *parent = IOService::getServiceRoot();
 	if (!parent) {
@@ -1295,6 +1302,14 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 		    (unsigned)bus, (unsigned)device, (unsigned)function);
 		return false;
 	}
+#ifndef PEAR_PCI_HOST_TEST
+	if (live) {
+		// Finish matching before another SCI can request removal.
+		nub->registerService(kIOServiceSynchronous);
+		nub->retain();
+		*live = nub;
+	} else
+#endif
 	nub->registerService();
 	printf("pearos-pci: nub config read verified for %02x:%02x.%x\n",
 	    (unsigned)bus, (unsigned)device, (unsigned)function);
@@ -1307,6 +1322,12 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 	nub->release();
 	return true;
 }
+
+#ifndef PEAR_PCI_HOST_TEST
+#include "testdev.h"
+#include "hotplug_bars.h"
+#include "hotplug.h"
+#endif
 
 /*
  * The booter extension kmod entry is guaranteed to run; relying on the
@@ -1324,6 +1345,9 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 	uint8_t busQueue[256];
 	bool visited[256] = {};
 	BridgeParent parents[256] = {};
+#ifndef PEAR_PCI_HOST_TEST
+	auto *root = pci_hotplug_root(segment, firstBus, lastBus);
+#endif
 	uint32_t queueHead = 0;
 	uint32_t queueTail = 0;
 
@@ -1349,6 +1373,9 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 				if (!pci_function_present(id)) {
 					continue;
 				}
+#ifndef PEAR_PCI_HOST_TEST
+				if (root) root->bootSlots[b] |= 1U << d;
+#endif
 				const uint32_t classReg = pci_read(segment, b, d, f, 0x08);
 				const uint32_t headerReg = pci_read(segment, b, d, f, 0x0C);
 				const uint8_t classCode = (uint8_t)(classReg >> 24);
@@ -1391,6 +1418,9 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 			}
 		}
 	}
+#ifndef PEAR_PCI_HOST_TEST
+	if (root) memcpy(root->parents, parents, sizeof(parents));
+#endif
 	printf("pearos-pci: PCI scan complete: %u functions, %u bridges, %u buses\n",
 	    (unsigned)functions, (unsigned)bridges, (unsigned)busesVisited);
 }
@@ -1420,6 +1450,12 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 	// No valid resource map: enumerate segment zero read-only as before,
 	// but do not claim BARs. Never fall back across a nonzero segment.
 	if (!scanned && gRootResourceCount == 0) pci_scan_root(0, 0, 255);
+#ifndef PEAR_PCI_HOST_TEST
+	IOService *platform = IOService::getPlatform();
+	if (platform && gHotplugRoots && platform->callPlatformFunction(
+	    "PearRegisterPCIHotplug", false, (void *)pci_hotplug_event, NULL, NULL, NULL) != kIOReturnSuccess)
+		printf("pearos-pci: hotplug registration failed\n");
+#endif
 	return KERN_SUCCESS;
 }
 

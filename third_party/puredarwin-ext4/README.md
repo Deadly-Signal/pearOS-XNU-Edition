@@ -25,7 +25,8 @@ the kernel the first time an inode landed at the end of its block. The check
 now comes first, which also matches the `em_inode_size <= 128` early return the
 function already had. Upstream should get the same fix.
 
-Everything else is byte-identical to upstream. The bundle needs a `_kmod_info`
+The IOKit shim also publishes `PearExt4RootReady` after successful VFS
+registration so the RAM-disk root mount can synchronize with the driver. The bundle needs a `_kmod_info`
 that a kernel-collection build provides from `__PRELINK_INFO`, so
 `src/kexts/ext4/glue.cpp` adds the `KMOD_EXPLICIT_DECL`. Build flags live in
 `scripts/build-kexts.sh`.
