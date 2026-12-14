@@ -31,7 +31,14 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always prefer things to be auto-growable over fixed values whenever possible.
 - Default filesystem: `ext4`.
 - Most things (e.g, drivers) might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.
-- git commit must always use `-s` argument.
+- git commit must always use `-s` argument. Git commit style:
+```
+<type>(<optional scope>): <description>
+
+<body>
+
+<footer(s)>
+```
 - Always update build setup step by step in `docs` with good details.
 - Always quick review git diff before commiting.
 - **You MUST use Edit tool call/function; Do NOT use scripted Python/`sed` shell commands to edit source code. Scripted edits may break the code!**
@@ -57,3 +64,4 @@ LICENSE
 ...
 ```
 - Research sources: https://github.com/pearOS-bsd and https://pearos-bsd.github.io/codemap/ (these have everything we'll need, so always peek pearOS-bsd), https://github.com/PureDarwin/PureDarwin
+
