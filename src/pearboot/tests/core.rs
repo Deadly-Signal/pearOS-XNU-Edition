@@ -667,18 +667,18 @@ fn payload_spreads_several_kexts_without_overlap() {
 
 #[test]
 fn payload_holds_the_real_booter_kext_set() {
-    // The loader publishes five kexts plus the root image; keep a check that
+    // The loader publishes six kexts plus the root image; keep a check that
     // this set fits the planning table and stays inside the 32-bit range the
     // kernel's `_BooterKextFileInfo` can name.
     let (info, exec, path) = stub_blobs();
     let one = (&info[..], &exec[..], path);
-    let kexts: [(&[u8], &[u8], &[u8]); 5] = [one, one, one, one, one];
+    let kexts: [(&[u8], &[u8], &[u8]); 6] = [one, one, one, one, one, one];
     assert!(kexts.len() <= payload::MAX_BOOTER_KEXTS);
 
     let image = [0x11u8; 4096];
     let plan = payload::plan(0x20_0000, u64::MAX, &kexts, &image).expect("plan");
-    assert_eq!(plan.kext_count(), 5);
-    assert_eq!(plan.entry_count(), 6);
+    assert_eq!(plan.kext_count(), 6);
+    assert_eq!(plan.entry_count(), 7);
 
     let mut previous_end = 0x20_0000;
     for kext in plan.kexts.iter().flatten() {

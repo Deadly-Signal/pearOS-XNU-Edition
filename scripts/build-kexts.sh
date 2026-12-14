@@ -214,6 +214,21 @@ if want PearVirtIO; then
     fi
 fi
 
+# VirtIO GPU 2D, on the same shared transport as the network/block drivers.
+if want PearVirtIOGpu; then
+    VIRTIO_GPU_SRC=$OUT/.src/PearVirtIOGpu
+    rm -rf "$VIRTIO_GPU_SRC"
+    mkdir -p "$VIRTIO_GPU_SRC/srcs"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_common.h" "$VIRTIO_GPU_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_common.cpp" "$VIRTIO_GPU_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio_gpu/virtio_gpu.cpp" "$VIRTIO_GPU_SRC/srcs/"
+    if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVirtIOGpu.kext/Contents/MacOS/PearVirtIOGpu" ]; then
+        build_one PearVirtIOGpu "$VIRTIO_GPU_SRC" "$ROOT/src/kexts/pear_virtio_gpu/Info.plist"
+    else
+        echo "==> kext already built (PearVirtIOGpu.kext); pass --force to rebuild"
+    fi
+fi
+
 # Apple's IOStorageFamily. The Info.plist has one `#if TARGET_OS_OSX` block
 # (upstream expects the build system to run it through the preprocessor), so
 # unifdef it here instead of editing the vendored file.

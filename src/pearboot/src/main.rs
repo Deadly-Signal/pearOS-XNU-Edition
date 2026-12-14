@@ -446,6 +446,13 @@ const VIRTIO_KEXT_EXEC: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_exec.bin"));
 const VIRTIO_KEXT_PATH: &[u8] = b"/pearboot/PearVirtIO.kext\0";
 
+/// Modern VirtIO GPU 2D scanout validation.
+const VIRTIO_GPU_KEXT_INFO: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_gpu_info.bin"));
+const VIRTIO_GPU_KEXT_EXEC: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_gpu_exec.bin"));
+const VIRTIO_GPU_KEXT_PATH: &[u8] = b"/pearboot/PearVirtIOGpu.kext\0";
+
 /// Apple's IOStorageFamily: defines IOStorage, IOMedia, IOBlockStorageDriver
 /// and the partition schemes. It has to be loaded before root selection runs
 /// because `IOService::setRootMedia()` looks `IOBlockStorageDriver` up by name
@@ -505,6 +512,12 @@ static BOOTER_KEXTS: &[BooterKext] = &[
         info: VIRTIO_KEXT_INFO,
         exec: VIRTIO_KEXT_EXEC,
         path: VIRTIO_KEXT_PATH,
+    },
+    BooterKext {
+        identifier: "com.pearos.gpu",
+        info: VIRTIO_GPU_KEXT_INFO,
+        exec: VIRTIO_GPU_KEXT_EXEC,
+        path: VIRTIO_GPU_KEXT_PATH,
     },
     BooterKext {
         identifier: "com.apple.filesystems.ext4",

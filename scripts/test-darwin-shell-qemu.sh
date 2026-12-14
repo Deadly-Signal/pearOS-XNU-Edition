@@ -122,7 +122,7 @@ NET_PORT=$(cat "$NET_PORT_FILE")
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
-echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer + block disk"
+echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net DHCP peer + block + GPU"
 echo "==> log: $LOG"
 : >"$LOG"
 
@@ -133,6 +133,7 @@ qemu-system-x86_64 \
     -device virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0 \
     -drive if=none,id=vd0,format=raw,file="$DISK" \
     -device virtio-blk-pci,disable-legacy=on,drive=vd0 \
+    -device virtio-gpu-pci,disable-legacy=on \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     -drive format=raw,file=fat:rw:"$WORK/esp" \
@@ -276,6 +277,10 @@ wait_for_text {PearVirtIOBlock: block DRIVER_OK with DMA-backed request queue} \
     "the VirtIO block request queue was not activated"
 wait_for_text {PearVirtIOBlock: block read sector 0 (MBR signature 55aa)} \
     "the VirtIO block read of sector 0 did not complete"
+wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
+    "the VirtIO GPU control queue was not activated"
+wait_for_text {PearVirtIOGpu: 2D scanout active } \
+    "the VirtIO GPU 2D scanout did not become active"
 wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for_text {launchd: started the job com.apple.console-shell} \

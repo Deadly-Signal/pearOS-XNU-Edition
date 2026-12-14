@@ -266,6 +266,83 @@ Transport::allocatePage(DmaPage *page)
 }
 
 bool
+Transport::allocateBuffer(uint32_t length, DmaBuffer *buffer)
+{
+	if (!buffer || length == 0) {
+		return false;
+	}
+	/*
+	 * Clear only the scalar fields. `DmaBuffer` embeds the (large) segment
+	 * array, so `*buffer = DmaBuffer()` would put a multi-KiB temporary on the
+	 * 16 KiB kernel stack and fault; segmentCount is the only live state.
+	 */
+	buffer->memory = NULL;
+	buffer->command = NULL;
+	buffer->bytes = NULL;
+	buffer->length = 0;
+	buffer->segmentCount = 0;
+	buffer->memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+	    kIODirectionInOut, length, 4096);
+	buffer->command = IODMACommand::withSpecification(
+	    kIODMACommandOutputHost64, 64, 0,
+	    IODMACommand::kMapped, 0, 1);
+	if (!buffer->memory || !buffer->command ||
+	    buffer->command->setMemoryDescriptor(buffer->memory, true) !=
+	    kIOReturnSuccess) {
+		IOLog("PearVirtIO: DMA buffer allocation/prepare failed\n");
+		return false;
+	}
+	buffer->bytes = (uint8_t *)buffer->memory->getBytesNoCopy();
+	if (!buffer->bytes) {
+		IOLog("PearVirtIO: DMA buffer has no kernel mapping\n");
+		return false;
+	}
+	memset(buffer->bytes, 0, length);
+	buffer->length = length;
+	buffer->segmentCount = 0;
+
+	UInt64 offset = 0;
+	while (offset < length) {
+		IODMACommand::Segment64 segment = {};
+		UInt32 count = 1;
+		const IOReturn result = buffer->command->gen64IOVMSegments(
+		    &offset, &segment, &count);
+		if (result != kIOReturnSuccess || count != 1 ||
+		    segment.fLength == 0 ||
+		    buffer->segmentCount == sizeof(buffer->segments) /
+		    sizeof(buffer->segments[0])) {
+			IOLog("PearVirtIO: DMA buffer segment walk failed\n");
+			return false;
+		}
+		buffer->segments[buffer->segmentCount].iova = segment.fIOVMAddr;
+		buffer->segments[buffer->segmentCount].length =
+		    (uint32_t)segment.fLength;
+		++buffer->segmentCount;
+	}
+	return true;
+}
+
+void
+Transport::releaseBuffer(DmaBuffer *buffer)
+{
+	if (!buffer) {
+		return;
+	}
+	if (buffer->command) {
+		(void)buffer->command->clearMemoryDescriptor(true);
+		buffer->command->release();
+	}
+	if (buffer->memory) {
+		buffer->memory->release();
+	}
+	buffer->memory = NULL;
+	buffer->command = NULL;
+	buffer->bytes = NULL;
+	buffer->length = 0;
+	buffer->segmentCount = 0;
+}
+
+bool
 Transport::allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size)
 {
 	constexpr uint32_t kPageSize = 4096;

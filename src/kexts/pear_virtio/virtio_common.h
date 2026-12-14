@@ -75,6 +75,28 @@ struct VirtQueueDescriptor {
 	uint16_t next;
 };
 
+/* One device-visible scatter/gather run of a larger buffer. */
+struct DmaSegment {
+	uint64_t iova;
+	uint32_t length;
+};
+
+/*
+ * A multi-page buffer described by several DMA segments. VirtIO attach-backing
+ * and multi-buffer requests need the segment list, not one contiguous IOVA, and
+ * a large allocation (a framebuffer) is not guaranteed to map contiguously.
+ */
+struct DmaBuffer {
+	IOBufferMemoryDescriptor *memory;
+	IODMACommand *command;
+	uint8_t *bytes;
+	uint32_t length;
+	/* One entry per discontiguous run; a 4 KiB-aligned buffer can need one per
+	 * page, so allow a page per MiB-scale framebuffer. */
+	DmaSegment segments[1024];
+	uint32_t segmentCount;
+};
+
 struct VirtQueueUsedElement {
 	uint32_t id;
 	uint32_t length;
@@ -111,6 +133,9 @@ public:
 	bool probe(IOService *pciProvider);
 	void release();
 
+	/* Release one allocated DmaBuffer (safe to call on a zeroed buffer). */
+	void releaseBuffer(DmaBuffer *buffer);
+
 	/* The transport is not copyable; it owns pages and mappings. */
 	Transport(const Transport &) = delete;
 	Transport &operator=(const Transport &) = delete;
@@ -121,6 +146,7 @@ public:
 	}
 
 	bool allocatePage(DmaPage *page);
+	bool allocateBuffer(uint32_t length, DmaBuffer *buffer);
 	bool allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size);
 	bool configureQueue(uint16_t index, SplitQueue *queue);
 	void notifyQueue(uint16_t index, SplitQueue *queue);

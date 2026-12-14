@@ -51,9 +51,13 @@ shared and tested PCI/resource/interrupt layer.
      completes a DHCPDISCOVER/DHCPOFFER exchange in both directions under QEMU.
      The kext's second personality, `PearVirtIOBlock`, reuses that transport for
      a read-only boot validation: capacity from device config and a
-     header/data/status request chain reading sector 0 of a QEMU disk. Interrupt
-     completion, IOMedia adaptation, multi-queue support and BSD `ifnet`
-     attachment remain.
+     header/data/status request chain reading sector 0 of a QEMU disk. A third
+     personality, `PearVirtIOGpu`, runs the 2D control path: modern
+     capabilities, `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
+     `RESOURCE_ATTACH_BACKING` over a multi-segment DMA framebuffer, `SET_SCANOUT`
+     and `RESOURCE_FLUSH`, verified against QEMU at 1280x800. Interrupt
+     completion, an `IOFramebuffer` adapter, IOMedia adaptation, multi-queue
+     support and BSD `ifnet` attachment remain.
      Direct AML `_CRS` evaluation is still needed for non-UEFI/fallback paths.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
