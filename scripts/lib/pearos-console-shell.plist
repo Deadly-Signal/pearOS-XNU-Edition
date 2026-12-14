@@ -6,6 +6,7 @@
 	<string>com.apple.console-shell</string>
 	<key>ProgramArguments</key>
 	<array>
+		<string>/usr/libexec/pearos/pear-console-session</string>
 		<string>/bin/bash</string>
 	</array>
 	<key>RunAtLoad</key>

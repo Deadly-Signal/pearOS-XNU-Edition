@@ -227,6 +227,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       keep it separate from the long-term VirtIO GPU display interface.
 - [x] Add RAMFB support through `fw_cfg` and its DMA setup; QEMU verifies the
       published scanout pixels.
+- [x] Verify the default ACPI-gated PS/2 keyboard on the QEMU console,
+      including shell editing, modifiers and coexistence with serial input.
+      QMP tests cover real key events, Backspace, Left, Delete, Ctrl-U,
+      Ctrl-C, Caps Lock and history. The console-shell launcher establishes
+      a controlling tty for Bash, and inputrc maps PC editing keys.
+- [ ] Add interrupt-driven PC keyboard/mouse and the general HID input path.
 - [ ] Write virtio keyboard/pointer input support.
 - [ ] Port the pearOS desktop shell: Dock, menu bar, Control Center, Spotlight,
       Finder, Terminal, TextEdit.

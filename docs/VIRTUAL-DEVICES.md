@@ -154,6 +154,20 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
    isolation. Prefer GOP handoff for boot display, then VirtIO GPU for a
    maintainable VM display path.
 
+8. **PC console keyboard.** The kernel checks the ACPI FADT's IA-PC boot
+   architecture flag before touching i8042. pearBoot opts in with
+   `pear_ps2_keyboard=1`. The kernel owns the controller, configures keyboard
+   set 2 with controller translation to set 1, and drains it alongside the
+   UART on the existing console input thread. Polling is bounded and does not
+   require the not-yet-implemented legacy ISA interrupt routing. The decoder
+   translates make/break events, left/right modifiers, Caps/Num Lock,
+   punctuation, keypad, navigation and function keys into US ASCII and
+   terminal sequences; the BSD tty handles line editing and signals. No
+   keyboard input is fabricated via the serial device. This is a text-console
+   driver, not yet a general-purpose HID event service. IRQ routing, mouse
+   sharing, keyboard LEDs, international layouts, USB and VirtIO input remain
+   separate work. The host decoder test and QMP shell test exercise it.
+
 The native driver remains in the kernel: a user-space-only block or network
 driver cannot supply early root storage or a BSD interface without a kernel
 transport. A future privileged user-space graphics server can own composition

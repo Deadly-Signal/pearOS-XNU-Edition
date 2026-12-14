@@ -32,7 +32,9 @@ third-party kexts to depend on Apple's public KPI interfaces.
 The pinned fork also includes the linear GOP text-console selection
 (`pear_gop_console=1`) and the exported
 `pear_video_console_uses_gop()` ownership query. These changes are carried
-in the submodule rather than duplicated as local patches.
+in the submodule rather than duplicated as local patches. The PC console
+keyboard is likewise implemented in the XNU fork under `osfmk/i386`, using
+ACPI FADT detection and the existing BSD console input thread.
 
 ## Current state
 

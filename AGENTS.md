@@ -2,6 +2,7 @@
 A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwin/XNU kernel
 
 # Rules
+- Read `README.md`
 - **You must think/reason concisely; Never burn your time on long, unnecessary chains of reasoning blocks, just act.**
 - Temp files go out the repository.
 - Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere.
@@ -12,12 +13,13 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - There are no time constraints.
 - **Always aim for the best long-term fix; You should never implement quick hacks/workarounds; this is very important for the final pearOS**
 - Always add helpful comments in the code.
-- You might not need very long command timeouts, use mark detection whenever possible.
+- You may not need very long command timeouts, use mark detection whenever possible.
 - Always be systematic.
 - Check things out and at least attempt a quick test before concluding that a given task will take a long time or is too large.
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
 - README should be short and concise.
+- Prefer early return for failure/success on test scripts whenever possible.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
 - Always keep `docs/`, GitHub Workflows and `todo.md` updated.
 - Only document what is actually relevant for us.
@@ -31,7 +33,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - git commit must always use `-s` argument.
 - Always update build setup step by step in `docs` with good details.
 - Always quick review git diff before commiting.
-- **You MUST use Edit tool call/function; Do NOT use scripted Python/`sed` shell commands to edit source code.**
+- **You MUST use Edit tool call/function; Do NOT use scripted Python/`sed` shell commands to edit source code. Scripted edits may break the code!**
 - Its good to also have automated build scripts (auto download, setup, etc).
 - Always use websearch when unsure or to look up a solution for a problem you are facing.
 - We need to crosscompile the kernel here.
@@ -53,5 +55,4 @@ README.md
 LICENSE
 ...
 ```
-- Research sources: https://github.com/pearOS-bsd and https://pearos-bsd.github.io/codemap/ (these have everything we'll need), https://github.com/PureDarwin/PureDarwin
-
+- Research sources: https://github.com/pearOS-bsd and https://pearos-bsd.github.io/codemap/ (these have everything we'll need, so always peek pearOS-bsd), https://github.com/PureDarwin/PureDarwin

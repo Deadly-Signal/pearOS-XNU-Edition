@@ -89,6 +89,7 @@ LAUNCHD=${PEAROS_LAUNCHD:-$ROOT/build/darwin/launchd}
 # notifyd is launchd's default system service. Optional at staging time so an
 # image can be built from launchd alone, but both are built together normally.
 NOTIFYD=${PEAROS_NOTIFYD:-$ROOT/build/darwin/notifyd}
+CONSOLE_SESSION=${PEAROS_CONSOLE_SESSION:-$ROOT/build/darwin/pear-console-session}
 # The other daemons of pearOS's d and their job plists come from
 # scripts/build-pearos-daemons.sh; the source tree supplies the plists.
 DAEMONS_OUT=${PEAROS_DAEMONS_OUT:-$ROOT/build/darwin}
@@ -163,7 +164,7 @@ fi
 
 for f in "$DYLD" "$LIBSYSTEM_DYLIB" "$LIBDYLD" \
          "$LIBOBJC_F" "$LIBCXX_F" "$LIBCXXABI_F" \
-         "$ZSH_BIN" "$BASH_BIN" "$LAUNCHD"; do
+         "$ZSH_BIN" "$BASH_BIN" "$LAUNCHD" "$CONSOLE_SESSION"; do
     if [ ! -f "$f" ]; then
         echo "stage-darwin-userland.sh: missing $f" >&2
         exit 1
@@ -336,6 +337,8 @@ if [ -f "$NOTIFYD" ]; then
     install_file "$ROOT/scripts/lib/pearos-notifyd.plist" \
         /usr/libexec/pearos/jobs/com.apple.notifyd.plist 0100644
 fi
+install_file "$CONSOLE_SESSION" /usr/libexec/pearos/pear-console-session 0100755
+install_file "$ROOT/scripts/lib/pearos-console-inputrc" /etc/inputrc 0100644
 install_file "$ROOT/scripts/lib/pearos-console-shell.plist" \
     /usr/libexec/pearos/jobs/com.apple.console-shell.plist 0100644
 
@@ -381,6 +384,7 @@ if [ -n "${TOYBOX_BIN:-}" ]; then
     echo "  /bin/toybox (+ one symlink per applet)"
 fi
 echo "  /sbin/launchd (pearOS d)"
+echo "  /usr/libexec/pearos/pear-console-session (+ console job and inputrc)"
 if [ -f "$NOTIFYD" ]; then
     echo "  /usr/sbin/notifyd"
 fi

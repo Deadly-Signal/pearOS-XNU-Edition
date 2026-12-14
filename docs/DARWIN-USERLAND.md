@@ -154,7 +154,13 @@ The daemons that need nothing but libSystem are built by
 diagnostic. The Foundation/CoreFoundation daemons of `d` (and `cfprefsd`) wait
 until those frameworks are staged.
 
-`scripts/build-launchd.sh` builds launchd and notifyd with our own toolchain.
+`scripts/build-launchd.sh` builds launchd, notifyd and `pear-console-session`
+with our own toolchain. The console-shell job runs the latter before Bash:
+it creates a separate session, acquires the inherited console as its controlling
+tty and sets the foreground process group. This allows the BSD tty to deliver
+keyboard interrupts and job-control signals to the foreground job rather than
+to launchd. If the tty cannot be acquired, it logs the failure and still offers
+a recovery shell.
 The repo's `Makefile` hardcodes `/usr/local/llvm21`; the scripts find `ld64.lld`
 instead and link against the `libSystem.tbd` stubs, so no SDK is needed. Of
 `d`'s 16 Darwin daemons, **all 16 build** with clang + `ld64.lld`; the ones that
@@ -216,7 +222,7 @@ default job was silently skipped. It now counts the list.
 scripts/build-userland.sh                # static bootstrap tools, including pearmount and pearnet
 scripts/build-rootfs.sh --force          # image with the bootstrap userland
 scripts/fetch-puredarwin-userland.sh     # real libSystem/dyld/shells (download)
-scripts/build-launchd.sh --force         # pearOS launchd + notifyd
+scripts/build-launchd.sh --force         # pearOS launchd + notifyd + console session
 scripts/build-pearos-daemons.sh --force  # distnoted, opendirectoryd, ...
 scripts/stage-darwin-userland.sh         # replace the bootstrap binaries
 scripts/build-kexts.sh --only PearVirtIO --force  # rebuild storage/network driver

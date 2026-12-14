@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build pearOS's launchd and notifyd (from the pearOS-bsd/d repository) as
+# Build pearOS's launchd and notifyd (from pearOS-bsd/d), plus the console
+# session launcher, as
 # Mach-O x86_64 programs, the way pearOS's own darwin/build.sh does, but with
 # this project's host toolchain (clang + ld64.lld) and no /usr/local/llvm21
 # dependency.
@@ -58,9 +59,13 @@ mkdir -p "$OUT/.obj"
 out=$OUT/launchd
 notifyd_out=$OUT/notifyd
 NOTIFYD=$SRC/darwin/notifyd
+CONSOLE=$ROOT/src/userspace/console
+console_out=$OUT/pear-console-session
 if [ "$FORCE" != 1 ] && [ -f "$out" ] && [ "$out" -nt "$D/launchd.c" ] &&
-   [ -f "$notifyd_out" ] && [ "$notifyd_out" -nt "$NOTIFYD/notifyd.c" ]; then
-    echo "==> launchd and notifyd already built ($OUT); pass --force to rebuild"
+   [ -f "$notifyd_out" ] && [ "$notifyd_out" -nt "$NOTIFYD/notifyd.c" ] &&
+   [ -f "$console_out" ] && [ "$console_out" -nt "$CONSOLE/console_session.c" ] &&
+   [ "$console_out" -nt "$CONSOLE/libSystem.tbd" ]; then
+    echo "==> launchd, notifyd and console session already built ($OUT); pass --force to rebuild"
     exit 0
 fi
 
@@ -69,7 +74,7 @@ fi
 # so no SDK is needed to link.
 build_daemon() {
     local name=$1 src=$2 tbd=$3 obj=$OUT/.obj/$1.o
-    echo "==> $name (pearOS d, x86_64 Mach-O)"
+    echo "==> $name (Darwin x86_64 Mach-O)"
     cp "$tbd" "$OUT/.obj/libSystem.tbd"
     "$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin \
         -fno-stack-protector -c "$src" -o "$obj"
@@ -79,6 +84,7 @@ build_daemon() {
 }
 
 build_daemon launchd "$D/launchd.c" "$D/libSystem.tbd"
+build_daemon pear-console-session "$CONSOLE/console_session.c" "$CONSOLE/libSystem.tbd"
 
 # notifyd is the system notification service; launchd starts it by default, so
 # it has to be a real, reproducible build and not a locally kept binary.

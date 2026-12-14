@@ -182,7 +182,18 @@ To validate the text console on the bootstrap root image, run
 `./scripts/test-shell-qemu.sh`. On a staged Darwin userland image, run
 `./scripts/test-darwin-shell-qemu.sh` and
 `./scripts/test-virtio-gpu-qemu.sh` to exercise primary VGA and VirtIO-only
-displays respectively. See [QEMU.md](QEMU.md) for the visible window command.
+displays respectively. Test the PC keyboard's shared kernel decoder through
+Meson (with the XNU submodule checked out), then boot the real Darwin image
+and inject keyboard events over QMP:
+
+```sh
+meson setup build-keymap
+meson test -C build-keymap ps2-keymap --print-errorlogs
+python3 scripts/test-ps2-keyboard-qemu.py
+python3 scripts/test-ps2-keyboard-qemu.py --serial-only
+```
+
+See [QEMU.md](QEMU.md) for the visible window command.
 
 To build the loader
 through the main meson project instead:

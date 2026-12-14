@@ -110,8 +110,9 @@ Notes:
 - QEMU/TCG does not implement `MSR_PLATFORM_INFO`'s bus ratio, so a kernel patch
   (`patches/xnu/...-tsc-granularity`) falls back to a granularity of 1 when it
   reads zero.
-- pearBoot boots with `serial=3 pear_gop_console=1`. Serial remains the input
-  and output tty; XNU also acquires a validated linear GOP framebuffer as
+- pearBoot boots with `serial=3 pear_gop_console=1 pear_ps2_keyboard=1`.
+  UART input and PC keyboard input feed the same BSD console tty; XNU also
+  acquires a validated linear GOP framebuffer as
   text, replays buffered kernel messages, and mirrors the console stream.
   With no usable GOP, the serial path and VirtIO-only console remain available.
   For a visible standard VGA boot, use a window instead of `-nographic`:
@@ -122,9 +123,17 @@ Notes:
       -cdrom build/pearos-x86_64.iso -serial stdio -monitor none
   ```
 
-  The QEMU window displays the kernel and shell console; type commands in the
-  serial terminal until a graphical keyboard driver is available. Early
-  messages emitted exclusively to the UART may not appear on the display.
+  Click the QEMU window and type directly into the shell using the default
+  PS/2 keyboard. The console uses a US layout and supports modifiers, terminal
+  editing keys, and ordinary Ctrl shortcuts. Serial input remains available
+  independently; boot with `pear_ps2_keyboard=0` to disable the PC keyboard
+  transport in custom boot arguments. Early messages emitted exclusively to
+  the UART may not appear on the display.
+
+  With a staged Darwin userland image, run
+  `python3 scripts/test-ps2-keyboard-qemu.py` to exercise the actual emulated
+  keyboard through QMP (not through serial), verify shell output and check
+  that UART input still works.
 - Spacebar/Ansi escapes in the log come from OVMF's text console; the script
   strips them.
 

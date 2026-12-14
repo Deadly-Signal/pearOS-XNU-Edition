@@ -39,10 +39,12 @@ const FSB_FREQUENCY: u64 = 100_000_000;
 /// `/dev/console` would never deliver typed characters to userspace.
 /// `pear_gop_console=1` mirrors the same console to a validated linear GOP
 /// framebuffer; with no such framebuffer, serial and the VirtIO GPU remain.
+/// pear_ps2_keyboard=1 enables the independent PC console keyboard when
+/// firmware ACPI advertises an i8042 controller.
 const CMDLINE: &[u8] = if PEARBOOT_RAMDISK.is_empty() {
-    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1"
+    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1"
 } else {
-    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 rd=md0"
+    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 rd=md0"
 };
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;

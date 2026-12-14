@@ -159,3 +159,6 @@ jobs:
           bash -n scripts/test-virtio-gpu-qemu.sh
           python3 -m py_compile scripts/check-virtio-gpu-scanout.py scripts/check-vga-scanout.py
           python3 -m unittest discover -s tests -p test_vga_scanout.py
+          python3 -m py_compile scripts/test-ps2-keyboard-qemu.py
+          bash -n scripts/build-launchd.sh scripts/stage-darwin-userland.sh
+          clang -target x86_64-apple-macos12.0 -ffreestanding -fno-builtin -Wall -Wextra -Werror -fsyntax-only src/userspace/console/console_session.c

@@ -1,0 +1,10 @@
+# Standard PC navigation keys sent by the XNU console keyboard.
+# VT100 describes the display but does not advertise these PC keys.
+$if term=vt100
+"\e[H": beginning-of-line
+"\e[F": end-of-line
+"\e[2~": overwrite-mode
+"\e[3~": delete-char
+"\e[5~": history-search-backward
+"\e[6~": history-search-forward
+$endif
