@@ -19,13 +19,13 @@ use log::{trace, warn};
 #[derive(Clone)]
 pub struct Namespace {
     root: NamespaceLevel,
-    pub(crate) strict_insert: bool,
+    pub(super) installing: Option<super::TableId>,
 }
 
 impl Namespace {
     /// Create a new AML namespace, with the expected pre-defined objects.
     pub fn new(global_lock_mutex: Handle) -> Namespace {
-        let mut namespace = Namespace { root: NamespaceLevel::new(NamespaceLevelKind::Scope), strict_insert: false };
+        let mut namespace = Namespace { root: NamespaceLevel::new(NamespaceLevelKind::Scope), installing: None };
 
         namespace.add_level(AmlName::from_str("\\_GPE").unwrap(), NamespaceLevelKind::Scope).unwrap();
         namespace.add_level(AmlName::from_str("\\_SB").unwrap(), NamespaceLevelKind::Scope).unwrap();
@@ -143,13 +143,18 @@ impl Namespace {
 
         // Don't try to recreate the root scope
         if path != AmlName::root() {
+            let owner = self.installing;
             let (level, last_seg) = self.get_level_for_path_mut(&path)?;
 
             /*
              * If the level has already been added, we don't need to add it again. The parser can try to add it
              * multiple times if the ASL contains multiple blocks that add to the same scope/device.
              */
-            level.children.entry(last_seg).or_insert_with(|| NamespaceLevel::new(kind));
+            level.children.entry(last_seg).or_insert_with(|| {
+                let mut child = NamespaceLevel::new(kind);
+                child.owner = owner;
+                child
+            });
         }
 
         Ok(())
@@ -173,10 +178,12 @@ impl Namespace {
         if !path.is_absolute() { return Err(AmlError::InvalidName(Some(path))); }
         let path = path.normalize()?;
 
-        let strict = self.strict_insert;
+        let owner = self.installing;
         let (level, last_seg) = self.get_level_for_path_mut(&path)?;
-        if strict && level.values.contains_key(&last_seg) { return Err(AmlError::NameCollision(path)); }
-        match level.values.insert(last_seg, (ObjectFlags::new(false), object)) {
+        if level.values.get(&last_seg).is_some_and(|(flags, _)| owner.is_some() || flags.1.is_some()) {
+            return Err(AmlError::NameCollision(path));
+        }
+        match level.values.insert(last_seg, (ObjectFlags(0, owner), object)) {
             None => Ok(()),
             Some(_) => {
                 /*
@@ -190,15 +197,37 @@ impl Namespace {
     }
 
     pub fn create_alias(&mut self, path: AmlName, object: WrappedObject) -> Result<(), AmlError> {
+        let owner = self.installing;
         if !path.is_absolute() { return Err(AmlError::InvalidName(Some(path))); }
         let path = path.normalize()?;
 
         let (level, last_seg) = self.get_level_for_path_mut(&path)?;
         if level.values.contains_key(&last_seg) { return Err(AmlError::NameCollision(path)); }
-        match level.values.insert(last_seg, (ObjectFlags::new(true), object)) {
+        match level.values.insert(last_seg, (ObjectFlags(1, owner), object)) {
             None => Ok(()),
             Some(_) => Err(AmlError::NameCollision(path)),
         }
+    }
+
+    /// Check the entire subtree before removing any name. A host may have
+    /// registered additional objects below an installed device since load.
+    pub(super) fn detach(&mut self, id: super::TableId) -> Result<(), AmlError> {
+        fn busy(level: &NamespaceLevel, id: super::TableId) -> bool {
+            let owned = level.owner == Some(id);
+            (owned && level.values.values().any(|(flags, _)| flags.1 != Some(id))) ||
+                level.children.values().any(|child| (owned && child.owner != Some(id)) || busy(child, id))
+        }
+        fn remove(level: &mut NamespaceLevel, id: super::TableId) {
+            level.values.retain(|_, (flags, _)| flags.1 != Some(id));
+            level.children.retain(|_, child| {
+                if child.owner == Some(id) { return false; }
+                remove(child, id);
+                true
+            });
+        }
+        if busy(&self.root, id) { return Err(AmlError::TableBusy); }
+        remove(&mut self.root, id);
+        Ok(())
     }
 
     pub fn get(&mut self, path: AmlName) -> Result<WrappedObject, AmlError> {
@@ -434,19 +463,20 @@ pub enum NamespaceLevelKind {
 
 #[derive(Clone)]
 pub struct NamespaceLevel {
+    owner: Option<super::TableId>,
     pub kind: NamespaceLevelKind,
     pub values: BTreeMap<NameSeg, (ObjectFlags, WrappedObject)>,
     pub children: BTreeMap<NameSeg, NamespaceLevel>,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ObjectFlags(u8);
+pub struct ObjectFlags(u8, Option<super::TableId>);
 
 impl ObjectFlags {
     pub fn new(is_alias: bool) -> ObjectFlags {
         let mut flags = 0;
         flags.set_bit(0, is_alias);
-        ObjectFlags(flags)
+        ObjectFlags(flags, None)
     }
 
     pub fn is_alias(&self) -> bool {
@@ -456,7 +486,7 @@ impl ObjectFlags {
 
 impl NamespaceLevel {
     pub fn new(kind: NamespaceLevelKind) -> NamespaceLevel {
-        NamespaceLevel { kind, values: BTreeMap::new(), children: BTreeMap::new() }
+        NamespaceLevel { kind, owner: None, values: BTreeMap::new(), children: BTreeMap::new() }
     }
 }
 

@@ -742,6 +742,47 @@ mod tests {
     }
 
     #[test]
+    fn unload_preserves_base_objects_and_rejects_stale_handles() {
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        vm.load_table(b"\x08BASE\x00").unwrap();
+        let mut block = package(&[0x5b, 0x82], b"DEV0\x08VAL0\x01");
+        block.extend(b"\x06BASEALS0\x70\x01ALS0");
+        let first = vm.install_definition_block(&block).unwrap();
+        let second = vm.install_definition_block(&package(&[0x10], b"DEV0\x08VAL1\x01")).unwrap();
+        assert_eq!(vm.unload_definition_block(first), Err(AmlError::TableBusy));
+        vm.unload_definition_block(second).unwrap();
+        assert!(vm.evaluate("\\DEV0.VAL1".parse().unwrap(), vec![]).is_err());
+        assert!(vm.evaluate("\\DEV0.VAL0".parse().unwrap(), vec![]).is_ok());
+        vm.unload_definition_block(first).unwrap();
+        for path in ["\\DEV0", "\\DEV0.VAL0", "\\ALS0"] {
+            assert!(vm.evaluate(path.parse().unwrap(), vec![]).is_err());
+        }
+        // A successful Store is not undone by a later unload.
+        assert_eq!(vm.evaluate("\\BASE".parse().unwrap(), vec![]).unwrap().as_integer().unwrap(), 1);
+        let again = vm.install_definition_block(&block).unwrap();
+        assert_eq!(vm.unload_definition_block(first), Err(AmlError::UnknownTable));
+        assert_eq!(vm.installed_tables(), [again]);
+        vm.namespace.lock().insert("\\DEV0.HOST".parse().unwrap(), Object::Integer(2).wrap()).unwrap();
+        assert_eq!(vm.unload_definition_block(again), Err(AmlError::TableBusy));
+        assert!(vm.evaluate("\\ALS0".parse().unwrap(), vec![]).is_ok());
+    }
+
+    #[test]
+    fn unload_aml_load_and_reload() {
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        let mut aml = name_buffer(b"TABL", &table(b"SSDT", b"\x08GOOD\x01"));
+        aml.extend(package(&[0x14], b"LOAD\x00\x5b\x20TABL\x60\xa4\x01"));
+        vm.load_table(&aml).unwrap();
+        for _ in 0..40 {
+            vm.evaluate("\\LOAD".parse().unwrap(), vec![]).unwrap();
+            assert!(vm.evaluate("\\GOOD".parse().unwrap(), vec![]).is_ok());
+            vm.unload_definition_block(vm.installed_tables()[0]).unwrap();
+            assert!(vm.evaluate("\\GOOD".parse().unwrap(), vec![]).is_err());
+            assert_eq!(vm.dynamic_table_count(), 0);
+        }
+    }
+
+    #[test]
     fn definition_block_rollback_restores_aliases_events_and_notifications() {
         let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
         let mut base = b"\x08OLD0\x00\x06OLD0ALS0\x5b\x02EVT0".to_vec();
@@ -758,11 +799,13 @@ mod tests {
         let read = |vm: &Interpreter<_>, name: &str| vm.evaluate(name.parse().unwrap(), vec![]).unwrap().as_integer().unwrap();
         assert_eq!(read(&vm, "\\OLD0"), 0);
         assert_ne!(read(&vm, "\\POLL"), 0);
-        vm.install_definition_block(changes).unwrap();
+        let id = vm.install_definition_block(changes).unwrap();
+        assert_eq!(vm.unload_definition_block(id), Err(AmlError::TableBusy));
         assert_eq!(read(&vm, "\\OLD0"), 1);
         assert_eq!(read(&vm, "\\NEW0"), 1);
         assert_eq!(read(&vm, "\\POLL"), 0);
         assert_eq!(vm.take_notifications().len(), 1);
+        vm.unload_definition_block(id).unwrap();
     }
 
     #[test]

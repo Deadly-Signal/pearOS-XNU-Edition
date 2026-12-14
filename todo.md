@@ -225,8 +225,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Test dynamic AML rollback, field locking, region-owner overrides,
       GPE/Notify, link programming, eject callbacks and EC/SMBus transactions
       on the host. Parse VT-d DRHD units and IOAPIC source scopes.
+- [x] Track committed dynamic AML definitions and support reverse-order
+      host unloading without reverting stores to existing objects.
 - [ ] Validate live physical firmware and nonzero-segment hardware. Finish
-      AML error handling and table unloading; integrate a persistent XNU
+      AML error handling; integrate a persistent XNU
       interpreter with hardware region owners, EC/SMBus, SCI/GPE, link
       allocation and PCI hotplug. Enable and verify interrupt remapping;
       see `docs/VIRTUAL-DEVICES.md`.

@@ -751,3 +751,11 @@ asserting the console attach and mode-switch markers.
    explicitly placing EDU on `pcie.0`. The test verified shared GSI 22,
    endpoint access under the additional root, EDU teardown, networking,
    storage persistence and the graphical shell.
+
+### 12. Dynamic definition lifetime
+
+Run `cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml
+--target x86_64-unknown-linux-gnu --features aml unload_`. The tests
+exercise 40 AML load/unload cycles across the 32-live-block limit, shared
+scopes, aliases, stale handles and rejected removal with host-owned children.
+The full AML suite also checks that pending notifications block removal.

@@ -1,5 +1,11 @@
 use super::*;
 
+/// Opaque host handle. Neither table bytes nor stack slots identify a load:
+/// a stale handle must not remove a subsequent installation of the same AML.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TableId(u64);
+static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
+
 /// Namespace::clone preserves aliases; save each changed object's original
 /// contents separately so rollback also restores existing references.
 #[derive(Default)]
@@ -11,20 +17,52 @@ pub(super) struct Undo {
 impl<H: Handler> Interpreter<H> {
     /// Install an additional definition block after initial discovery.
     /// Unlike initial DSDT loading, replacing existing names is forbidden.
-    pub fn install_definition_block(&mut self, aml: &[u8]) -> Result<(), AmlError> {
-        self.namespace_transaction(|| self.load_table(aml))
+    pub fn install_definition_block(&mut self, aml: &[u8]) -> Result<TableId, AmlError> {
+        self.namespace_transaction(aml, || self.load_table(aml))
     }
 
-    pub(super) fn namespace_transaction(&self, run: impl FnOnce() -> Result<(), AmlError>)
-        -> Result<(), AmlError>
+    /// Includes successful AML Load and LoadTable operations in commit order.
+    pub fn installed_tables(&self) -> Vec<TableId> {
+        self.dynamic_tables.lock().iter().map(|(id, _)| *id).collect()
+    }
+
+    /// The worker must drain notifications and detach device drivers first.
+    /// Unload in reverse order because newer methods may depend on older
+    /// definitions. Shared immutable DataTableRegion snapshots remain cached.
+    pub fn unload_definition_block(&mut self, id: TableId) -> Result<(), AmlError> {
+        let mut tables = self.dynamic_tables.lock();
+        if !tables.iter().any(|(loaded, _)| *loaded == id) { return Err(AmlError::UnknownTable); }
+        if tables.last().map(|t| t.0) != Some(id) ||
+            self.notifications.lock().as_ref().is_some_and(|queue| !queue.is_empty()) {
+            return Err(AmlError::TableBusy);
+        }
+        self.namespace.lock().detach(id)?;
+        tables.pop();
+        Ok(())
+    }
+
+    pub(super) fn namespace_transaction(&self, bytes: &[u8], run: impl FnOnce() -> Result<(), AmlError>)
+        -> Result<TableId, AmlError>
     {
+        {
+            let tables = self.dynamic_tables.lock();
+            if bytes.is_empty() || tables.iter().any(|(_, table)| table == bytes) {
+                return Err(AmlError::InvalidDataTable);
+            }
+            if bytes.len() > 1024 * 1024 || tables.len() >= 32 ||
+                tables.iter().map(|(_, t)| t.len()).sum::<usize>() + bytes.len() > 4 * 1024 * 1024 {
+                return Err(AmlError::ExecutionLimit);
+            }
+        }
+        let id = TableId(NEXT_TABLE.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |n| n.checked_add(1)).map_err(|_| AmlError::ExecutionLimit)?);
         if self.dynamic_loading.swap(true, Ordering::AcqRel) {
             return Err(AmlError::InvalidDataTable);
         }
         let previous = self.namespace.lock().clone();
         let table_count = self.data_tables.lock().len();
         let queued = self.notifications.lock().as_ref().map_or(0, Vec::len);
-        self.namespace.lock().strict_insert = true;
+        self.namespace.lock().installing = Some(id);
         *self.undo.lock() = Some(Undo::default());
         let result = run();
         let undo = self.undo.lock().take();
@@ -44,10 +82,11 @@ impl<H: Handler> Interpreter<H> {
                 }
             }
         } else {
-            self.namespace.lock().strict_insert = previous.strict_insert;
+            self.namespace.lock().installing = None;
+            self.dynamic_tables.lock().push((id, bytes.to_vec()));
         }
         self.dynamic_loading.store(false, Ordering::Release);
-        result
+        result.map(|()| id)
     }
 
     pub(super) fn record_change(&self, object: &WrappedObject) -> Result<(), AmlError> {

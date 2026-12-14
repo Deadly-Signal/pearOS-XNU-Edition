@@ -13,6 +13,7 @@ pub mod pci_routing;
 pub mod resource;
 mod events;
 mod transaction;
+pub use transaction::TableId;
 pub use events::{Notification, GpeTrigger, HotplugHost};
 
 use crate::{
@@ -74,7 +75,7 @@ where
     data_tables: Spinlock<Vec<Vec<u8>>>,
     dynamic_loading: AtomicBool,
     undo: Spinlock<Option<transaction::Undo>>,
-    dynamic_tables: Spinlock<Vec<Vec<u8>>>,
+    dynamic_tables: Spinlock<Vec<(TableId, Vec<u8>)>>,
     notifications: Spinlock<Option<Vec<Notification>>>,
 
     global_lock_mutex: Handle,
@@ -1947,20 +1948,10 @@ where
             table[..length].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) != 0 {
             return Err(AmlError::InvalidDataTable);
         }
-        {
-            let loaded = self.dynamic_tables.lock();
-            if loaded.iter().any(|t| t.as_slice() == &table[..length]) {
-                // A definition block must not replace an already-loaded one.
-                return Err(AmlError::InvalidDataTable);
-            }
-            if loaded.len() >= 32 || loaded.iter().map(Vec::len).sum::<usize>() + length > 4 * 1024 * 1024 {
-                return Err(AmlError::ExecutionLimit);
-            }
-        }
         let mut nested = unsafe { MethodContext::new_from_table(&table[36..length]) };
         nested.current_scope = root;
         let result = Object::Integer(self.integer_mask()).wrap();
-        self.namespace_transaction(|| {
+        self.namespace_transaction(&table[..length], || {
             self.do_execute_method(nested)?;
             if let Some((path, data)) = parameter {
                 let target = self.namespace.lock().get(path)?;
@@ -1971,7 +1962,6 @@ where
             }
             Ok(())
         })?;
-        self.dynamic_tables.lock().push(table[..length].to_vec());
         context.contribute_arg(Argument::Object(result));
         context.retire_op(op);
         Ok(())
@@ -3819,6 +3809,8 @@ pub enum AmlError {
     MutexNotOwned,
     InvalidNotification,
     InvalidEventMethod,
+    TableBusy,
+    UnknownTable,
     LinkRestoreFailed,
     ExecutionLimit,
     HostAccessDenied,

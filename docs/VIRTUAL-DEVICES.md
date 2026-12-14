@@ -151,7 +151,14 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      Load and LoadTable support validated definition blocks from buffers,
      memory regions and the firmware catalog. Failed dynamic definitions
      restore namespace structure, aliased objects, event counters, queued
-     notifications and table snapshots. The single-worker interpreter
+     notifications and table snapshots. `install_definition_block` returns
+     a unique host handle; `installed_tables` also lists committed AML
+     `Load`/`LoadTable` blocks. After draining notifications and detaching
+     drivers, the worker can call `unload_definition_block` in reverse
+     installation order. Foreign children block removal. Existing object
+     values and the bounded immutable table cache survive unload. This is
+     a host API, not the deprecated AML `Unload` opcode.
+     The single-worker interpreter
      serializes complete field transactions, including nested bank/index
      selection and LockRule. The OS must provide mutexes and FACS for
      hardware arbitration. Read-only operation regions
