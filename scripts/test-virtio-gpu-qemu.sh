@@ -3,9 +3,10 @@
 # Boot pearBoot with the VirtIO GPU as the only display adapter and assert the
 # pixels the published `PearFramebuffer` service presents.
 #
-# The main Darwin test keeps `-vga std` so its screendump checks the VGA path and
-# both displays cannot be sampled from one console. This script reuses the same
-# EFI image with `-vga none`, making the VirtIO GPU scanout the one QEMU renders.
+# The main Darwin test keeps `-vga std` and verifies the primary GOP text
+# console; its VirtIO GPU remains secondary. This script reuses the same EFI
+# image with `-vga none`, making VirtIO the primary display and exercising its
+# own console rendering and host presentation.
 #
 # Usage:
 #   scripts/test-virtio-gpu-qemu.sh [--timeout SECONDS] [--smp COUNT]

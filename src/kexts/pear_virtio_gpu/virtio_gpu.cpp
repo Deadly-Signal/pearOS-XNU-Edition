@@ -23,6 +23,8 @@
 
 using namespace pearvirtio;
 
+extern "C" bool pear_video_console_uses_gop(void);
+
 #define VIRTIO_GPU_DRIVER_VERSION "0.1.0"
 
 static constexpr uint64_t kFeatureVersion1 = 1ULL << 32;
@@ -514,13 +516,24 @@ PearVirtIOGpu::publishDisplay()
 		return;
 	}
 	fDisplay = display;
+
+	/*
+	 * There is one XNU video console. A directly visible GOP is the boot
+	 * display; do not replace it merely because a secondary GPU matched.
+	 * VirtIO-only guests have no linear GOP and still need host presentation.
+	 * Start the console before publishing the service to its test client.
+	 */
+	if (pear_video_console_uses_gop()) {
+		IOLog("PearVirtIOGpu: keeping the firmware text console\n");
+	} else {
+		PearConsoleDevice console = {this, consoleInfo, consolePixels, consolePresent};
+		if (fConsole.start(console)) {
+			IOLog("PearVirtIOGpu: kernel console mirrored to the scanout\n");
+		}
+	}
 	display->registerService();
 	IOLog("PearVirtIOGpu: framebuffer service published, modes=%u\n",
 	    (unsigned)modeCount());
-	PearConsoleDevice console = {this, consoleInfo, consolePixels, consolePresent};
-	if (fConsole.start(console)) {
-		IOLog("PearVirtIOGpu: kernel console mirrored to the scanout\n");
-	}
 }
 
 /*
@@ -1044,9 +1057,26 @@ PearFBTest::start(IOService *provider)
 	    active.width, active.height, view.length);
 
 	/*
-	 * The scanout now carries the kernel text console. Wait for the console
-	 * thread to render the banner at the new geometry, then read the pixels
-	 * back through the same mapping a display client would use.
+	 * On a secondary display, the mode and mapped-pixel contract above
+	 * must still work, but the boot console belongs to GOP. Do not wait for
+	 * text that should never be drawn here or overwrite that display.
+	 */
+	if (pear_video_console_uses_gop()) {
+		if (provider->callPlatformFunction(kPearFBPresentFunction, false, NULL,
+		    NULL, NULL, NULL) != kIOReturnSuccess) {
+			IOLog("PearFBTest: secondary display present failed\n");
+			provider->close(this);
+			return false;
+		}
+		IOLog("PearFBTest: secondary display mapping verified\n");
+		IOLog("PearFBTest: framebuffer service verified\n");
+		provider->close(this);
+		return true;
+	}
+
+	/*
+	 * The primary VirtIO scanout carries the kernel text console. Wait for
+	 * the console thread to render at the new geometry, then read it back.
 	 */
 	uint32_t lit = 0;
 	for (unsigned attempt = 0; attempt < 300; ++attempt) {

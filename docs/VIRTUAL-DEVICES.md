@@ -71,10 +71,11 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      personality, `PearVirtIOGpu`, runs the 2D control path: modern
      capabilities, `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`,
      `RESOURCE_ATTACH_BACKING` over a multi-segment DMA framebuffer, `SET_SCANOUT`
-     and `RESOURCE_FLUSH`, verified against QEMU at 1280x800. `PearVGA` programs
-     the QEMU standard VGA Bochs DispiInterface into `1280x800x32` linear mode
-     and paints a test pattern; the boot test asserts the resulting pixels via
-     QEMU `screendump`. `PearRamfb` locates `etc/ramfb` in the fw_cfg file
+     and `RESOURCE_FLUSH`, verified against QEMU at 1280x800. `PearVGA` now
+     preserves the GOP mode and its pixels, leaving the kernel's text console
+     on the visible standard VGA display. The old 1280x800 Bochs DISPI paint
+     test is available only with `pear_vga_test=1` and the GOP console disabled
+     in custom boot arguments. `PearRamfb` locates `etc/ramfb` in the fw_cfg file
      directory through the fw_cfg DMA interface, allocates a physically
      contiguous framebuffer of QEMU's exact required size, and publishes a
      `RAMFBCfg` descriptor with a fw_cfg DMA write; a separate boot test asserts
@@ -88,16 +89,26 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      rebuilds the 2D resource and switches `SET_SCANOUT` before retiring the old
      resource, and `PearFBMapPixels`/`PearFBPresent` hand a kernel client the
      mapped backing and push a rectangle with `TRANSFER_TO_HOST_2D` followed by
-     `RESOURCE_FLUSH`. An in-bundle `PearFBTest` client negotiates 1024x768,
-     reads the console pixels back and reports how much text is visible.
+     `RESOURCE_FLUSH`. An in-bundle `PearFBTest` client negotiates 1024x768
+     and verifies the mapped-pixel and presentation contract; on a primary GPU
+     it also verifies visible console text.
 
-     The scanout also carries a text console. XNU's console has one active sink,
+     The primary VirtIO scanout also carries a text console. XNU's console has one active sink,
      so the fork adds a mirror hook in `_cnputc` and a helper that points the
      kernel video console (`iso_font`, VT100 handling, scrolling) at a
      driver-owned framebuffer. `PearGpuConsole` feeds every console character
      through a lock-free ring, renders it with `pear_video_console_putc` and
      presents the frame, so kernel logs, panics and the BSD console tty (the
      shell) appear on the scanout while the serial console keeps working.
+     A valid linear GOP selected during `vcattach` takes precedence over a
+     secondary VirtIO GPU. `pear_video_console_uses_gop()` prevents drivers
+     from replacing its global video-console state. XNU replays its buffered
+     messages and renders subsequent console characters using its own font
+     and scrolling code directly into the firmware framebuffer. The VGA
+     tests (`scripts/test-shell-qemu.sh` and
+     `scripts/test-darwin-shell-qemu.sh`) use QMP screendumps and compare
+     expected kernel and shell glyphs against the pinned XNU ISO font, rather
+     than merely checking for lit pixels. Serial input is unchanged.
      `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
      requires text pixels and the refresh marker at 1024x768, then waits for the
      shell prompt and requires the text area to grow.
