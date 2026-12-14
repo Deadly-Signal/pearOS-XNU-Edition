@@ -88,11 +88,15 @@ jobs:
       - name: Install UEFI ISO tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y mtools xorriso
+          sudo apt-get install -y mtools xorriso meson ninja-build
       - name: Test the pure core
         run: ./scripts/test-pearboot.sh
       - name: Test AML interpreter and resource validation
-        run: cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml --target x86_64-unknown-linux-gnu --features aml
+        run: |
+          cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml --target x86_64-unknown-linux-gnu --features aml
+          cargo +nightly test --manifest-path third_party/rust-acpi/Cargo.toml --lib
+          scripts/test-pci-segments.sh
+          scripts/test-acpi-ec.sh
       - name: Build the UEFI application
         run: |
           PEARBOOT_ALLOW_MISSING_KERNEL=1 \

@@ -5,6 +5,8 @@
  * disabled, restores device state, and publishes validated IOKit device nubs.
  * It does not assign unconfigured BARs or enable bus mastering.
  */
+// Host integration tests provide the IOKit boundary and memory-backed ECAM.
+#ifndef PEAR_PCI_HOST_TEST
 #include <mach/kmod.h>
 #include <libkern/libkern.h>
 #include <IOKit/IODeviceMemory.h>
@@ -16,6 +18,7 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
 #include <stdint.h>
+#endif
 
 #define super IOService
 
@@ -857,6 +860,7 @@ pci_size_assigned_bars(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
 	const uint32_t barCount = headerType == 0 ? 6 : headerType == 1 ? 2 : 0;
 	const uint16_t command =
 	    (uint16_t)pci_read_unlocked(segment, bus, device, function, 0x04);
+	// Keep decode and DMA off for the entire sizing pass.
 	pci_write_command_unlocked(segment, bus, device, function, command & ~7U);
 
 	for (uint32_t index = 0; index < barCount; ++index) {
@@ -877,9 +881,6 @@ pci_size_assigned_bars(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
 		    ? pci_read_unlocked(segment, bus, device, function, (uint8_t)(offset + 4))
 		    : 0;
 
-		/* Never probe while the device is decoding its BAR windows. */
-		/* Disable decode and bus mastering while probing a BAR mask. */
-		pci_write_command_unlocked(segment, bus, device, function, command & ~7U);
 		pci_write_unlocked(segment, bus, device, function, offset, 0xFFFFFFFFU);
 		if (is64) {
 			pci_write_unlocked(segment, bus, device, function,
@@ -894,8 +895,6 @@ pci_size_assigned_bars(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
 			    (uint8_t)(offset + 4), high);
 		}
 		pci_write_unlocked(segment, bus, device, function, offset, low);
-		/* Restore firmware decode state but keep DMA disabled for the child. */
-		pci_write_command_unlocked(segment, bus, device, function, command & ~4U);
 
 		uint64_t base;
 		uint64_t mask;
@@ -959,6 +958,9 @@ pci_size_assigned_bars(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
 			++index;
 		}
 	}
+	// Bridges may forward I/O and memory without any local BARs. Restore
+	// firmware decode even if no probe ran, leaving DMA disabled for the child.
+	pci_write_command_unlocked(segment, bus, device, function, command & ~4U);
 	IOLockUnlock(gPciConfigLock);
 }
 

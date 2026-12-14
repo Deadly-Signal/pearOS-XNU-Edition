@@ -26,7 +26,8 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
    that paints a known pattern before changing modes.
 2. **Establish PCI infrastructure.** pearBoot now validates ACPI RSDP/XSDT and
    MCFG checksums/ranges, passes MCFG allocations in `/chosen`, and the scanner
-   maps segment-zero ECAM through IOKit (falling back to config mechanism 1).
+   maps segment-specific ECAM through IOKit (config mechanism 1 fallback
+   is permitted only on segment zero).
    It follows validated bridge bus numbers and logs assigned BAR bases without
    writes. QEMU requires standard VGA (`1234:1111`), modern VirtIO network
    (`1af4:1041`) behind a PCIe root port, bridge traversal, and 64-bit BAR
@@ -148,16 +149,18 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      and writes. No custom hardware backend is installed by pearBoot.
      DataTableRegion uses immutable checksummed table snapshots. Bounded
      Load and LoadTable support validated definition blocks from buffers,
-     memory regions and the firmware catalog; failed partial loads poison
-     the disposable discovery namespace. A persistent runtime still needs
-     transactional table ownership and unloading, concurrent field/global
-     lock semantics and notification dispatch. Read-only operation regions
+     memory regions and the firmware catalog. Failed dynamic definitions
+     restore namespace structure, aliased objects, event counters, queued
+     notifications and table snapshots. The single-worker interpreter
+     serializes complete field transactions, including nested bank/index
+     selection and LockRule. The OS must provide mutexes and FACS for
+     hardware arbitration. Read-only operation regions
      can access validated ACPI reclaim/NVS memory, PCI configuration through
      ECAM, and the FADT PM timer. Timer uses calibrated TSC time; Sleep and
-     Stall have bounded individual and cumulative delays. Arbitrary MMIO,
-     port writes, EC/SMBus hardware transactions and general ACPI
-     initialization still require an OS-owned runtime. Physical firmware and
-     remaining interpreter error paths also need validation.
+     Stall have bounded individual and cumulative delays. OS handlers can
+     mediate memory, ports and PCI config; their errors never fall through
+     to raw access. `scripts/test-acpi-ec.sh` tests the EC and SMBus engines
+     with scripted port cycles. These are not installed in pearBoot.
 
      Legacy VirtIO INTx is available through AML `_PIC(1)`, `_PRT` and
      direct or interrupt-link `_CRS` routes, bridge swizzling, validated
@@ -174,8 +177,13 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      them from a worker thread. It does not implement shutdown or AML GPE
      dispatch. With UEFI windows available, `PEARBOOT_FEATURES=intx-routes`
      opts into AML route discovery; `force-aml` tests AML windows and routes
-     together. Link reprogramming, full ACPI event dispatch, hotplug and
-     interrupt remapping remain outside this implementation.
+     together. The interpreter can run `_Lxx`, `_Exx` and `_Qxx`, queue
+     Notify, and coordinate `_EJ0`/`_STA` with a host quiesce/rescan callback.
+     `program_link` checks a single IRQ descriptor against `_PRS`, invokes
+     `_SRS`, verifies `_CRS` and attempts restoration on failure. These paths
+     have host tests; XNU still needs a resident interpreter, SCI/GPE worker
+     integration and live driver removal/rescan. The DMAR reader validates
+     remapping unit and IOAPIC paths but does not enable VT-d.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS
    VirtIO 1.2 modern PCI, initially in split-ring mode and without legacy
    transitional devices. Negotiate only required features; implement status

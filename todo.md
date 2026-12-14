@@ -220,11 +220,16 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       LoadTable, scalar AccessAs, bank/index fields and custom region
       backends. Host fixtures exercise table validation, fail-closed partial
       loads and a mock indexed device.
-- [ ] Validate nonzero PCI segments and physical firmware; complete remaining
-      AML error paths, persistent transactional namespace and field locking,
-      EC/SMBus and general OS-owned region access, GPE/Notify dispatch, link
-      programming, hotplug and interrupt remapping; see
-      `docs/VIRTUAL-DEVICES.md`.
+- [x] Exercise nonzero segments through the production scanner with host ECAM;
+      replay captured ThinkPad X230 firmware tables with simulated reads.
+- [x] Test dynamic AML rollback, field locking, region-owner overrides,
+      GPE/Notify, link programming, eject callbacks and EC/SMBus transactions
+      on the host. Parse VT-d DRHD units and IOAPIC source scopes.
+- [ ] Validate live physical firmware and nonzero-segment hardware. Finish
+      AML error handling and table unloading; integrate a persistent XNU
+      interpreter with hardware region owners, EC/SMBus, SCI/GPE, link
+      allocation and PCI hotplug. Enable and verify interrupt remapping;
+      see `docs/VIRTUAL-DEVICES.md`.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.
 - [x] Attach VirtIO Ethernet as a BSD `ifnet`; QEMU verifies ARP resolution

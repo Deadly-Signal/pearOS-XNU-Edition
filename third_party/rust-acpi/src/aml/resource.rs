@@ -16,22 +16,24 @@ pub enum Resource {
 
 /// Parse a `ResourceDescriptor` buffer into a list of resources.
 pub fn resource_descriptor_list(descriptor: WrappedObject) -> Result<Vec<Resource>, AmlError> {
-    if let Object::Buffer(ref bytes) = *descriptor {
+    if let Object::Buffer(ref template) = *descriptor {
         let mut descriptors = Vec::new();
-        let mut bytes = bytes.as_slice();
+        let mut bytes = template.as_slice();
 
-        while !bytes.is_empty() {
+        loop {
             let (descriptor, remaining_bytes) = resource_descriptor(bytes)?;
 
             if let Some(descriptor) = descriptor {
                 descriptors.push(descriptor);
                 bytes = remaining_bytes;
             } else {
-                break;
+                // A nonzero EndTag checksum covers the entire template.
+                if bytes[1] != 0 && template.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) != 0 {
+                    return Err(AmlError::InvalidResourceDescriptor);
+                }
+                return Ok(descriptors);
             }
         }
-
-        Ok(descriptors)
     } else {
         Err(AmlError::InvalidOperationOnObject { op: Operation::ParseResource, typ: descriptor.typ() })
     }
@@ -41,7 +43,8 @@ fn resource_descriptor(bytes: &[u8]) -> Result<(Option<Resource>, &[u8]), AmlErr
     /*
      * If bit 7 of Byte 0 is set, it's a large descriptor. If not, it's a small descriptor.
      */
-    if bytes[0].get_bit(7) {
+    let tag = *bytes.first().ok_or(AmlError::InvalidResourceDescriptor)?;
+    if tag.get_bit(7) {
         /*
          * We're parsing a large item. The descriptor type is encoded in Bits 0-6 of Byte 0. Valid types:
          *      0x00: Reserved
@@ -68,32 +71,19 @@ fn resource_descriptor(bytes: &[u8]) -> Result<(Option<Resource>, &[u8]), AmlErr
          * Byte 1 contains bits 0-7 of the length, and Byte 2 contains bits 8-15 of the length. Subsequent
          * bytes contain the actual data items.
          */
-        let descriptor_type = bytes[0].get_bits(0..7);
-        let length = LittleEndian::read_u16(&bytes[1..=2]) as usize;
-        let (descriptor_bytes, remaining_bytes) = bytes.split_at(length + 3);
+        let descriptor_type = tag.get_bits(0..7);
+        let header = bytes.get(1..3).ok_or(AmlError::InvalidResourceDescriptor)?;
+        let length = LittleEndian::read_u16(header) as usize;
+        let (descriptor_bytes, remaining_bytes) =
+            bytes.split_at_checked(length + 3).ok_or(AmlError::InvalidResourceDescriptor)?;
 
         let descriptor = match descriptor_type {
-            0x01 => unimplemented!("24-bit Memory Range Descriptor"),
-            0x02 => unimplemented!("Generic Register Descriptor"),
-            0x03 => unimplemented!("0x03 Reserved"),
-            0x04 => unimplemented!("Vendor-defined Descriptor"),
-            0x05 => unimplemented!("32-bit Memory Range Descriptor"),
             0x06 => fixed_memory_descriptor(descriptor_bytes),
             0x07 => address_space_descriptor::<u32>(descriptor_bytes),
             0x08 => address_space_descriptor::<u16>(descriptor_bytes),
             0x09 => extended_interrupt_descriptor(descriptor_bytes),
             0x0a => address_space_descriptor::<u64>(descriptor_bytes),
-            0x0b => unimplemented!("Extended Address Space Descriptor"),
-            0x0c => unimplemented!("GPIO Connection Descriptor"),
-            0x0d => unimplemented!("Pin Function Descriptor"),
-            0x0e => unimplemented!("GenericSerialBus Connection Descriptor"),
-            0x0f => unimplemented!("Pin Configuration Descriptor"),
-            0x10 => unimplemented!("Pin Group Descriptor"),
-            0x11 => unimplemented!("Pin Group Function Descriptor"),
-            0x12 => unimplemented!("Pin Group Configuration Descriptor"),
-
-            0x00 | 0x13..=0x7f => Err(AmlError::InvalidResourceDescriptor),
-            0x80..=0xff => unreachable!(),
+            _ => Err(AmlError::InvalidResourceDescriptor),
         }?;
 
         Ok((Some(descriptor), remaining_bytes))
@@ -119,23 +109,17 @@ fn resource_descriptor(bytes: &[u8]) -> Result<(Option<Resource>, &[u8]), AmlErr
          *      0x0E: Vendor Defined Descriptor
          *      0x0F: End Tag Descriptor
          */
-        let descriptor_type = bytes[0].get_bits(3..=6);
-        let length: usize = bytes[0].get_bits(0..=2) as usize;
-        let (descriptor_bytes, remaining_bytes) = bytes.split_at(length + 1);
+        let descriptor_type = tag.get_bits(3..=6);
+        let length = tag.get_bits(0..=2) as usize;
+        let (descriptor_bytes, remaining_bytes) =
+            bytes.split_at_checked(length + 1).ok_or(AmlError::InvalidResourceDescriptor)?;
 
         let descriptor = match descriptor_type {
-            0x00..=0x03 => Err(AmlError::InvalidResourceDescriptor),
             0x04 => irq_format_descriptor(descriptor_bytes),
             0x05 => dma_format_descriptor(descriptor_bytes),
-            0x06 => unimplemented!("Start Dependent Functions Descriptor"),
-            0x07 => unimplemented!("End Dependent Functions Descriptor"),
             0x08 => io_port_descriptor(descriptor_bytes),
-            0x09 => unimplemented!("Fixed Location IO Port Descriptor"),
-            0x0A => unimplemented!("Fixed DMA Descriptor"),
-            0x0B..=0x0D => Err(AmlError::InvalidResourceDescriptor),
-            0x0E => unimplemented!("Vendor Defined Descriptor"),
-            0x0F => return Ok((None, &[])),
-            0x10..=0xFF => unreachable!(),
+            0x0F if length == 1 && remaining_bytes.is_empty() => return Ok((None, &[])),
+            _ => Err(AmlError::InvalidResourceDescriptor),
         }?;
 
         Ok((Some(descriptor), remaining_bytes))
@@ -272,8 +256,7 @@ fn address_space_descriptor<T>(bytes: &[u8]) -> Result<Resource, AmlError> {
         0 => AddressSpaceResourceType::MemoryRange,
         1 => AddressSpaceResourceType::IORange,
         2 => AddressSpaceResourceType::BusNumberRange,
-        3..=191 => return Err(AmlError::InvalidResourceDescriptor),
-        192..=255 => unimplemented!(),
+        _ => return Err(AmlError::InvalidResourceDescriptor),
     };
 
     let general_flags = bytes[4];
@@ -464,8 +447,7 @@ pub fn dma_format_descriptor(bytes: &[u8]) -> Result<Resource, AmlError> {
         0 => DMATransferTypePreference::_8BitOnly,
         1 => DMATransferTypePreference::_8And16Bit,
         2 => DMATransferTypePreference::_16Bit,
-        3 => unimplemented!("Reserved DMA transfer type preference"),
-        _ => unreachable!(),
+        _ => return Err(AmlError::InvalidResourceDescriptor),
     };
 
     Ok(Resource::Dma(DMADescriptor { channel_mask, supported_speeds, is_bus_master, transfer_type_preference }))
@@ -530,12 +512,10 @@ fn extended_interrupt_descriptor(bytes: &[u8]) -> Result<Resource, AmlError> {
      *
      * NOTE: We only support the case where there is a single interrupt number.
      */
-    if bytes.len() < 9 {
+    if bytes.len() < 9 || bytes[4] != 1 {
         return Err(AmlError::InvalidResourceDescriptor);
     }
 
-    let number_of_interrupts = bytes[4] as usize;
-    assert_eq!(number_of_interrupts, 1);
     let irq = LittleEndian::read_u32(&[bytes[5], bytes[6], bytes[7], bytes[8]]);
 
     Ok(Resource::Irq(IrqDescriptor {
@@ -551,7 +531,38 @@ fn extended_interrupt_descriptor(bytes: &[u8]) -> Result<Resource, AmlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::sync::Arc;
+
+    #[test]
+    fn rejects_truncated_descriptors() {
+        for bytes in [&[0x22, 1][..], &[0x89], &[0x89, 6], &[0x89, 0xff, 0xff]] {
+            assert!(matches!(resource_descriptor(bytes), Err(AmlError::InvalidResourceDescriptor)));
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_resource_encodings() {
+        let mut vendor_address = [0; 16];
+        vendor_address[..4].copy_from_slice(&[0x88, 13, 0, 192]);
+        for bytes in [
+            &[0x30][..],
+            &[0x84, 0, 0],
+            &[0x2a, 1, 3],
+            &vendor_address,
+            &[0x89, 6, 0, 0, 0, 1, 0, 0, 0],
+            &[0x89, 6, 0, 0, 2, 1, 0, 0, 0],
+        ] {
+            assert!(matches!(resource_descriptor(bytes), Err(AmlError::InvalidResourceDescriptor)));
+        }
+    }
+
+    #[test]
+    fn validates_resource_end_tag() {
+        let parse = |bytes: &[u8]| resource_descriptor_list(Object::Buffer(bytes.to_vec()).wrap());
+        for bytes in [&[0x22, 1, 0][..], &[0x78], &[0x79, 1], &[0x79, 0, 0]] {
+            assert!(matches!(parse(bytes), Err(AmlError::InvalidResourceDescriptor)));
+        }
+        assert_eq!(parse(&[0x22, 1, 0, 0x79, 0x64]).unwrap().len(), 1);
+    }
 
     #[test]
     fn test_parses_keyboard_crs() {

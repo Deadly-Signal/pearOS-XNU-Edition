@@ -26,6 +26,8 @@ const MAX_AML_STEPS: u32 = 500_000;
 struct ReadOnlyHandler<'a> {
     denied: Rc<Cell<bool>>,
     next_mutex: Rc<Cell<u32>>,
+    #[cfg(test)]
+    locks: Rc<core::cell::RefCell<Vec<(u32, bool)>>>,
     steps: Rc<Cell<u32>>,
     delay_remaining_us: Rc<Cell<u64>>,
     access: Option<&'a dyn FirmwareReads>,
@@ -34,6 +36,8 @@ struct ReadOnlyHandler<'a> {
 impl<'a> ReadOnlyHandler<'a> {
     fn new(access: Option<&'a dyn FirmwareReads>) -> Self {
         Self { denied: Rc::new(Cell::new(false)), next_mutex: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            locks: Default::default(),
             steps: Rc::new(Cell::new(MAX_AML_STEPS)), delay_remaining_us: Rc::new(Cell::new(500_000)), access, tables: &[] }
     }
     fn reject(&self) { self.denied.set(true); }
@@ -118,8 +122,15 @@ impl Handler for ReadOnlyHandler<'_> {
         self.next_mutex.set(next.saturating_add(1));
         Handle(next)
     }
-    fn acquire(&self, _mutex: Handle, _timeout: u16) -> Result<(), AmlError> { Ok(()) }
-    fn release(&self, _mutex: Handle) {}
+    fn acquire(&self, _mutex: Handle, _timeout: u16) -> Result<(), AmlError> {
+        #[cfg(test)]
+        self.locks.borrow_mut().push((_mutex.0, true));
+        Ok(())
+    }
+    fn release(&self, _mutex: Handle) {
+        #[cfg(test)]
+        self.locks.borrow_mut().push((_mutex.0, false));
+    }
     fn handle_fatal_error(&self, _typ: u8, _code: u32, _arg: u64) { self.reject(); }
 
     fn aml_data_table(&self, signature: &str, oem_id: &str, table_id: &str) -> Option<&[u8]> {
@@ -379,7 +390,70 @@ fn discover_routes(interpreter: &Interpreter<ReadOnlyHandler<'_>>, handler: &Rea
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+
+    /// Replay acpidump text without granting access to the machine running
+    /// the tests. Keep vendor tables outside the source tree.
+    #[test]
+    #[ignore = "set ACPI_DUMP to an acpidump text capture"]
+    fn firmware_capture() {
+        let text = std::fs::read_to_string(std::env::var_os("ACPI_DUMP").unwrap()).unwrap();
+        let mut tables = Vec::new();
+        for section in text.split("\n\n") {
+            let mut lines = section.lines();
+            let Some((signature, _)) = lines.next().and_then(|s| s.split_once(" @ ")) else { continue };
+            if !matches!(signature, "DSDT" | "SSDT" | "MCFG" | "FACP" | "DMAR") { continue; }
+            let mut data = Vec::new();
+            for line in lines {
+                let (pos, row) = line.trim_start().split_once(": ").unwrap();
+                assert_eq!(usize::from_str_radix(pos, 16).unwrap(), data.len());
+                for byte in row.split("  ").next().unwrap().split_ascii_whitespace() {
+                    data.push(u8::from_str_radix(byte, 16).unwrap());
+                }
+            }
+            assert_eq!(acpi::validate_sdt(&data, signature.as_bytes().try_into().unwrap()).unwrap(), data.len());
+            tables.push(data);
+        }
+        let get = |sig: &[u8]| tables.iter().find(|t| t.starts_with(sig)).unwrap().as_slice();
+        let mut allocations = [acpi::McfgAllocation { base: 0, segment: 0, start_bus: 0, end_bus: 0 }; 64];
+        let count = acpi::parse_mcfg(get(b"MCFG"), &mut allocations).unwrap();
+        assert!(count > 0);
+        acpi::fadt_dsdt_address(get(b"FACP")).unwrap();
+        if let Some(table) = tables.iter().find(|t| t.starts_with(b"DMAR")) {
+            let topology = crate::dmar::Topology::parse(table).unwrap();
+            std::println!("DMAR: {} units, interrupt remapping advertised: {}", topology.units.len(), topology.interrupt_remapping);
+        }
+        let dsdt = get(b"DSDT");
+        // A table dump does not contain the firmware's live NVS or register
+        // contents. Model those reads explicitly and report their use.
+        struct Replay(Cell<usize>);
+        impl FirmwareReads for Replay {
+            fn memory(&self, _: usize, _: usize) -> Option<u64> {
+                self.0.set(self.0.get() + 1);
+                Some(0)
+            }
+            fn pci(&self, _: PciAddress, _: u16, _: usize) -> Option<u64> {
+                self.0.set(self.0.get() + 1);
+                Some(u64::MAX)
+            }
+        }
+        let replay = Replay(Cell::new(0));
+        let vm = Interpreter::new_discovery(ReadOnlyHandler::new(Some(&replay)), dsdt[8]);
+        vm.load_table(&dsdt[36..]).unwrap();
+        let mut loaded = 0;
+        for table in tables.iter().filter(|t| t.starts_with(b"SSDT")) {
+            vm.load_table(&table[36..]).unwrap_or_else(|e| panic!("SSDT {loaded}: {e:?}"));
+            loaded += 1;
+        }
+        let mut devices = 0;
+        vm.namespace.lock().traverse(|_, level| {
+            if level.kind == NamespaceLevelKind::Device { devices += 1; }
+            Ok(true)
+        }).unwrap();
+        assert!(devices > 0);
+        std::println!("Validated {count} MCFG ranges, FADT, DSDT and {loaded} SSDTs; {devices} devices, {} simulated reads", replay.0.get());
+    }
 
     const EMPTY: acpi::PciRootResource = acpi::PciRootResource {
         segment: 0, root_start_bus: 0, root_end_bus: 255, kind: 0, general_flags: 0, type_flags: 0,
@@ -583,6 +657,26 @@ mod tests {
     }
 
     #[test]
+    fn link_programming_requires_advertisement_and_readback() {
+        use ::acpi::aml::pci_routing::program_link;
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        let mut link = b"LNKA".to_vec();
+        link.extend(name_buffer(b"_PRS", &[0x89, 10, 0, 13, 2, 18, 0, 0, 0, 22, 0, 0, 0, 0x79, 0]));
+        link.extend(name_buffer(b"_CRS", &[0x89, 6, 0, 13, 1, 18, 0, 0, 0, 0x79, 0]));
+        // Firmware copies Arg0 into its current resource template.
+        link.extend(package(&[0x14], b"_SRS\x01\x9d\x68_CRS"));
+        vm.load_table(&package(&[0x5b, 0x82], &link)).unwrap();
+        let name = "\\LNKA".parse().unwrap();
+        assert_eq!(program_link(&mut vm, &name, 22).unwrap().irq, 22);
+        assert_eq!(program_link(&mut vm, &name, 23), Err(AmlError::PrtInvalidGsi));
+        // A no-op _SRS must never be mistaken for a successful change.
+        vm.namespace.lock().insert("\\LNKA._SRS".parse().unwrap(),
+            Object::native_method(1, |_| Ok(Object::Integer(0).wrap())).wrap()).unwrap();
+        assert_eq!(program_link(&mut vm, &name, 18), Err(AmlError::PrtInvalidGsi));
+        assert_eq!(program_link(&mut vm, &name, 22).unwrap().irq, 22);
+    }
+
+    #[test]
     fn routes_direct_and_linked_interrupts_from_aml_packages() {
         let mut link = b"LNKA".to_vec();
         link.extend(name_buffer(b"_CRS", &[0x89, 6, 0, 0x09, 1, 22, 0, 0, 0, 0x79, 0]));
@@ -635,7 +729,7 @@ mod tests {
         assert_eq!(evaluate(&fadt(), &dsdt, &[], &mut out), Ok(3));
 
         // A partial load adds one name then hits a malformed opcode. The
-        // throwaway namespace must become unusable, not report success.
+        // failed block must disappear, leaving the existing namespace usable.
         let bad = table(b"SSDT", b"\x08GOOD\x01\x5b\xff");
         let interpreter = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
         let mut aml = name_buffer(b"TABL", &bad);
@@ -643,7 +737,101 @@ mod tests {
         aml.extend(package(&[0x14], b"TEST\x00\xa4\x01"));
         interpreter.load_table(&aml).unwrap();
         assert!(interpreter.evaluate("\\LOAD".parse().unwrap(), vec![]).is_err());
-        assert_eq!(interpreter.evaluate("\\TEST".parse().unwrap(), vec![]).err(), Some(AmlError::InvalidNamespace));
+        assert_eq!(interpreter.evaluate("\\TEST".parse().unwrap(), vec![]).unwrap().as_integer().unwrap(), 1);
+        assert!(interpreter.evaluate("\\GOOD".parse().unwrap(), vec![]).is_err());
+    }
+
+    #[test]
+    fn definition_block_rollback_restores_aliases_events_and_notifications() {
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        let mut base = b"\x08OLD0\x00\x06OLD0ALS0\x5b\x02EVT0".to_vec();
+        base.extend(package(&[0x5b, 0x82], b"DEV0"));
+        base.extend(package(&[0x14], b"POLL\x00\xa4\x5b\x25EVT0\x00"));
+        vm.load_table(&base).unwrap();
+        vm.enable_notifications();
+        let changes = b"\x70\x01ALS0\x5b\x24EVT0\x86DEV0\x01\x08NEW0\x01";
+        let mut bad = changes.to_vec();
+        bad.extend(b"\x08OLD0\x01");
+        assert!(matches!(vm.install_definition_block(&bad), Err(AmlError::NameCollision(_))));
+        assert!(vm.take_notifications().is_empty());
+        assert!(vm.evaluate("\\NEW0".parse().unwrap(), vec![]).is_err());
+        let read = |vm: &Interpreter<_>, name: &str| vm.evaluate(name.parse().unwrap(), vec![]).unwrap().as_integer().unwrap();
+        assert_eq!(read(&vm, "\\OLD0"), 0);
+        assert_ne!(read(&vm, "\\POLL"), 0);
+        vm.install_definition_block(changes).unwrap();
+        assert_eq!(read(&vm, "\\OLD0"), 1);
+        assert_eq!(read(&vm, "\\NEW0"), 1);
+        assert_eq!(read(&vm, "\\POLL"), 0);
+        assert_eq!(vm.take_notifications().len(), 1);
+    }
+
+    #[test]
+    fn ec_query_requests_ordered_device_eject() {
+        struct Bus(Vec<u32>);
+        impl ::acpi::aml::HotplugHost for Bus {
+            fn quiesce(&mut self, device: &AmlName) -> Result<(), AmlError> {
+                assert_eq!(*device, "\\DEV0".parse().unwrap());
+                self.0.push(1);
+                Ok(())
+            }
+            fn rescan(&mut self, _: &AmlName, subtree: bool, status: u32) -> Result<(), AmlError> {
+                assert!(subtree);
+                self.0.push(status);
+                Ok(())
+            }
+        }
+        let mut device = b"DEV0\x08_STA\x0a\x0f".to_vec();
+        device.extend(package(&[0x14], b"_EJ0\x01\x70\x00_STA"));
+        device.extend(package(&[0x14], b"_QAB\x00\x86\\DEV0\x0a\x03"));
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        vm.load_table(&package(&[0x5b, 0x82], &device)).unwrap();
+        vm.enable_notifications();
+        vm.dispatch_ec_query(&"\\DEV0".parse().unwrap(), 0xab).unwrap();
+        let mut bus = Bus(vec![]);
+        let event = vm.take_notifications().pop().unwrap();
+        assert!(vm.dispatch_hotplug(&event, &mut bus).unwrap());
+        assert_eq!(bus.0, [1, 0]);
+    }
+
+    #[test]
+    fn deferred_events_and_zero_timeout_wait() {
+        use ::acpi::aml::GpeTrigger;
+        let mut aml = package(&[0x5b, 0x82], b"DEV0");
+        let mut scope = b"_GPE".to_vec();
+        scope.extend(package(&[0x14], b"_L2A\x00\x86\\DEV0\x01"));
+        scope.extend(package(&[0x14], b"_E2A\x00\x86\\DEV0\x0a\x03"));
+        aml.extend(package(&[0x10], &scope));
+        aml.extend(b"\x5b\x02EVT0");
+        aml.extend(package(&[0x14], b"POLL\x00\x5b\x24EVT0\xa4\x5b\x25EVT0\x00"));
+        aml.extend(b"\x5b\x01MTX0\x00");
+        aml.extend(package(&[0x14], b"LOCK\x00\x70\x5b\x23MTX0\x00\x00\x60\x5b\x27MTX0\xa4\x60"));
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        vm.load_table(&aml).unwrap();
+        vm.enable_notifications();
+        vm.dispatch_gpe(42, GpeTrigger::Level).unwrap();
+        vm.dispatch_gpe(42, GpeTrigger::Edge).unwrap();
+        assert_eq!(vm.take_notifications().iter().map(|n| n.value).collect::<Vec<_>>(), [1, 3]);
+        assert!(vm.take_notifications().is_empty());
+        assert!(vm.dispatch_gpe(43, GpeTrigger::Level).is_err());
+        assert_eq!(vm.evaluate("\\POLL".parse().unwrap(), vec![]).unwrap().as_integer().unwrap(), 0);
+        assert_eq!(vm.evaluate("\\LOCK".parse().unwrap(), vec![]).unwrap().as_integer().unwrap(), 0);
+    }
+
+    #[test]
+    fn lock_rule_and_error_unwind() {
+        let handler = ReadOnlyHandler::new(None);
+        let vm = Interpreter::new_discovery(handler.clone(), 2);
+        let mut aml = b"\x5b\x80REG0\x03\x00\x01".to_vec();
+        aml.extend(package(&[0x5b, 0x81], b"REG0\x11FLD0\x08"));
+        // Explicit _GL plus LockRule must acquire FACS just once. Missing
+        // EC backend fails the field access before the explicit Release.
+        aml.extend(package(&[0x14], b"READ\x00\x5b\x23_GL_\x00\x00\xa4FLD0"));
+        vm.load_table(&aml).unwrap();
+        assert!(matches!(vm.evaluate("\\READ".parse().unwrap(), vec![]),
+            Err(AmlError::NoHandlerForRegionAccess(_))));
+        assert_eq!(&*handler.locks.borrow(), &[(0, true), (1, true), (1, false), (0, false)]);
+        assert_eq!(vm.release_global_lock(), Err(AmlError::MutexNotOwned));
+        assert!(!vm.namespace.lock().has_level(&"\\READ".parse().unwrap()));
     }
 
     #[test]
@@ -702,6 +890,21 @@ mod tests {
         assert_eq!(evaluate("\\BRED"), 2);
         assert_eq!(evaluate("\\WRIT"), 1);
         assert_eq!(registers.lock().unwrap().bytes, [1, 55, 42, 4]);
+
+        // An OS owner may also mediate standard spaces; no access should
+        // reach the discovery handler's raw memory, port or PCI functions.
+        for (id, space) in [(0, RegionSpace::SystemMemory), (1, RegionSpace::SystemIO),
+                            (2, RegionSpace::PciConfig)] {
+            let handler = ReadOnlyHandler::new(None);
+            let vm = Interpreter::new_discovery(handler.clone(), 2);
+            vm.install_region_handler(space, Backend(registers.clone()));
+            let mut owned = aml.clone();
+            owned[6] = id;
+            vm.load_table(&owned).unwrap();
+            vm.evaluate("\\WRIT".parse().unwrap(), vec![]).unwrap();
+            assert_eq!(vm.evaluate("\\READ".parse().unwrap(), vec![]).unwrap().as_integer().unwrap(), 42);
+            handler.check().unwrap();
+        }
 
         // The loader's ordinary handler still has no installed EC backend.
         let interpreter = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);

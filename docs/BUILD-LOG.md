@@ -724,3 +724,30 @@ refresh marker. It observed 10390 text pixels before the shell prompt and 22754
 after it, so the shell is drawn through the same mirror. The main Darwin test
 still passes its VGA pixel, storage, network, MSI-X and shell checks while
 asserting the console attach and mode-switch markers.
+
+### 11. PCI segments and ACPI runtime tests
+
+1. With Meson, Ninja, Rust and a C++ compiler installed, run
+   `scripts/test-pci-segments.sh` and `scripts/test-acpi-ec.sh`. The first
+   passes pearBoot records to the production scanner with memory-backed
+   ECAM. Segments 0 and 0x1234 share bus numbers; a third has no ECAM.
+   This caught a bridge losing decode when there were no local BARs to size.
+   The second scripts EC port cycles, including timeouts and SMBus replies.
+2. Run `cargo +nightly test --manifest-path third_party/rust-acpi/Cargo.toml --lib`
+   and `cargo +nightly test --locked --manifest-path src/pearboot/Cargo.toml
+   --target x86_64-unknown-linux-gnu --features aml`.
+3. For optional offline firmware replay, set `ACPI_DUMP` to an `acpidump`
+   text file and append `firmware_capture -- --ignored --nocapture` to the
+   second command. The [X230 capture](https://github.com/merge/devrandom/blob/master/ec/lenovo_acpi/acpidump-x230.log)
+   (SHA-256 `296b7da26268f33feac9b0dd4ae31ceec04cc9fbe248aaef031e8641df9ed5b4`)
+   yielded one MCFG range, two DMAR units, FADT, DSDT, eight SSDTs and
+   98 namespace devices. Five reads used simulated memory or PCI data.
+   This validates table parsing and namespace loading, not live routing.
+4. With the Darwin ramdisk and IRQ test kext staged, rebuild `PearPCIScan`
+   using `scripts/build-kexts.sh --only PearPCIScan --force`, then run
+   `PEARBOOT_FEATURES=force-aml,pci-irq-test,fixed-sci scripts/build-pearboot.sh`.
+   Run `scripts/test-darwin-shell-qemu.sh --root-source aml --multi-root
+   --intx --generic-intx --toybox --services`. The combined topology requires
+   explicitly placing EDU on `pcie.0`. The test verified shared GSI 22,
+   endpoint access under the additional root, EDU teardown, networking,
+   storage persistence and the graphical shell.

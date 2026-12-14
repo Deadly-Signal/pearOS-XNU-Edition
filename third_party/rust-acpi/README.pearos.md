@@ -12,8 +12,8 @@ restricted read-only hardware handler with validated FADT timer access and
 bounded timing operations. Local opcode fixes include Match, CopyObject,
 Divide, ConcatRes, unary arithmetic, scalar AccessAs, BankField and
 IndexField, checked buffer fields and arithmetic. Immutable DataTableRegion
-and bounded discovery-only Load/LoadTable consume checksummed table data;
-failed partial loads invalidate the namespace. Custom scalar region handlers
-are implemented but pearBoot installs no writable hardware backend. This is
-not a general ACPI OS runtime.
+and bounded Load/LoadTable consume checksummed table data. Failed dynamic
+loads roll back namespace changes. Evaluation is worker-confined; field
+transactions use host mutexes. Optional deferred events and link programming
+are tested with AML fixtures. pearBoot installs no writable hardware backend.
 See `docs/VIRTUAL-DEVICES.md` for the supported scope and tests.

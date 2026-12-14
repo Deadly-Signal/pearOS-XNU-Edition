@@ -1,11 +1,8 @@
 /*
  * TODO:
- *  - Global lock semantics and serialized field transactions
  *  - Connection descriptors and protocol-specific operation regions
  *  - Run `_REG` on installed region handlers
  *  - Complete DefStore / DefCopyObject conversions and references
- *  - Transactional table lifetime for persistent Load/LoadTable
- *  - Notify dispatch
  *  - Fuzzing and guarantee panic-free interpretation
  */
 
@@ -14,6 +11,9 @@ pub mod object;
 pub mod op_region;
 pub mod pci_routing;
 pub mod resource;
+mod events;
+mod transaction;
+pub use events::{Notification, GpeTrigger, HotplugHost};
 
 use crate::{
     AcpiError,
@@ -72,18 +72,20 @@ where
     execution_depth: AtomicU64,
     region_handlers: Spinlock<BTreeMap<RegionSpace, Arc<dyn RegionHandler>>>,
     data_tables: Spinlock<Vec<Vec<u8>>>,
-    discovery_only: bool,
     dynamic_loading: AtomicBool,
-    invalid_namespace: AtomicBool,
+    undo: Spinlock<Option<transaction::Undo>>,
     dynamic_tables: Spinlock<Vec<Vec<u8>>>,
+    notifications: Spinlock<Option<Vec<Notification>>>,
 
     global_lock_mutex: Handle,
+    field_mutex: Handle,
+    global_depth: core::cell::Cell<u32>,
     registers: Option<Arc<FixedRegisters<H>>>,
     facs: Option<PhysicalMapping<H, Facs>>,
 }
 
-unsafe impl<H> Send for Interpreter<H> where H: Handler + Send {}
-unsafe impl<H> Sync for Interpreter<H> where H: Handler + Send {}
+// WrappedObject contains UnsafeCell and callbacks need not be Send. Keep
+// evaluation, table transactions and deferred events on a single OS worker.
 
 /// The value returned by the `Revision` opcode.
 const INTERPRETER_REVISION: u64 = 1;
@@ -114,6 +116,7 @@ where
         info!("Initializing AML interpreter v{}", env!("CARGO_PKG_VERSION"));
 
         let global_lock_mutex = handler.create_mutex();
+        let field_mutex = handler.create_mutex();
 
         Interpreter {
             handler,
@@ -123,11 +126,13 @@ where
             execution_depth: AtomicU64::new(0),
             region_handlers: Spinlock::new(BTreeMap::new()),
             data_tables: Spinlock::new(Vec::new()),
-            discovery_only: registers.is_none() && facs.is_none(),
             dynamic_loading: AtomicBool::new(false),
-            invalid_namespace: AtomicBool::new(false),
+            undo: Spinlock::new(None),
             dynamic_tables: Spinlock::new(Vec::new()),
+            notifications: Spinlock::new(None),
             global_lock_mutex,
+            field_mutex,
+            global_depth: core::cell::Cell::new(0),
             registers,
             facs,
         }
@@ -174,7 +179,6 @@ where
     /// not the header at the start of a table. If you've used [`Interpreter::new_from_tables`],
     /// you'll likely not need to load any tables manually.
     pub fn load_table(&self, stream: &[u8]) -> Result<(), AmlError> {
-        if self.invalid_namespace.load(Ordering::Acquire) { return Err(AmlError::InvalidNamespace); }
         let context = unsafe { MethodContext::new_from_table(stream) };
         self.do_execute_method(context)?;
         Ok(())
@@ -183,13 +187,11 @@ where
     /// Evaluate an object at the given path in the namespace. If the object is a method, this
     /// invokes the method with the given set of arguments.
     pub fn evaluate(&self, path: AmlName, args: Vec<WrappedObject>) -> Result<WrappedObject, AmlError> {
-        if self.invalid_namespace.load(Ordering::Acquire) { return Err(AmlError::InvalidNamespace); }
         trace!("Invoking AML method: {}", path);
 
         let object = self.namespace.lock().get(path.clone())?.clone();
         match &*object {
             Object::Method { .. } => {
-                self.namespace.lock().add_level(path.clone(), NamespaceLevelKind::MethodLocals)?;
                 let context = MethodContext::new_from_method(object, args, path)?;
                 self.do_execute_method(context)
             }
@@ -305,24 +307,28 @@ where
     }
 
     pub fn acquire_global_lock(&self, timeout: u16) -> Result<(), AmlError> {
+        // Nested LockRule access from AML holding _GL must not wait on its
+        // own FACS bit. The interpreter is confined to a single worker.
+        if self.global_depth.get() != 0 {
+            self.global_depth.set(self.global_depth.get().checked_add(1).ok_or(AmlError::ExecutionLimit)?);
+            return Ok(());
+        }
         self.handler.acquire(self.global_lock_mutex, timeout)?;
 
-        // Now we've acquired the AML-side mutex, acquire the hardware side
-        // TODO: count the number of times we have to go round this loop / enforce a timeout?
+        // Retain the OS mutex while waiting: only one OS waiter may race
+        // firmware for the FACS owned bit. 0xffff is AML's infinite wait.
+        let mut remaining = timeout;
         loop {
             if self.try_do_acquire_firmware_lock() {
-                break Ok(());
-            } else {
-                /*
-                 * The lock is owned by the firmware. We have set the pending bit - we now need to
-                 * wait for the firmware to signal it has released the lock.
-                 *
-                 * TODO: this should wait for an interrupt from the firmware. That needs more infra
-                 * so for now let's just spin round and try and acquire it again...
-                 */
-                self.handler.release(self.global_lock_mutex);
-                continue;
+                self.global_depth.set(1);
+                return Ok(());
             }
+            if remaining == 0 {
+                self.handler.release(self.global_lock_mutex);
+                return Err(AmlError::MutexAcquireTimeout);
+            }
+            self.handler.sleep(1);
+            if timeout != u16::MAX { remaining -= 1; }
         }
     }
 
@@ -357,7 +363,11 @@ where
     }
 
     pub fn release_global_lock(&self) -> Result<(), AmlError> {
+        let remaining = self.global_depth.get().checked_sub(1).ok_or(AmlError::MutexNotOwned)?;
+        self.global_depth.set(remaining);
+        if remaining != 0 { return Ok(()); }
         let is_pending = self.do_release_firmware_lock();
+        self.handler.release(self.global_lock_mutex);
         if is_pending {
             self.registers.as_ref().ok_or(AmlError::HostAccessDenied)?
                 .pm1_control_registers.set_bit(Pm1ControlBit::GlobalLockRelease, true)
@@ -389,6 +399,46 @@ where
     }
 
     fn do_execute_method(&self, mut context: MethodContext) -> Result<WrappedObject, AmlError> {
+        // Firmware can exit via any interpreter error, including a truncated
+        // operand. Never leak acquired host locks into the next evaluation.
+        struct Held<'a, H: Handler>(&'a Interpreter<H>, Vec<Handle>);
+        impl<H: Handler> Drop for Held<'_, H> {
+            fn drop(&mut self) {
+                for handle in self.1.drain(..).rev() {
+                    if handle == self.0.global_lock_mutex {
+                        let _ = self.0.release_global_lock();
+                    } else {
+                        self.0.handler.release(handle);
+                    }
+                }
+            }
+        }
+        let mut held = Held(self, Vec::new());
+        // Method-local Name objects disappear on errors as well as Return.
+        // Do not remove the caller's scope during recursive evaluation.
+        struct Scopes<'a>(&'a Spinlock<Namespace>, Vec<AmlName>);
+        impl Scopes<'_> {
+            fn enter(&mut self, scope: &AmlName) -> Result<(), AmlError> {
+                let mut ns = self.0.lock();
+                if ns.has_level(scope) { return Err(AmlError::NameCollision(scope.clone())); }
+                ns.add_level(scope.clone(), NamespaceLevelKind::MethodLocals)?;
+                self.1.push(scope.clone());
+                Ok(())
+            }
+            fn leave(&mut self) -> Result<(), AmlError> {
+                let path = self.1.pop().ok_or(AmlError::InvalidNamespace)?;
+                self.0.lock().remove_level(path)
+            }
+        }
+        impl Drop for Scopes<'_> {
+            fn drop(&mut self) {
+                while !self.1.is_empty() { let _ = self.leave(); }
+            }
+        }
+        let mut scopes = Scopes(&self.namespace, Vec::new());
+        if let BlockKind::Method { method_scope } = &context.current_block.kind {
+            scopes.enter(method_scope)?;
+        }
         // Nested host lookups (for example PCI config regions) must not pop
         // the suspended contexts of their caller.
         let mut context_stack: Vec<MethodContext> = Vec::new();
@@ -422,7 +472,6 @@ where
          * quirkier parts of the AML grammar, particularly the left-to-right encoding of operands.
          */
         loop {
-            if self.invalid_namespace.load(Ordering::Acquire) { return Err(AmlError::InvalidNamespace); }
             self.handler.aml_checkpoint()?;
             if context.block_stack.len() > 64 || context.in_flight.len() > 256 {
                 return Err(AmlError::ExecutionLimit);
@@ -536,6 +585,7 @@ where
                         let sync_object = sync_object.clone().unwrap_reference();
 
                         if let Object::Event(ref counter) = *sync_object {
+                            self.record_change(&sync_object)?;
                             counter.store(0, Ordering::Release);
                         } else {
                             return Err(AmlError::InvalidOperationOnObject {
@@ -543,6 +593,7 @@ where
                                 typ: sync_object.typ(),
                             });
                         }
+                        context.retire_op(op);
                     }
                     Opcode::Signal => {
                         let [Argument::Object(sync_object)] = &op.arguments[..] else {
@@ -551,6 +602,7 @@ where
                         let sync_object = sync_object.clone().unwrap_reference();
 
                         if let Object::Event(ref counter) = *sync_object {
+                            self.record_change(&sync_object)?;
                             counter.fetch_add(1, Ordering::AcqRel);
                         } else {
                             return Err(AmlError::InvalidOperationOnObject {
@@ -558,6 +610,7 @@ where
                                 typ: sync_object.typ(),
                             });
                         }
+                        context.retire_op(op);
                     }
                     Opcode::Wait => {
                         let [Argument::Object(sync_object), Argument::Object(timeout)] = &op.arguments[..] else {
@@ -574,10 +627,12 @@ where
                              * `Handler::sleep` to do so) and a value of `0xffff` specifies that
                              * the operation should wait indefinitely.
                              */
+                            self.record_change(&sync_object)?;
                             let mut remaining_sleep = timeout;
                             let mut timed_out = true;
 
-                            'signaled: while remaining_sleep > 0 {
+                            // Even a zero-timeout poll must consume a pending signal.
+                            'signaled: loop {
                                 self.handler.aml_checkpoint()?;
                                 loop {
                                     /*
@@ -598,6 +653,7 @@ where
                                     }
                                 }
 
+                                if remaining_sleep == 0 { break; }
                                 let to_sleep = u64::min(remaining_sleep, 10);
                                 if timeout < 0xffff {
                                     remaining_sleep -= to_sleep
@@ -614,6 +670,7 @@ where
                                 typ: sync_object.typ(),
                             });
                         }
+                        context.retire_op(op);
                     }
                     Opcode::FromBCD => self.do_from_bcd(&mut context, op)?,
                     Opcode::ToBCD => self.do_to_bcd(&mut context, op)?,
@@ -660,8 +717,13 @@ where
                         context.retire_op(op);
                     }
                     Opcode::Load | Opcode::LoadTable => self.do_dynamic_load(&mut context, op)?,
-                    // No device-notification dispatcher is installed in discovery.
-                    Opcode::Notify => return Err(AmlError::HostAccessDenied),
+                    Opcode::Notify => {
+                        let [Argument::Object(target), Argument::Object(value)] = &op.arguments[..]
+                            else { return Err(AmlError::InvalidNotification); };
+                        self.queue_notification(target.clone().unwrap_reference(),
+                            value.clone().unwrap_transparent_reference().as_integer()?)?;
+                        context.retire_op(op);
+                    }
                     Opcode::DataRegion => {
                         let [
                             Argument::Namestring(name),
@@ -922,11 +984,17 @@ where
                         let timeout = context.next_u16()?;
 
                         // TODO: should we do something with the sync level??
-                        if mutex == self.global_lock_mutex {
-                            self.acquire_global_lock(timeout)?;
+                        let acquired = if mutex == self.global_lock_mutex {
+                            self.acquire_global_lock(timeout)
                         } else {
-                            self.handler.acquire(mutex, timeout)?;
-                        }
+                            self.handler.acquire(mutex, timeout)
+                        };
+                        let result = match acquired {
+                            Ok(()) => { held.1.push(mutex); 0 },
+                            Err(AmlError::MutexAcquireTimeout) => 1,
+                            Err(error) => return Err(error),
+                        };
+                        context.contribute_arg(Argument::Object(Object::Integer(result).wrap()));
 
                         context.retire_op(op);
                     }
@@ -936,7 +1004,8 @@ where
                             Err(AmlError::InvalidOperationOnObject { op: Operation::Release, typ: mutex.typ() })?
                         };
 
-                        // TODO: should we do something with the sync level??
+                        let index = held.1.iter().rposition(|m| *m == mutex).ok_or(AmlError::MutexNotOwned)?;
+                        held.1.remove(index);
                         if mutex == self.global_lock_mutex {
                             self.release_global_lock()?;
                         } else {
@@ -946,26 +1015,21 @@ where
                         context.retire_op(op);
                     }
                     Opcode::InternalMethodCall => {
-                        let [Argument::Object(method), Argument::Namestring(method_scope)] = &op.arguments[0..2]
-                        else {
-                            panic!()
-                        };
-
-                        let args = op.arguments[2..]
+                        let [Argument::Object(method), Argument::Namestring(method_scope), operands @ ..] = &op.arguments[..]
+                            else { return Err(AmlError::MethodArgCountIncorrect); };
+                        let args = operands
                             .iter()
                             .map(|arg| {
                                 if let Argument::Object(arg) = arg {
-                                    arg.clone()
+                                    Ok(arg.clone())
                                 } else {
-                                    panic!();
+                                    Err(AmlError::MethodArgCountIncorrect)
                                 }
                             })
-                            .collect();
+                            .collect::<Result<Vec<_>, _>>()?;
 
                         if let Object::Method { .. } = **method {
-                            self.namespace
-                                .lock()
-                                .add_level(method_scope.clone(), NamespaceLevelKind::MethodLocals)?;
+                            scopes.enter(method_scope)?;
 
                             let new_context =
                                 MethodContext::new_from_method(method.clone(), args, method_scope.clone())?;
@@ -984,10 +1048,10 @@ where
                         let [Argument::Object(object)] = &op.arguments[..] else { panic!() };
                         let object = object.clone().unwrap_transparent_reference();
                         let base = context.block_stack.first().unwrap_or(&context.current_block);
-                        let BlockKind::Method { method_scope } = &base.kind else {
+                        let BlockKind::Method { .. } = &base.kind else {
                             return Err(AmlError::InvalidNamespace);
                         };
-                        self.namespace.lock().remove_level(method_scope.clone())?;
+                        scopes.leave()?;
 
                         if let Some(last) = context_stack.pop() {
                             context = last;
@@ -1098,8 +1162,8 @@ where
                             if !context.in_flight.is_empty() { return Err(AmlError::RunOutOfStream); }
                             break Ok(Object::Uninitialized.wrap());
                         }
-                        BlockKind::Method { method_scope } => {
-                            self.namespace.lock().remove_level(method_scope)?;
+                        BlockKind::Method { .. } => {
+                            scopes.leave()?;
 
                             if let Some(prev_context) = context_stack.pop() {
                                 context = prev_context;
@@ -1811,13 +1875,9 @@ where
     /// Number of successfully installed dynamic definition blocks.
     pub fn dynamic_table_count(&self) -> usize { self.dynamic_tables.lock().len() }
 
-    /// Discovery can synchronously extend its throwaway namespace with a
-    /// bounded definition block. A failed partial load poisons the namespace:
-    /// never continue discovery with half-installed firmware objects.
-    /// Persistent OS runtimes must implement transactional table ownership
-    /// before enabling this facility.
+    /// Commit definitions, parameter assignment and the Load target together.
     fn do_dynamic_load(&self, context: &mut MethodContext, op: OpInFlight) -> Result<(), AmlError> {
-        if !self.discovery_only || self.dynamic_loading.load(Ordering::Acquire) {
+        if self.dynamic_loading.load(Ordering::Acquire) {
             return Err(AmlError::LibUnimplemented);
         }
         let mut root = AmlName::root();
@@ -1888,7 +1948,7 @@ where
             return Err(AmlError::InvalidDataTable);
         }
         {
-            let mut loaded = self.dynamic_tables.lock();
+            let loaded = self.dynamic_tables.lock();
             if loaded.iter().any(|t| t.as_slice() == &table[..length]) {
                 // A definition block must not replace an already-loaded one.
                 return Err(AmlError::InvalidDataTable);
@@ -1896,32 +1956,22 @@ where
             if loaded.len() >= 32 || loaded.iter().map(Vec::len).sum::<usize>() + length > 4 * 1024 * 1024 {
                 return Err(AmlError::ExecutionLimit);
             }
-            loaded.push(table[..length].to_vec());
         }
-        self.dynamic_loading.store(true, Ordering::Release);
-        self.namespace.lock().strict_insert = true;
         let mut nested = unsafe { MethodContext::new_from_table(&table[36..length]) };
         nested.current_scope = root;
-        let loaded = self.do_execute_method(nested).and_then(|_| {
+        let result = Object::Integer(self.integer_mask()).wrap();
+        self.namespace_transaction(|| {
+            self.do_execute_method(nested)?;
             if let Some((path, data)) = parameter {
                 let target = self.namespace.lock().get(path)?;
                 self.do_store(&Argument::Object(target), data)?;
             }
-            Ok(())
-        });
-        self.namespace.lock().strict_insert = false;
-        self.dynamic_loading.store(false, Ordering::Release);
-        if let Err(error) = loaded {
-            self.invalid_namespace.store(true, Ordering::Release);
-            return Err(error);
-        }
-        let result = Object::Integer(if self.dsdt_revision >= 2 { u64::MAX } else { u32::MAX as u64 }).wrap();
-        if op.op == Opcode::Load {
-            if let Err(error) = self.do_store(&op.arguments[1], result.clone()) {
-                self.invalid_namespace.store(true, Ordering::Release);
-                return Err(error);
+            if op.op == Opcode::Load {
+                self.do_store(&op.arguments[1], result.clone())?;
             }
-        }
+            Ok(())
+        })?;
+        self.dynamic_tables.lock().push(table[..length].to_vec());
         context.contribute_arg(Argument::Object(result));
         context.retire_op(op);
         Ok(())
@@ -2068,6 +2118,7 @@ where
             Object::Buffer(_) | Object::Package(_) | Object::Uninitialized) {
             return Err(AmlError::LibUnimplemented);
         }
+        self.record_change(&destination)?;
         unsafe { *destination.gain_mut(&token) = (*value).clone(); }
         context.contribute_arg(Argument::Object(value));
         context.retire_op(op);
@@ -2564,6 +2615,8 @@ where
                 self.do_field_write(field, object.clone())?;
                 return Ok(object);
             }
+            if core::ptr::eq(&**destination, &*object) { return Ok(object); }
+            self.record_change(destination)?;
         }
         let token = self.object_token.lock();
 
@@ -2650,8 +2703,38 @@ where
     /// operation regions, and then shifting and masking the resulting value as appropriate. Will
     /// return either an `Integer` or `Buffer` as appropriate, guided by the size of the field
     /// and expected integer size (as per the DSDT revision).
+    // Resolve LockRule before touching any selector. An index or bank access
+    // must not drop either lock between selecting and accessing the datum.
+    fn requires_lock(field: &FieldUnit, depth: usize) -> Result<bool, AmlError> {
+        if depth >= 16 { return Err(AmlError::ExecutionLimit); }
+        let nested = |object: &WrappedObject| match &**object {
+            Object::FieldUnit(inner) => Self::requires_lock(inner, depth + 1),
+            _ => Err(AmlError::InvalidFieldFlags),
+        };
+        Ok(field.flags.lock_rule() || match &field.kind {
+            FieldUnitKind::Normal { .. } => false,
+            FieldUnitKind::Bank { bank, .. } => nested(bank)?,
+            FieldUnitKind::Index { index, data } => nested(index)? || nested(data)?,
+        })
+    }
+
+    fn field_transaction<T>(&self, field: &FieldUnit, access: impl FnOnce() -> Result<T, AmlError>)
+        -> Result<T, AmlError>
+    {
+        let global = Self::requires_lock(field, 0)?;
+        if global { self.acquire_global_lock(1000)?; }
+        // Use a sleeping host mutex: EC and other region handlers can block.
+        let result = self.handler.acquire(self.field_mutex, 1000).and_then(|()| {
+            let result = access();
+            self.handler.release(self.field_mutex);
+            result
+        });
+        if global { self.release_global_lock()?; }
+        result
+    }
+
     fn do_field_read(&self, field: &FieldUnit) -> Result<WrappedObject, AmlError> {
-        self.read_field(field, 0)
+        self.field_transaction(field, || self.read_field(field, 0))
     }
 
     fn read_field(&self, field: &FieldUnit, depth: usize) -> Result<WrappedObject, AmlError> {
@@ -2663,7 +2746,6 @@ where
 
         trace!("AML field read. Field = {:?}", field);
 
-        // TODO: if the field needs to be locked, acquire/release a global mutex?
 
         enum Output {
             Integer([u8; 8]),
@@ -2720,7 +2802,9 @@ where
     }
 
     fn do_field_write(&self, field: &FieldUnit, value: WrappedObject) -> Result<(), AmlError> {
-        self.write_field(field, value, 0)
+        // External side effects cannot be rolled back with namespace data.
+        if self.dynamic_loading.load(Ordering::Acquire) { return Err(AmlError::HostAccessDenied); }
+        self.field_transaction(field, || self.write_field(field, value, 0))
     }
 
     fn write_field(&self, field: &FieldUnit, value: WrappedObject, depth: usize) -> Result<(), AmlError> {
@@ -2738,7 +2822,6 @@ where
 
         if (field.flags.0 >> 5) & 3 == 3 { return Err(AmlError::InvalidFieldFlags); }
 
-        // TODO: if the region wants locking, do that
 
         // TODO: maybe also a fast path for writes
 
@@ -2834,16 +2917,39 @@ where
         }
     }
 
+    /// Validate the complete transaction before consulting an OS handler.
+    /// A registered owner is authoritative: a denied access must never fall
+    /// through to the raw platform functions. Table snapshots stay immutable.
+    fn region_owner(&self, region: &OpRegion, offset: usize, length: usize)
+        -> Result<(u64, Option<Arc<dyn RegionHandler>>), AmlError>
+    {
+        self.handler.aml_checkpoint()?;
+        if !matches!(length, 1 | 2 | 4 | 8) { return Err(AmlError::InvalidFieldFlags); }
+        if (offset as u64).checked_add(length as u64).is_none_or(|end| end > region.length) {
+            return Err(AmlError::IndexOutOfBounds);
+        }
+        let native = region.base.checked_add(offset as u64).ok_or(AmlError::IndexOutOfBounds)?;
+        let last = native.checked_add(length as u64 - 1).ok_or(AmlError::IndexOutOfBounds)?;
+        match region.space {
+            RegionSpace::DataTable(_) => return Ok((native, None)),
+            RegionSpace::SystemIO if last > u16::MAX as u64 || length > 4 => return Err(AmlError::IndexOutOfBounds),
+            RegionSpace::PciConfig if last >= 4096 || length > 4 => return Err(AmlError::IndexOutOfBounds),
+            _ => (),
+        }
+        let owner = self.region_handlers.lock().get(&region.space).cloned();
+        Ok((native, owner))
+    }
+
     /// Performs an actual read from an operation region. `offset` and `length` must respect the
     /// access requirements of the field being read, and are supplied in **bytes**. This may call
     /// AML methods if required, and may invoke user-supplied handlers.
     fn do_native_region_read(&self, region: &OpRegion, offset: usize, length: usize) -> Result<u64, AmlError> {
         trace!("Native field read. Region = {:?}, offset = {:#x}, length={:#x}", region, offset, length);
-        self.handler.aml_checkpoint()?;
-        if (offset as u64).checked_add(length as u64).is_none_or(|end| end > region.length) {
-            return Err(AmlError::IndexOutOfBounds);
+        let (native, owner) = self.region_owner(region, offset, length)?;
+        if let Some(handler) = owner {
+            let value = handler.read(region, offset, length)?;
+            return Ok(value & (u64::MAX >> (64 - length * 8)));
         }
-        let native = region.base.checked_add(offset as u64).ok_or(AmlError::IndexOutOfBounds)?;
 
         match region.space {
             RegionSpace::DataTable(index) => {
@@ -2899,15 +3005,7 @@ where
             | RegionSpace::GeneralPurposeIo
             | RegionSpace::GenericSerialBus
             | RegionSpace::Pcc
-            | RegionSpace::Oem(_) => {
-                // Clone the handler before invoking it: never hold a
-                // registry spinlock across a host hardware transaction.
-                let handler = self.region_handlers.lock().get(&region.space).cloned()
-                    .ok_or(AmlError::NoHandlerForRegionAccess(region.space))?;
-                if !matches!(length, 1 | 2 | 4 | 8) { return Err(AmlError::InvalidFieldFlags); }
-                let value = handler.read(region, offset, length)?;
-                Ok(if length == 8 { value } else { value & ((1u64 << (length * 8)) - 1) })
-            }
+            | RegionSpace::Oem(_) => Err(AmlError::NoHandlerForRegionAccess(region.space)),
         }
     }
 
@@ -2925,11 +3023,10 @@ where
             "Native field write. Region = {:?}, offset = {:#x}, length={:#x}, value={:#x}",
             region, offset, length, value
         );
-        self.handler.aml_checkpoint()?;
-        if (offset as u64).checked_add(length as u64).is_none_or(|end| end > region.length) {
-            return Err(AmlError::IndexOutOfBounds);
+        let (native, owner) = self.region_owner(region, offset, length)?;
+        if let Some(handler) = owner {
+            return handler.write(region, offset, length, value & (u64::MAX >> (64 - length * 8)));
         }
-        let native = region.base.checked_add(offset as u64).ok_or(AmlError::IndexOutOfBounds)?;
 
         match region.space {
             RegionSpace::DataTable(_) => Err(AmlError::HostAccessDenied),
@@ -2980,13 +3077,7 @@ where
             | RegionSpace::GeneralPurposeIo
             | RegionSpace::GenericSerialBus
             | RegionSpace::Pcc
-            | RegionSpace::Oem(_) => {
-                let handler = self.region_handlers.lock().get(&region.space).cloned()
-                    .ok_or(AmlError::NoHandlerForRegionAccess(region.space))?;
-                if !matches!(length, 1 | 2 | 4 | 8) { return Err(AmlError::InvalidFieldFlags); }
-                let value = if length == 8 { value } else { value & ((1u64 << (length * 8)) - 1) };
-                handler.write(region, offset, length, value)
-            }
+            | RegionSpace::Oem(_) => Err(AmlError::NoHandlerForRegionAccess(region.space)),
         }
     }
 
@@ -3725,6 +3816,10 @@ pub enum AmlError {
 
     NoHandlerForRegionAccess(RegionSpace),
     MutexAcquireTimeout,
+    MutexNotOwned,
+    InvalidNotification,
+    InvalidEventMethod,
+    LinkRestoreFailed,
     ExecutionLimit,
     HostAccessDenied,
     DivideByZero,

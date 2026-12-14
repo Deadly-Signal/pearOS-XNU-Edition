@@ -186,7 +186,8 @@ if [ "$INTX" = 1 ]; then
     VIRTIO_VECTORS=,vectors=0
 fi
 if [ "$GENERIC_INTX" = 1 ]; then
-    PCI_EXTRA+=(-device edu,addr=0x7)
+    # Explicitly select the primary root when a pxb-pcie is also present.
+    PCI_EXTRA+=(-device edu,bus=pcie.0,addr=0x7)
 fi
 if [ "$AML_FIXTURES" = 1 ]; then
     if [ "$ROOT_SOURCE" != aml ]; then

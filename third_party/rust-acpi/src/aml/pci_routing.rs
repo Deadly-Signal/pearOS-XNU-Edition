@@ -13,6 +13,75 @@ use core::str::FromStr;
 
 pub use crate::aml::resource::IrqDescriptor;
 
+/// Program a single-resource PCI interrupt link. The caller owns the route,
+/// has masked its users and has reserved `gsi` with the interrupt controller.
+/// Discovery never calls this OS-side operation.
+pub fn program_link<H: Handler>(
+    vm: &mut Interpreter<H>, link: &AmlName, gsi: u32,
+) -> Result<IrqDescriptor, AmlError> {
+    let child = |name: &str| AmlName::from_str(name)?.resolve(link);
+    let crs = child("_CRS")?;
+    let srs = child("_SRS")?;
+    let method = vm.namespace.lock().get(srs.clone())?;
+    match &*method {
+        Object::Method { flags, .. } | Object::NativeMethod { flags, .. } if flags.arg_count() == 1 => (),
+        _ => return Err(AmlError::PrtInvalidSource),
+    }
+    let previous = vm.evaluate(crs.clone(), vec![])?.as_buffer()?.to_vec();
+    let decode = |bytes: &[u8]| {
+        let resources = resource::resource_descriptor_list(Object::Buffer(bytes.to_vec()).wrap())?;
+        match &resources[..] {
+            [Resource::Irq(irq)] if irq.is_consumer => Ok(irq.clone()),
+            _ => Err(AmlError::UnexpectedResourceType),
+        }
+    };
+    let old = decode(&previous)?;
+    let possible = vm.evaluate(child("_PRS")?, vec![])?;
+    let bytes = possible.as_buffer()?;
+    let [descriptor @ .., 0x79, checksum] = &bytes[..] else {
+        return Err(AmlError::InvalidResourceDescriptor);
+    };
+    if *checksum != 0 && bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)) != 0 {
+        return Err(AmlError::InvalidResourceDescriptor);
+    }
+    // Only unambiguous lists are supported. Do not discard dependent
+    // functions, vendor resources or an extended resource source.
+    let mut selected = match descriptor {
+        [0x23, lo, hi, flags] if gsi < 16 && flags & 0xc6 == 0 &&
+            u16::from_le_bytes([*lo, *hi]) & (1 << gsi) != 0 => {
+            let [lo, hi] = (1u16 << gsi).to_le_bytes();
+            vec![0x23, lo, hi, *flags]
+        }
+        [0x89, lo, hi, flags, count, list @ ..] if flags & 0xe1 == 1 &&
+            usize::from(u16::from_le_bytes([*lo, *hi])) == list.len() + 2 &&
+            list.len() == usize::from(*count) * 4 &&
+            list.chunks_exact(4).any(|irq| irq == gsi.to_le_bytes()) => {
+            let mut result = vec![0x89, 6, 0, *flags, 1];
+            result.extend(gsi.to_le_bytes());
+            result
+        }
+        _ => return Err(AmlError::PrtInvalidGsi),
+    };
+    selected.push(0x79);
+    selected.push(selected.iter().fold(0u8, |a, b| a.wrapping_sub(*b)));
+    let expected = decode(&selected)?;
+    if old == expected { return Ok(old); }
+    let apply = |template: Vec<u8>, expected: &IrqDescriptor| {
+        vm.evaluate(srs.clone(), vec![Object::Buffer(template).wrap()])?;
+        let actual = vm.evaluate(crs.clone(), vec![])?;
+        if decode(&actual.as_buffer()?)? != *expected {
+            return Err(AmlError::PrtInvalidGsi);
+        }
+        Ok(())
+    };
+    if let Err(error) = apply(selected, &expected) {
+        // A failing method may already have changed the hardware.
+        apply(previous, &old).map_err(|_| AmlError::LinkRestoreFailed)?;
+        return Err(error);
+    }
+    Ok(expected)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pin {
     IntA,
@@ -92,11 +161,15 @@ impl PciRoutingTable {
                      *   |            |           | pin is connected.                                         |
                      *   | -----------|-----------|-----------------------------------------------------------|
                      */
+                    if pin_package.len() != 4 { return Err(AmlError::PrtInvalidSource); }
                     let Object::Integer(address) = *pin_package[0] else {
                         return Err(AmlError::PrtInvalidAddress);
                     };
                     let device = address.get_bits(16..32).try_into().map_err(|_| AmlError::PrtInvalidAddress)?;
                     let function = address.get_bits(0..16).try_into().map_err(|_| AmlError::PrtInvalidAddress)?;
+                    if address > u32::MAX as u64 || device >= 32 || (function >= 8 && function != 0xffff) {
+                        return Err(AmlError::PrtInvalidAddress);
+                    }
                     let pin = match *pin_package[1] {
                         Object::Integer(0) => Pin::IntA,
                         Object::Integer(1) => Pin::IntB,
@@ -118,14 +191,18 @@ impl PciRoutingTable {
                                 device,
                                 function,
                                 pin,
-                                route_type: PciRouteType::Gsi(gsi as u32),
+                                route_type: PciRouteType::Gsi(gsi.try_into().map_err(|_| AmlError::PrtInvalidGsi)?),
                             });
                         }
                         Object::String(ref name) => {
+                            // route() handles exactly one IRQ resource.
+                            if !matches!(*pin_package[3], Object::Integer(0)) {
+                                return Err(AmlError::PrtInvalidSource);
+                            }
                             let link_object_name = interpreter
                                 .namespace
                                 .lock()
-                                .search_for_level(&AmlName::from_str(name)?, &prt_path)?;
+                                .search_for_level(&AmlName::from_str(name)?, &prt_path.parent()?)?;
                             entries.push(PciRoute {
                                 device,
                                 function,
