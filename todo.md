@@ -280,6 +280,8 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `D29IR`/`D28IR` links, both-source quiescence, failed-batch rollback
       without publication, and delivery on the committed inputs. Wire
       the same scenario through the XNU reservation and PCI nub path.
+      The kernel has a host-tested staging helper which expands each link
+      change to all route users and rejects stale or conflicting batches.
 - [ ] Extend AML region ownership and PCI drivers.
 - [x] Resolve nested DMAR subtree scopes and select the closest matching
       bridge on the PCI provider's validated requester path.

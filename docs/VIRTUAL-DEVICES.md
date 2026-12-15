@@ -256,7 +256,10 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      once, then checks that both sources still deliver on GSI 16 and that
      no route was published by the test owner. The successful retry
      publishes to the test owner and verifies delivery on 17 and 18.
-     XNU still needs its own RCBA owner and a publication adapter.
+     XNU's batch-staging helper maps a planned link change to every route
+     sharing its source identity and rejects stale claims or conflicts with
+     unchanged routes. It does not publish the staged batch. XNU still needs
+     its own RCBA owner and a publication adapter.
      The resident SystemIO owner also permits exact 32-bit reads of
      a validated, non-overlapping FADT PM timer. Other AML region and driver
      ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only

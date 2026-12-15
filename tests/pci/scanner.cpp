@@ -152,6 +152,38 @@ int main(int argc, char **argv) {
 	for (unsigned i : {0U,2U,3U,4U,5U,7U,8U,9U})
 		assert(requests[i].flags == UINT32_MAX);
 	assert(requests[1].flags == 7 && requests[6].flags == 7 && requests[10].flags == 3);
+	// A single AML link can feed multiple PCI functions. Stage every
+	// matching route and validate unchanged routes before publication.
+	PearPciIrqRequest firmware[] = {{16,7},{16,7},{16,7},{20,7}};
+	uint8_t identities[4][68] = {};
+	memcpy(identities[0], "\\_SB_.AL29", 10);
+	memcpy(identities[1], "\\_SB_.AL29", 10);
+	memcpy(identities[2], "\\_SB_.AL28", 10);
+	PearPciLinkChange changes[2] = {};
+	memcpy(changes[0].source, identities[0], 68);
+	memcpy(changes[1].source, identities[2], 68);
+	changes[0].before = changes[1].before = {16,7};
+	changes[0].after = {17,7};
+	changes[1].after = {18,7};
+	PearPciIrqRequest staged[4] = {};
+	auto stage = [&] {
+		return pear_pci_irq_stage_links(firmware, &identities[0][0], 4, changes, 2, staged);
+	};
+	assert(stage() && staged[0].gsi == 17 && staged[1].gsi == 17 &&
+	    staged[2].gsi == 18 && staged[3].gsi == 20 && firmware[0].gsi == 16);
+	firmware[1].gsi = 19; // stale second user of the same link
+	assert(!stage() && firmware[0].gsi == 16 && firmware[1].gsi == 19);
+	firmware[1].gsi = 16;
+	changes[1].after = {20,3}; // conflicts with an unchanged direct route
+	assert(!stage() && firmware[2].gsi == 16);
+	changes[1].after = {18,7};
+	memcpy(changes[1].source, changes[0].source, 68);
+	assert(!stage()); // duplicate ownership
+	memcpy(changes[1].source, identities[2], 68);
+	identities[2][64] = 1; // source resource index does not match
+	assert(!stage());
+	identities[2][64] = 0;
+	assert(stage());
 	PearPciIrqHold hold;
 	PearPciIrqRequest oldRoutes[] = {{20,7},{22,3}}, newRoutes[] = {{20,3},{23,7}};
 	auto eligible = [](uint32_t gsi) { return gsi >= 16 && gsi < 24; };
