@@ -212,26 +212,69 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      `_Exx` and `_Qxx`, queue Notify, and coordinate `_EJ0`/`_STA` with a host
      quiesce/rescan callback. `program_link` checks a single IRQ descriptor
      against `_PRS`, invokes `_SRS`, verifies `_CRS` and attempts restoration
-     on failure. Host-tested link selection preserves a usable assignment
-     or chooses a supported candidate using a caller-supplied cost policy;
-     kernel-wide IRQ reservation and live link programming remain pending.
-     XNU still needs broader region and driver ownership. `vtd-remap` is an
-     opt-in interrupt-only VT-d implementation. The loader validates DMAR
-     against the EFI memory map and PCI apertures and hands XNU one segment-zero
-     DRHD, direct IOAPIC scopes and include-all or direct root-bus PCI scopes.
-     The kernel checks QI/IR capability, quiescent IOAPICs and inactive firmware
-     translation; it owns a wired interrupt table, queued invalidations and
-     completion page (explicit cache flushes on noncoherent units). Remappable
-     IOAPIC entries use directed EOI, and MSI-X entries verify exact requester
-     IDs, including endpoints behind validated PCIe ports. Conventional PCI
-     bridge aliases, complex DMAR scopes, multiple units, other segments and
-     x2APIC are not supported in this mode. Released remapped vectors are
-     retired rather than reused until a LAPIC drain protocol exists. DMA
-     translation is deliberately disabled; this is not DMA isolation. QEMU
-     verifies remapped SCI/GPE hotplug and fixed power-button delivery, plus
-     remapped VirtIO MSI-X GPU control, 24 UDP echoes through a PCIe root port,
-     disk reads, cache flushes and persisted filesystem writes. One earlier
-     full-device run failed loading launchd with EIO; the repeat passed.
+     on failure. Host-tested batch link planning accounts for occupied GSIs,
+     exclusive/shared constraints and stale plans, prefers usable assignments,
+     and rolls back earlier changes if programming fails. The kernel now
+     reserves firmware-described PCI GSIs in one batch before device nub
+     publication, under the shared IRQ route lock. Unsupported controllers,
+     reserved lines, live firmware routes and conflicting electrical/sharing
+     modes are refused; rejected explicit routes never fall back to swizzling.
+     Existing ISA/SCI owners and future allocations respect these reservations.
+     A separate PCI preflight scans every reachable root before publishing any
+     nub, masks INTx and inherited bus mastering, and verifies command-register
+     readback. Unreachable roots cannot authorize link updates. The XNU hold
+     state machine reserves the union of old/new GSIs, blocks other allocators
+     while AML executes, and keeps uncertain rollback results quarantined.
+     AML verifies the entire link set after programming, detecting a later
+     _SRS that changes an earlier link. The opt-in `aml-link-test` fixture
+     exercises actual kernel reservation, _SRS rollback and commit on an
+     isolated namespace with no hardware region owner. It does not change
+     firmware routes. The loader preserves each real _PRT source's canonical
+     absolute AML path and resource index alongside its electrical assignment
+     in the parallel `pearOS,pci-intx-source` property. The scanner rejects
+     malformed or inconsistent identities and publishes linked nubs'
+     `pci-intx-link` and `pci-intx-source-index`. When the AML snapshot is
+     present, XNU reloads it into an isolated discovery namespace, selects
+     APIC routing, independently evaluates link _CRS descriptors, and checks
+     the same decoder's GSI and electrical flags before IRQ reservation.
+     No writable operation-region owner is installed; denied access or an
+     exhausted execution budget cannot authorize a route. QEMU q35 verified
+     all 128 linked routes. Legacy handoffs retain fixed routing without
+     authority to reprogram links. Publishing revised real _PRT assignments
+     and granting a chipset-specific writable region owner remain pending.
+     The resident SystemIO owner also permits exact 32-bit reads of
+     a validated, non-overlapping FADT PM timer. Other AML region and driver
+     ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only
+     VT-d implementation. The versioned DMAR handoff carries up to eight DRHD
+     domains across PCI segments, validated endpoint and IOAPIC requester
+     paths, and include-all or root-level subtree PCI scopes. Explicit scope
+     matches precede segment-local include-all fallback; conflicting matches
+     fail closed. Each unit owns a wired interrupt table, queued invalidations
+     and completion page (explicit cache flushes on noncoherent units). The
+     kernel checks QI/IR capability, quiescent IOAPICs and inactive firmware
+     translation. Remappable IOAPIC entries use directed EOI, and MSI-X entries
+     verify exact requester IDs, including endpoints behind validated PCIe
+     ports. Multi-domain encoding and nonzero segments are host-tested; live
+     tests still use a single QEMU unit. Conventional PCI bridge aliases,
+     nested subtree scopes and x2APIC remain unsupported. After IEC drain,
+     a released LAPIC vector is reclaimed only when its target CPU reports
+     neither pending nor in-service state. Each lifetime uses a fresh IRTE
+     index, leaving old handles invalid (256 lifetimes per domain per boot).
+     QEMU EDU exercised 96 registration lifetimes on one reclaimed vector.
+     DMA translation is deliberately disabled; this is not DMA isolation.
+     QEMU verifies remapped SCI/GPE hotplug, fixed power-button delivery,
+     VirtIO MSI-X GPU control, 24 UDP echoes through a PCIe root port, disk
+     reads, cache flushes and persisted filesystem writes. An earlier
+     full-device run failed loading launchd with EIO. A later instrumented
+     boot reproduced the failure in PID 1 namei, before Mach-O loading.
+     VFS lookup and ext4 inode/vnode creation diagnostics pinned the failure
+     to PID 1 namei `VNOP_LOOKUP` returning EIO for `/sbin/launchd`: the ext4
+     kext rejected inode 33 (valid mode 0100755) as `VNON`. The kext build
+     omitted `-mno-red-zone`; a leaf function kept the decoded vtype in the
+     red zone of the shared kernel stack and an interrupt handler overwrote
+     it. Compiling every kext with `-mno-red-zone` (matching XNU's `-mkernel`)
+     fixed the EIO; the full VirtIO device set and the link/VT-d fixture boot
+     cleanly.
      QEMU validates the EC-enabled build on firmware without an EC, including
      PCI hotplug, eject, BAR reuse and fixed SCI; this is not a hardware EC test.
 3. **Implement a small modern VirtIO PCI transport/core.** Follow OASIS

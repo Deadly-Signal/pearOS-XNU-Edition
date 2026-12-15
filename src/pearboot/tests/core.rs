@@ -414,6 +414,26 @@ fn devtree_preserves_large_unaligned_aml_property() {
 }
 
 #[test]
+fn devtree_preserves_parallel_interrupt_link_sources() {
+    use pearboot_core::acpi::{PciIntxRoute, PciIntxSource};
+    let direct = PciIntxRoute { segment: 0, bus: 0, device: 2, function: 0xff,
+        pin: 1, flags: 7, gsi: 18, source: PciIntxSource::DIRECT };
+    let linked = PciIntxRoute { device: 3, source: PciIntxSource::link("\\_SB_.PCI0.LNKA", 2).unwrap(), ..direct };
+    let routes = [direct, linked];
+    let mut buf = [0u8; 16384];
+    let len = devtree::build_with_routes(&mut buf, b"OVMF\0", 0, Clocks::default(),
+        &[], &[], 0, None, &[], &[], &routes, &[]).unwrap();
+    let chosen = find_child(&buf[..len], 0, "chosen").unwrap();
+    assert_eq!(property_value(&buf[..len], chosen, "pearOS,pci-intx-routes").unwrap(),
+        [direct.encode(), linked.encode()].concat());
+    assert_eq!(property_value(&buf[..len], chosen, "pearOS,pci-intx-source").unwrap(),
+        [direct.source.encode(), linked.source.encode()].concat());
+    assert!(PciIntxSource::link("LNKA", 0).is_none());
+    assert!(PciIntxSource::link("\\_SB_.0NKA", 0).is_none());
+    assert!(PciIntxSource::link("\\_SB_.LNKa", 0).is_none());
+}
+
+#[test]
 fn devtree_publishes_mcfg_allocations() {
     let allocation = McfgAllocation {
         base: 0xe000_0000,

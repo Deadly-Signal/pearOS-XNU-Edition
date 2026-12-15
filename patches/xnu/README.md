@@ -30,8 +30,14 @@ the XNU allocator, timer and SystemIO boundary for `src/kernel/aml`.
 The experimental `acpi-ec` loader feature also requires the matching fork
 changes for bounded EC port access and GPE ownership checks. The resident
 PCIConfig read callback is supplied by PearPCIScan. `PearInterruptRemap.inc`
-connects opt-in validated DMAR handoff data to the Rust VT-d controller in
-`src/kernel/aml`; rebuild the loader, kernel and PCI provider together.
+connects the versioned multi-domain DMAR handoff to the Rust VT-d
+controller in `src/kernel/aml`, with per-route unit ownership and target-CPU
+LAPIC drain checks before vector reclamation. The kernel also validates the
+read-only FADT PM timer port, and emits Mach-O I/O error diagnostics.
+The pre-publication PCI IRQ reservation and link transaction hold are in
+`PearPciIrqReservation.h`; `src/kernel/aml/src/link_transaction.rs`
+exercises the real XNU hold with isolated synthetic AML methods.
+Rebuild the loader, kernel and PCI provider together.
 
 The console mirror and video-console attach helpers are fork additions in
 `osfmk/console/serial_console.c` and `osfmk/console/video_console.c`; their

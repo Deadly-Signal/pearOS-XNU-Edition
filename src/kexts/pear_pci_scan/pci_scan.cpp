@@ -161,9 +161,13 @@ struct IntxRoute {
 	uint16_t segment;
 	uint8_t bus, device, function, pin, flags;
 	uint32_t gsi;
+	char link[64] = {};
+	uint32_t sourceIndex = 0;
 };
 static IntxRoute gIntxRoutes[256];
 static unsigned gIntxCount;
+static bool gIntxProvenanceValid;
+static bool gCompleteIrqPreflight;
 
 struct BridgeParent {
 	uint8_t bus, device, function;
@@ -186,10 +190,10 @@ pci_intx_route(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function,
 			if (r.segment != segment || r.bus != bus) continue;
 			table = true;
 			if (r.device != device || r.pin != pin) continue;
-			if (r.function == function) return &r;
+			if (r.function == function) return r.flags <= 7 ? &r : NULL;
 			if (r.function == 0xff) wildcard = &r;
 		}
-		if (wildcard) return wildcard;
+		if (wildcard) return wildcard->flags <= 7 ? wildcard : NULL;
 		if (table || !parents[bus].valid) return NULL;
 		pin = ((pin - 1 + device) & 3) + 1;
 		const auto &parent = parents[bus];
@@ -725,18 +729,18 @@ pci_express_type(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function
 
 static void
 pci_requester_path(PciInterruptInfo &info, uint16_t segment, uint8_t bus,
-    uint8_t device, uint8_t function, const BridgeParent *parents)
+    uint8_t device, uint8_t function, const BridgeParent *parents, uint8_t firstBus = 0)
 {
 	info.rootBridge = UINT32_MAX;
-	info.exactRequester = bus == 0;
-	if (!bus) return;
+	info.exactRequester = bus == firstBus;
+	if (bus == firstBus) return;
 	if (pci_express_type(segment, bus, device, function) > 1) return;
-	while (bus) {
+	while (bus != firstBus) {
 		const auto &parent = parents[bus];
-		if (!parent.valid || parent.bus >= bus) return;
+		if (!parent.valid || parent.bus >= bus || parent.bus < firstBus) return;
 		const auto type = pci_express_type(segment, parent.bus, parent.device, parent.function);
-		if (parent.bus == 0 ? type != 4 : (type != 5 && type != 6)) return;
-		if (!parent.bus) info.rootBridge = (parent.device << 3) | parent.function;
+		if (parent.bus == firstBus ? type != 4 : (type != 5 && type != 6)) return;
+		if (parent.bus == firstBus) info.rootBridge = (parent.bus << 8) | (parent.device << 3) | parent.function;
 		bus = parent.bus;
 	}
 	info.exactRequester = true;
@@ -1020,7 +1024,7 @@ pci_size_assigned_bars(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
 	IOLockUnlock(gPciConfigLock);
 }
 
-static void
+static bool
 pci_disable_bus_master(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function)
 {
 	IOLockLock(gPciConfigLock);
@@ -1032,7 +1036,12 @@ pci_disable_bus_master(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
 		printf("pearos-pci: disabled inherited bus mastering for %02x:%02x.%x\n",
 		    (unsigned)bus, (unsigned)device, (unsigned)function);
 	}
+	// Read back the command register: older functions need not implement
+	// INTx Disable. Only a function with an interrupt pin requires it.
+	const uint16_t actual = (uint16_t)pci_read_unlocked(segment, bus, device, function, 4);
+	const uint8_t pin = (uint8_t)(pci_read_unlocked(segment, bus, device, function, 0x3c) >> 8);
 	IOLockUnlock(gPciConfigLock);
+	return !(actual & 4U) && (!pin || (pin <= 4 && (actual & (1U << 10))));
 }
 
 /*
@@ -1040,18 +1049,52 @@ pci_disable_bus_master(uint16_t segment, uint8_t bus, uint8_t device, uint8_t fu
  * entire lifetime of the PCI providers. MCFG base is relative to bus zero,
  * so a nonzero start bus changes both the physical base and the map length.
  */
+// An optional parallel identity table preserves the absolute AML name
+// and _CRS descriptor index. Missing provenance supports older loaders,
+// but must never authorize reprogramming. Malformed provenance fails closed.
+static bool
+pci_decode_intx_source(IntxRoute &route, const uint8_t *bytes)
+{
+	unsigned len = 0;
+	while (len < 64 && bytes[len]) ++len;
+	if (len == 64) return false;
+	for (unsigned i = len; i < 64; ++i) if (bytes[i]) return false;
+	uint32_t index = (uint32_t)bytes[64] | ((uint32_t)bytes[65] << 8) |
+	    ((uint32_t)bytes[66] << 16) | ((uint32_t)bytes[67] << 24);
+	if (!len) return index == 0;
+	if (bytes[0] != '\\' || len < 5 || len % 5 != 0) return false;
+	for (unsigned i = 1; i < len; ++i) {
+		const uint8_t c = bytes[i];
+		if (i % 5 == 0) { if (c != '.') return false; }
+		else if (!(c >= 'A' && c <= 'Z') && c != '_' &&
+		    !(i % 5 != 1 && c >= '0' && c <= '9')) return false;
+	}
+	memcpy(route.link, bytes, 64);
+	route.sourceIndex = index;
+	return true;
+}
+
 static void
 pci_load_intx_routes(IORegistryEntry *chosen)
 {
+	gIntxCount = 0;
+	gIntxProvenanceValid = false;
 	OSData *data = OSDynamicCast(OSData, chosen->getProperty("pearOS,pci-intx-routes"));
 	if (!data || !data->getLength() || data->getLength() % 12 ||
 	    data->getLength() / 12 > sizeof(gIntxRoutes) / sizeof(gIntxRoutes[0])) return;
 	const uint8_t *bytes = (const uint8_t *)data->getBytesNoCopy();
-	unsigned count = 0;
+	auto *sourceObject = chosen->getProperty("pearOS,pci-intx-source");
+	auto *sources = OSDynamicCast(OSData, sourceObject);
+	if (sourceObject && (!sources || sources->getLength() != (data->getLength() / 12) * 68))
+		return;
+	const auto *sourceBytes = sources ? (const uint8_t *)sources->getBytesNoCopy() : nullptr;
+	unsigned count = 0, linked = 0;
 	for (unsigned offset = 0; offset < data->getLength(); offset += 12) {
 		const uint8_t *b = bytes + offset;
 		IntxRoute r = {read_le16(b), b[2], b[3], b[4], b[5], b[6],
 		    (uint32_t)b[8] | ((uint32_t)b[9] << 8) | ((uint32_t)b[10] << 16) | ((uint32_t)b[11] << 24)};
+		if (sourceBytes && !pci_decode_intx_source(r, sourceBytes + count * 68)) return;
+		if (r.link[0]) ++linked;
 		if (r.device > 31 || (r.function > 7 && r.function != 0xff) ||
 		    r.pin < 1 || r.pin > 4 || r.flags > 7 || b[7]) return;
 		bool root = false;
@@ -1066,11 +1109,40 @@ pci_load_intx_routes(IORegistryEntry *chosen)
 			if (previous.segment == r.segment && previous.bus == r.bus &&
 			    previous.device == r.device && previous.function == r.function &&
 			    previous.pin == r.pin) return;
+			// A single link resource cannot simultaneously describe two
+			// electrical assignments, even when used by separate roots.
+			if (r.link[0] && !strcmp(r.link, previous.link) &&
+			    r.sourceIndex == previous.sourceIndex &&
+			    (r.gsi != previous.gsi || r.flags != previous.flags)) return;
 		}
 		gIntxRoutes[count++] = r;
 	}
 	gIntxCount = count;
+	gIntxProvenanceValid = sourceBytes != nullptr;
 	printf("pearos-pci: validated %u AML INTx routes (metadata only)\n", count);
+	printf("pearos-pci: validated %u linked INTx source identities\n", linked);
+}
+
+// Publish only routes accepted by the shared kernel IRQ allocator. Keep
+// rejected entries in the table: a denied exact match must never swizzle
+// into a different route. The synchronous batch completes before matching.
+static void
+pci_reserve_intx_routes(bool quiescent)
+{
+	if (!gIntxCount) return;
+	struct Request { uint32_t gsi, flags; } batch[256];
+	for (unsigned i = 0; i < gIntxCount; ++i)
+		batch[i] = {gIntxRoutes[i].gsi, gIntxRoutes[i].flags};
+	IOService *platform = IOService::getPlatform();
+	bool ok = quiescent && platform && platform->callPlatformFunction("PearReservePCIRoutes", false,
+	    batch, (void *)(uintptr_t)gIntxCount, (void *)(uintptr_t)gCompleteIrqPreflight, NULL) == kIOReturnSuccess;
+	unsigned accepted = 0;
+	for (unsigned i = 0; i < gIntxCount; ++i) {
+		auto &r = gIntxRoutes[i];
+		if (ok && batch[i].gsi == r.gsi && batch[i].flags == r.flags) ++accepted;
+		else r.flags = 0xff;
+	}
+	printf("pearos-pci: kernel reserved %u/%u AML INTx routes\n", accepted, gIntxCount);
 }
 
 static void
@@ -1237,6 +1309,10 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 		propertiesSet = propertiesSet &&
 		    nub->setProperty("pci-intx-gsi", route->gsi, 32) &&
 		    nub->setProperty("pci-intx-flags", route->flags, 8);
+		if (route->link[0])
+			propertiesSet = propertiesSet &&
+			    nub->setProperty("pci-intx-link", route->link) &&
+			    nub->setProperty("pci-intx-source-index", route->sourceIndex, 32);
 		printf("pearos-pci: INTx route %02x:%02x.%x pin=%u GSI=%u flags=%u\n",
 		    (unsigned)bus, (unsigned)device, (unsigned)function,
 		    (unsigned)interruptInfo->pin, (unsigned)route->gsi, (unsigned)route->flags);
@@ -1387,9 +1463,10 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
  * config space during enumeration and BAR sizing; it publishes device nubs
  * only after each function has been restored.
  */
-static void
-pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
+static bool
+pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus, bool prepareOnly = false)
 {
+	bool quiescent = true;
 	uint32_t functions = 0;
 	uint32_t bridges = 0;
 	uint32_t busesVisited = 0;
@@ -1397,7 +1474,7 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 	bool visited[256] = {};
 	BridgeParent parents[256] = {};
 #ifndef PEAR_PCI_HOST_TEST
-	auto *root = pci_hotplug_root(segment, firstBus, lastBus);
+	auto *root = prepareOnly ? nullptr : pci_hotplug_root(segment, firstBus, lastBus);
 #endif
 	uint32_t queueHead = 0;
 	uint32_t queueTail = 0;
@@ -1445,7 +1522,15 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 						visited[secondary] = true;
 						parents[secondary] = {b, d, f, true};
 						busQueue[queueTail++] = secondary;
+					} else if (secondary && subordinate >= secondary) {
+						// Do not claim a complete preflight when a configured
+						// bridge cannot be traversed unambiguously.
+						quiescent = false;
 					}
+				}
+				if (prepareOnly) {
+					if (!pci_disable_bus_master(segment, b, d, f)) quiescent = false;
+					continue;
 				}
 				printf("pearos-pci: %02x:%02x.%x %04x:%04x class %02x:%02x\n",
 				    (unsigned)b, (unsigned)d, (unsigned)f,
@@ -1457,7 +1542,7 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 				PciInterruptInfo interruptInfo =
 				    pci_read_interrupt_info(segment, b, d, f,
 				        (uint8_t)(headerReg >> 16) & 0x7F, bars);
-				pci_requester_path(interruptInfo, segment, b, d, f, parents);
+				pci_requester_path(interruptInfo, segment, b, d, f, parents, firstBus);
 				printf("pearos-pci: interrupt metadata %02x:%02x.%x line=%u pin=%u MSI=%u MSI-X=%u/%u\n",
 				    (unsigned)b, (unsigned)d, (unsigned)f,
 				    (unsigned)interruptInfo.line,
@@ -1476,8 +1561,54 @@ pci_scan_root(uint16_t segment, uint8_t firstBus, uint8_t lastBus)
 #ifndef PEAR_PCI_HOST_TEST
 	if (root) memcpy(root->parents, parents, sizeof(parents));
 #endif
-	printf("pearos-pci: PCI scan complete: %u functions, %u bridges, %u buses\n",
+	if (prepareOnly)
+		printf("pearos-pci: pre-publication IRQ source preflight %s segment %u (%u functions)\n",
+		    quiescent ? "passed" : "refused", (unsigned)segment, (unsigned)functions);
+	else printf("pearos-pci: PCI scan complete: %u functions, %u bridges, %u buses\n",
 	    (unsigned)functions, (unsigned)bridges, (unsigned)busesVisited);
+	return quiescent;
+}
+
+// Enumerate the same validated roots in both phases. No nub is published
+// during preflight, so no driver can enable INTx between masking and the
+// kernel reservation call.
+static bool
+pci_scan_roots(bool prepareOnly)
+{
+	bool scanned = false, quiescent = true;
+	if (prepareOnly) gCompleteIrqPreflight = true;
+	for (uint32_t i = 0; i < gRootResourceCount; ++i) {
+		const auto &root = gRootResources[i];
+		if (root.kind != 2) continue;
+		if (root.segment != 0 && !pci_ecam_address(root.segment, root.rootStartBus, 0, 0, 0)) {
+			printf("pearos-pci: no ECAM for segment %u root bus %u\n",
+			    (unsigned)root.segment, (unsigned)root.rootStartBus);
+			// Do not authorize a route for an inaccessible root. The
+			// kernel rejects any other entry sharing that denied GSI.
+			// Existing assignments on accessible roots can still be
+			// reserved; a future global link update must require all roots.
+			if (prepareOnly) {
+				gCompleteIrqPreflight = false;
+				for (unsigned j = 0; j < gIntxCount; ++j) {
+					auto &r = gIntxRoutes[j];
+					if (r.segment == root.segment && r.bus >= root.rootStartBus &&
+					    r.bus <= root.rootEndBus) r.flags = 0xff;
+				}
+			}
+			continue;
+		}
+		if (!pci_scan_root(root.segment, root.rootStartBus, root.rootEndBus, prepareOnly))
+			quiescent = false;
+		scanned = true;
+	}
+	if (prepareOnly) gCompleteIrqPreflight &= scanned && quiescent;
+	if (!scanned && gRootResourceCount == 0) {
+		// Read-only root discovery may still publish config-only devices,
+		// but cannot authorize a complete firmware link transaction.
+		if (!prepareOnly) pci_scan_root(0, 0, 255);
+		return false;
+	}
+	return scanned && quiescent;
 }
 
 static kern_return_t
@@ -1490,21 +1621,8 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 		return KERN_RESOURCE_SHORTAGE;
 	}
 	pci_map_ecam();
-	bool scanned = false;
-	for (uint32_t i = 0; i < gRootResourceCount; ++i) {
-		const auto &root = gRootResources[i];
-		if (root.kind != 2) continue;
-		if (root.segment != 0 && !pci_ecam_address(root.segment, root.rootStartBus, 0, 0, 0)) {
-			printf("pearos-pci: no ECAM for segment %u root bus %u\n",
-			    (unsigned)root.segment, (unsigned)root.rootStartBus);
-			continue;
-		}
-		pci_scan_root(root.segment, root.rootStartBus, root.rootEndBus);
-		scanned = true;
-	}
-	// No valid resource map: enumerate segment zero read-only as before,
-	// but do not claim BARs. Never fall back across a nonzero segment.
-	if (!scanned && gRootResourceCount == 0) pci_scan_root(0, 0, 255);
+	if (gIntxCount) pci_reserve_intx_routes(pci_scan_roots(true));
+	(void)pci_scan_roots(false);
 #ifndef PEAR_PCI_HOST_TEST
 	IOService *platform = IOService::getPlatform();
 	if (platform && gHotplugRoots && platform->callPlatformFunction(

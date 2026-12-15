@@ -26,7 +26,7 @@
 # Usage:
 #   scripts/test-darwin-shell-qemu.sh [--timeout SECONDS] [--smp COUNT]
 #                                    [--toybox] [--services] [--pci-only] [--root-source aml|uefi]
-#                                    [--multi-root] [--intx] [--generic-intx] [--aml-fixtures]
+#                                    [--multi-root] [--intx] [--generic-intx] [--aml-fixtures] [--link-fixture] [--vtd]
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
@@ -46,6 +46,7 @@ INTX=0
 VTD=0
 GENERIC_INTX=0
 AML_FIXTURES=0
+LINK_FIXTURE=0
 ROOT_SOURCE=
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
 
@@ -61,6 +62,7 @@ while [ $# -gt 0 ]; do
         --vtd) VTD=1; shift ;;
         --generic-intx) GENERIC_INTX=1; shift ;;
         --aml-fixtures) AML_FIXTURES=1; shift ;;
+        --link-fixture) LINK_FIXTURE=1; shift ;;
         --root-source)
             case "$2" in aml|uefi) ROOT_SOURCE=$2 ;; *) echo "invalid --root-source" >&2; exit 2 ;; esac
             shift 2 ;;
@@ -244,6 +246,7 @@ export PEARBOOT_DARWIN_INTX=$INTX
 export PEARBOOT_DARWIN_VTD=$VTD
 export PEARBOOT_DARWIN_GENERIC_INTX=$GENERIC_INTX
 export PEARBOOT_DARWIN_AML_FIXTURES=$AML_FIXTURES
+export PEARBOOT_DARWIN_LINK_FIXTURE=$LINK_FIXTURE
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -376,6 +379,8 @@ set irqmode "MSI-X"
 if {$env(PEARBOOT_DARWIN_INTX) == 1} {
     set irqmode "INTx"
     wait_for_text {AML INTx routes (metadata only)} "ACPI routes were not handed to the PCI provider"
+    wait_for_text {pre-publication IRQ source preflight passed} "PCI source masking preflight did not pass"
+    wait_for_text {firmware PCI INTx routes before publication} "kernel IRQ reservation batch did not run"
     foreach bdf {00:02.0 00:03.0 01:00.0} {
         # Wait for the complete line, not a partial serial read of its vector.
         set start [wait_for_text "INTx enabled $bdf GSI=" "IOAPIC route missing for $bdf"]
@@ -411,10 +416,22 @@ if {$env(PEARBOOT_DARWIN_AML_FIXTURES) == 1} {
         "injected AML definition blocks were not both executed"
     puts "PASS: injected ACPI DataTableRegion, LoadTable and Load"
 }
+if {$env(PEARBOOT_DARWIN_LINK_FIXTURE) == 1} {
+    wait_for_text {PearPlatformExpert: link fixture hold rolled back} "kernel AML link rollback missing"
+    wait_for_text {PearPlatformExpert: link fixture hold committed} "kernel AML link commit missing"
+    wait_for_text {PearAML: reserved link fixture: rollback and commit verified} "kernel AML link readback missing"
+    wait_for_text {PearAML: firmware link readback verified 128/128 linked routes} "real firmware link readback did not match all Q35 routes"
+    puts "PASS: isolated AML link _SRS rollback and commit under real XNU IRQ holds"
+    puts "PASS: real Q35 firmware link readback verified 128/128 routes"
+}
 if {$env(PEARBOOT_DARWIN_GENERIC_INTX) == 1} {
+    wait_for_text {pre-publication IRQ source preflight passed} "PCI source masking preflight did not pass"
+    wait_for_text {firmware PCI INTx routes before publication} "kernel IRQ reservation batch did not run"
     wait_for_text {PearPCIIRQTest: EDU generic INTx filter claimed two interrupts and unregistered} \
         "generic non-VirtIO PCI IRQ registration, delivery or teardown failed"
-    puts "PASS: EDU non-VirtIO generic interrupt filter"
+    wait_for_text {PearPCIIRQTest: 96 interrupt registration lifetimes completed} \
+        "EDU interrupt vector reuse regression failed"
+    puts "PASS: EDU non-VirtIO generic interrupt filter, 96 registration lifetimes"
 }
 wait_for_text {BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"

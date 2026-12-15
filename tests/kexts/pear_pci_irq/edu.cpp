@@ -54,7 +54,10 @@ PearPCIIRQTest::start(IOService *provider)
         bool (*filter)(void *);
         void *context;
     } request = {filter, this};
-    if (ok) {
+    // More lifetimes than the platform's LAPIC vector pool. Repeated
+    // unregister/register must reclaim vectors after interrupt drain.
+    for (unsigned cycle = 0; ok && cycle < 96; ++cycle) {
+        __atomic_store_n(&fSeen, 0, __ATOMIC_RELAXED);
         fRegisters[0x64 / 4] = fRegisters[0x24 / 4];
         ok = provider->callPlatformFunction("PearPCIRegisterINTxFilter", false,
             this, &request, NULL, NULL) == kIOReturnSuccess;
@@ -89,6 +92,7 @@ PearPCIIRQTest::start(IOService *provider)
         return false;
     }
     IOLog("PearPCIIRQTest: EDU generic INTx filter claimed two interrupts and unregistered\n");
+    IOLog("PearPCIIRQTest: 96 interrupt registration lifetimes completed\n");
     return true;
 }
 

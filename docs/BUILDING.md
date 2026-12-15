@@ -284,8 +284,25 @@ PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd.efi" \
 
 Both runners add QEMU's `intel-iommu,intremap=on,dma-translation=off`.
 The first checks real remapped SCI delivery; the second requires remappable
-MSI-X messages and VirtIO queue completions. This does not enable DMA
-translation or claim physical platform support.
+MSI-X messages and VirtIO queue completions. To exercise vector retirement
+and reclamation with 96 separate EDU interrupt registrations, build the
+optional test kext and loader:
+
+```sh
+./scripts/build-kexts.sh --only PearPCIIRQTest
+PEARBOOT_FEATURES=force-aml,vtd-remap,aml-link-test ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-vtd-reuse.efi
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml
+```
+
+The link fixture additionally requires verified pre-publication PCI source
+masking and tests isolated AML link methods through the real kernel IRQ
+hold/rollback boundary. It does not write physical link registers.
+Keep VirtIO on MSI-X for this test so EDU releases its own route. The
+versioned firmware handoff supports multiple domains; QEMU still tests a
+single live unit. This does not enable DMA translation or claim physical
+platform support.
 
 The forced-AML regression can additionally inject self-checking ACPI tables
 with `--aml-fixtures` to exercise the real firmware catalog and definition

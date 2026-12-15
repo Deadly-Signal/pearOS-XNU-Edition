@@ -19,6 +19,7 @@ fn main() {
     table[8] = 1;
     let mut roots = Vec::new();
     let mut routes = Vec::new();
+    let mut sources = Vec::new();
     // The third root deliberately has no ECAM. Never probe it via CF8.
     for (i, segment) in [0u16, 0x1234, 0x1334].into_iter().enumerate() {
         if i < 2 {
@@ -37,10 +38,13 @@ fn main() {
         assert_eq!(parse_pci_root_resources(&template, &mut root), Ok(2));
         assign_root(&mut root, segment, Some(64)).unwrap();
         roots.extend(root);
-        routes.extend(PciIntxRoute {
+        let route = PciIntxRoute {
             segment, bus: 64, device: 1, function: 0xff, pin: 4,
             flags: 7, gsi: 20 + i as u32,
-        }.encode());
+            source: PciIntxSource::link(&format!("\\_SB_.LNK{i}"), i as u32).unwrap(),
+        };
+        routes.extend(route.encode());
+        sources.extend(route.source.encode());
     }
     validate_root_topology(&roots).unwrap();
     let length = table.len() as u32;
@@ -52,5 +56,6 @@ fn main() {
     assert_eq!(encode_mcfg(&allocations, &mut bytes), Ok(32));
     assert_eq!(encode_pci_root_resources(&roots, &mut bytes[32..]), Ok(288));
     bytes.extend(routes);
+    bytes.extend(sources);
     std::fs::write(std::env::args_os().nth(1).unwrap(), bytes).unwrap();
 }

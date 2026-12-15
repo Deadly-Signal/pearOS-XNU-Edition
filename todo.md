@@ -242,15 +242,51 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Wire a validated single-segment DMAR handoff to XNU, activate opt-in
       interrupt-only VT-d, and verify remapped IOAPIC SCI/GPE delivery and
       VirtIO MSI-X GPU, network and persistent disk I/O in QEMU.
-- [ ] Validate live physical firmware and nonzero-segment hardware. Validate
-      resident EC/SMBus on exclusive hardware, finish AML error handling and
-      broader region/PCI driver ownership, and connect link selection to kernel
-      IRQ allocation. Extend VT-d to multiple units/segments, complex requester
-      scopes, bridge aliases and safe vector reuse; validate it on physical
-      hardware. DMA translation remains separate; see `docs/VIRTUAL-DEVICES.md`.
-- [ ] Investigate intermittent launchd EIO with the full VirtIO device set;
-      an interrupt-remapping regression passed on repeat but the initial boot
-      failed after the ext4 root mount.
+- [x] Implement bounded, conflict-aware AML link batch planning and verified
+      _SRS programming with rollback; exercise exclusive/shared IRQ constraints,
+      occupied GSIs, stale plans and failed programming in host fixtures.
+- [x] Extend resident AML SystemIO ownership with validated read-only FADT PM
+      timer access; reject overlap with SCI, EC and platform-owned ports.
+- [x] Implement versioned multi-domain/segment VT-d handoff, resolve endpoint
+      and IOAPIC requester paths through validated PCI bridges, and select the
+      owning remapping domain per route. Host-test multiple DRHDs and nonzero
+      segments; retain single-unit QEMU boot/hotplug compatibility.
+- [x] Reclaim LAPIC vectors after remapping-cache drain and target-CPU
+      IRR/ISR checks, keeping retired remapping handles invalid. QEMU EDU
+      passed 96 interrupt registration lifetimes with the full VirtIO set.
+- [x] Instrument ext4 reads/page-in and Mach-O loader I/O failures with
+      error-only diagnostics; the instrumented full-device QEMU boot passed.
+- [x] Replay checksum-verified physical X230 firmware offline; report MCFG
+      segments, DRHD scopes and EC/SMBus candidates without hardware access.
+- [x] Quiesce reachable PCI sources before nub publication and reserve
+      firmware-described GSIs under the global IRQ route lock; reject
+      incompatible modes, unowned roots and live firmware routes.
+- [x] Hold the old/new GSI union through AML transactions; verify group
+      readback and rollback, quarantining uncertain assignments. Host tests
+      and the isolated XNU/QEMU _SRS fixture exercise commit and rollback.
+- [x] Preserve real _PRT link provenance (canonical AML path and descriptor
+      index) through loader handoff and PCI nub publication; reject conflicting
+      or malformed identities.
+- [x] Independently re-evaluate firmware _CRS link assignments in a
+      read-only kernel AML namespace before reservation. Verify matching
+      GSI/flags, reject stale claims, and check all 128 Q35 linked routes.
+- [ ] Finish live link batch programming: integrate chipset-specific writable
+      region owners and publish revised routes only after verified _SRS and
+      full affected-source quiescence.
+- [ ] Extend AML region ownership and PCI drivers.
+- [ ] Support conventional PCI bridge requester aliases, nested subtree
+      scopes, x2APIC and safe reuse of retired remapping handles (currently
+      limited to 256 lifetimes per domain per boot). DMA translation remains
+      separate; see `docs/VIRTUAL-DEVICES.md`.
+- [x] Reproduce intermittent launchd EIO with the full VirtIO device set and
+      use the added diagnostics to identify and fix its root cause. The hold
+      regression reproduced EIO after ext4 readiness; stage tracing identified
+      PID 1 namei returning EIO before Mach-O loading, and ext4 inode/vnode
+      creation diagnostics pinned it to inode 33 (valid mode 0100755) rejected
+      as `VNON`. Kexts were built without `-mno-red-zone`, so an interrupt
+      handler clobbered the leaf function's red-zone local on the kernel
+      stack. All kexts now compile with `-mno-red-zone`; the full VirtIO set
+      with the VT-d/link fixture boots cleanly.
 - [x] Publish VirtIO block media via IOStorageFamily `IOMedia` and verify an
       ext2 data disk mount, read, write, flush and persistence in QEMU.
 - [x] Attach VirtIO Ethernet as a BSD `ifnet`; QEMU verifies ARP resolution
@@ -303,6 +339,19 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Security policy and update mechanism.
 
 ---
+
+## Deferred — physical hardware required
+
+These validation tasks are intentionally deferred until suitable physical
+hardware is available. They do not block the QEMU and host-testable work.
+Offline firmware replay does not establish live hardware correctness.
+
+- [ ] Boot and validate live physical ACPI firmware, including nonzero PCI
+      segments and multiple VT-d remapping units.
+- [ ] Validate exclusive EC ownership and native EC/SMBus transactions on
+      physical hardware, including interrupt/query delivery and arbitration.
+- [ ] Verify physical interrupt remapping, source identities and vector
+      reclamation on supported hardware.
 
 ## Current blockers / notes
 

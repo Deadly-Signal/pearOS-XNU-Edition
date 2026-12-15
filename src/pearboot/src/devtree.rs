@@ -371,7 +371,7 @@ pub fn build_with_platform(
         "chosen",
         2 + u32::from(framebuffer.is_some())
             + u32::from(!mcfg.is_empty())
-            + u32::from(!pci_resources.is_empty()) + u32::from(!routes.is_empty())
+            + u32::from(!pci_resources.is_empty()) + 2 * u32::from(!routes.is_empty())
             + u32::from(!aml_tables.is_empty()) + u32::from(!vtd.is_empty()),
         u32::from(!memory_map.is_empty()),
     )?;
@@ -405,6 +405,14 @@ pub fn build_with_platform(
             encoded[i*INTX_ROUTE_RECORD_SIZE..(i+1)*INTX_ROUTE_RECORD_SIZE].copy_from_slice(&route.encode());
         }
         b.prop("pearOS,pci-intx-routes", &encoded[..routes.len()*INTX_ROUTE_RECORD_SIZE])?;
+        // The two arrays are parallel; route order is stable and checked
+        // by the scanner before any source identity is exposed.
+        let mut sources = [0u8; crate::acpi::INTX_SOURCE_RECORD_SIZE * MAX_INTX_ROUTES];
+        for (i, route) in routes.iter().enumerate() {
+            let size = crate::acpi::INTX_SOURCE_RECORD_SIZE;
+            sources[i*size..(i+1)*size].copy_from_slice(&route.source.encode());
+        }
+        b.prop("pearOS,pci-intx-source", &sources[..routes.len()*crate::acpi::INTX_SOURCE_RECORD_SIZE])?;
     }
     if !memory_map.is_empty() {
         // /chosen/memory-map/{DeviceTree,RAMDisk,Driver-*}

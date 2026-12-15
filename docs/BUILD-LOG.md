@@ -756,6 +756,16 @@ asserting the console attach and mode-switch markers.
    yielded one MCFG range, two DMAR units, FADT, DSDT, eight SSDTs and
    98 namespace devices. Five reads used simulated memory or PCI data.
    This validates table parsing and namespace loading, not live routing.
+   The expanded replay reports segment IDs, DRHD scope counts and offline
+   EC/SMBus discovery candidates. The verified X230 capture reports both
+   DRHDs in segment zero, EC data/command ports 0x62/0x66 and GPE 17,
+   with no supported EC-nested SMBus host. It still uses five simulated
+   reads and performs no live firmware register access. For a physical-machine follow-up, collect
+   `sudo acpidump > acpidump.txt` and `lspci -Dnn > pci.txt` on Linux,
+   keep captures outside the repository, and replay the ACPI text with
+   `ACPI_DUMP`. These are read-only inventory steps; they do not validate
+   actual interrupt delivery or EC ownership. Do not enable the experimental
+   EC/VT-d features solely on the basis of a successful replay.
 4. With the Darwin ramdisk and IRQ test kext staged, rebuild `PearPCIScan`
    using `scripts/build-kexts.sh --only PearPCIScan --force`, then run
    `PEARBOOT_FEATURES=force-aml,pci-irq-test,fixed-sci scripts/build-pearboot.sh`.

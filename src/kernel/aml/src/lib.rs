@@ -3,6 +3,9 @@
 #![no_std]
 extern crate alloc;
 mod interrupt_remap;
+mod link_transaction;
+#[path = "../../../pearboot/src/irq_resource.rs"]
+mod irq_resource;
 
 use acpi::{Handler, Handle, PhysicalMapping, PciAddress};
 use acpi::aml::{AmlError, GpeTrigger, Interpreter, namespace::AmlName, object::Object,
@@ -189,26 +192,32 @@ impl Handler for Host {
     }
 }
 
+// No operation-region owner is installed during namespace loading.
+fn load_namespace(mut data: &[u8], host: &Host) -> Result<Interpreter<Host>, AmlError> {
+    host.reset();
+    let version = *data.get(8).ok_or(AmlError::InvalidDataTable)?;
+    let mut vm = Interpreter::new_discovery(host.clone(), version);
+    let mut sig = b"DSDT";
+    while !data.is_empty() {
+        if data.len() < 36 || &data[..4] != sig { return Err(AmlError::InvalidDataTable); }
+        let len = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+        if !(36..=data.len()).contains(&len) ||
+            data[..len].iter().fold(0u8, |s,b| s.wrapping_add(*b)) != 0 {
+            return Err(AmlError::InvalidDataTable);
+        }
+        vm.load_table(&data[36..len])?;
+        host.aml_checkpoint()?;
+        data = &data[len..];
+        sig = b"SSDT";
+    }
+    Ok(vm)
+}
+
 struct Runtime { host: Host, vm: Interpreter<Host>, ports: Arc<Ports>, ec: Option<Arc<KernelEc>> }
 impl Runtime {
-    fn load(mut data: &[u8], enable_ec: bool) -> Result<Box<Self>, AmlError> {
+    fn load(data: &[u8], enable_ec: bool) -> Result<Box<Self>, AmlError> {
         let host = Host::default();
-        host.reset();
-        let version = *data.get(8).ok_or(AmlError::InvalidDataTable)?;
-        let mut vm = Interpreter::new_discovery(host.clone(), version);
-        let mut sig = b"DSDT";
-        while !data.is_empty() {
-            if data.len() < 36 || &data[..4] != sig { return Err(AmlError::InvalidDataTable); }
-            let len = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
-            if !(36..=data.len()).contains(&len) ||
-                data[..len].iter().fold(0u8, |s,b| s.wrapping_add(*b)) != 0 {
-                return Err(AmlError::InvalidDataTable);
-            }
-            vm.load_table(&data[36..len])?;
-            host.aml_checkpoint()?;
-            data = &data[len..];
-            sig = b"SSDT";
-        }
+        let mut vm = load_namespace(data, &host)?;
         let ports = Arc::new(Ports::default());
         vm.install_region_handler(RegionSpace::SystemIO, OwnedPorts(ports.clone()));
         vm.enable_notifications();

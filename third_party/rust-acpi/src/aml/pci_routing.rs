@@ -18,8 +18,8 @@ pub use crate::aml::resource::IrqDescriptor;
 /// missing controller coverage and any other host-owned restriction.
 /// Keep the existing route if it is usable, otherwise choose the lowest
 /// policy cost (and GSI as a deterministic tie-breaker). No _SRS runs here.
-pub fn choose_link<H: Handler>(vm: &Interpreter<H>, link: &AmlName,
-    mut cost: impl FnMut(&IrqDescriptor) -> Option<u32>) -> Result<IrqDescriptor, AmlError> {
+fn link_candidates<H: Handler>(vm: &Interpreter<H>, link: &AmlName)
+    -> Result<Vec<IrqDescriptor>, AmlError> {
     let child = |name: &str| AmlName::from_str(name)?.resolve(link);
     let possible = vm.evaluate(child("_PRS")?, vec![])?;
     let bytes = possible.as_buffer()?;
@@ -49,21 +49,199 @@ pub fn choose_link<H: Handler>(vm: &Interpreter<H>, link: &AmlName,
         }
         _ => return Err(AmlError::InvalidResourceDescriptor),
     };
-    let current = vm.evaluate(child("_CRS")?, vec![])?;
-    let current = resource::resource_descriptor_list(current).ok().and_then(|resources| {
-        match resources.as_slice() { [Resource::Irq(irq)] => Some(irq.clone()), _ => None }
-    });
-    let mut best = None;
+    let mut result = Vec::new();
     for candidate in candidates {
         let resources = resource::resource_descriptor_list(Object::Buffer(candidate).wrap())?;
         let [Resource::Irq(irq)] = resources.as_slice() else { return Err(AmlError::UnexpectedResourceType); };
-        if !irq.is_consumer || irq.trigger != InterruptTrigger::Level { continue; }
-        if let Some(score) = cost(irq) {
-            let key = (current.as_ref() != Some(irq), score, irq.irq);
-            if best.as_ref().is_none_or(|(old, _)| key < *old) { best = Some((key, irq.clone())); }
+        if irq.is_consumer && irq.trigger == InterruptTrigger::Level && !result.contains(irq) {
+            result.push(irq.clone());
         }
     }
-    best.map(|(_, irq)| irq).ok_or(AmlError::PrtInvalidGsi)
+    Ok(result)
+}
+
+fn current_link<H: Handler>(vm: &Interpreter<H>, link: &AmlName) -> Result<IrqDescriptor, AmlError> {
+    let path = AmlName::from_str("_CRS")?.resolve(link)?;
+    let resources = resource::resource_descriptor_list(vm.evaluate(path, vec![])?)?;
+    match resources.as_slice() {
+        [Resource::Irq(irq)] if irq.is_consumer => Ok(irq.clone()),
+        _ => Err(AmlError::UnexpectedResourceType),
+    }
+}
+
+pub fn choose_link<H: Handler>(vm: &Interpreter<H>, link: &AmlName,
+    mut cost: impl FnMut(&IrqDescriptor) -> Option<u32>) -> Result<IrqDescriptor, AmlError> {
+    let candidates = link_candidates(vm, link)?;
+    let current = current_link(vm, link).ok();
+    candidates.into_iter().filter_map(|irq| {
+        cost(&irq).map(|score| ((current.as_ref() != Some(&irq), score, irq.irq), irq))
+    }).min_by_key(|(key, _)| *key).map(|(_, irq)| irq).ok_or(AmlError::PrtInvalidGsi)
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkAssignment {
+    pub link: AmlName,
+    pub before: IrqDescriptor,
+    pub after: IrqDescriptor,
+}
+
+fn compatible(a: &IrqDescriptor, b: &IrqDescriptor) -> bool {
+    a.irq != b.irq || (a.is_shared && b.is_shared &&
+        a.trigger == InterruptTrigger::Level && b.trigger == a.trigger &&
+        a.polarity == b.polarity)
+}
+
+/// Plan all distinct links together. The host supplies its occupied GSIs
+/// and a policy which rejects unsupported/reserved controller routes.
+/// Every current assignment must be advertised so rollback is possible.
+/// Most-constrained-first, bounded backtracking avoids greedy starvation.
+pub fn plan_links<H: Handler>(vm: &Interpreter<H>, links: &[AmlName],
+    occupied: &[IrqDescriptor], mut cost: impl FnMut(&IrqDescriptor) -> Option<u32>)
+    -> Result<Vec<LinkAssignment>, AmlError>
+{
+    if links.len() > 64 || occupied.len() > 1024 { return Err(AmlError::ExecutionLimit); }
+    let mut choices = Vec::new();
+    for (i, link) in links.iter().enumerate() {
+        if links[..i].contains(link) { return Err(AmlError::PrtInvalidSource); }
+        let before = current_link(vm, link)?;
+        let candidates = link_candidates(vm, link)?;
+        if !candidates.contains(&before) { return Err(AmlError::PrtInvalidGsi); }
+        let mut allowed: Vec<_> = candidates.into_iter().filter_map(|irq| {
+            if !occupied.iter().all(|o| compatible(o, &irq)) { return None; }
+            cost(&irq).map(|score| ((irq != before, score, irq.irq), irq))
+        }).collect();
+        allowed.sort_by_key(|(key, _)| *key);
+        if allowed.is_empty() { return Err(AmlError::PrtInvalidGsi); }
+        choices.push((link.clone(), before, allowed.into_iter().map(|(_, irq)| irq).collect::<Vec<_>>()));
+    }
+    choices.sort_by_key(|(_, _, allowed)| allowed.len());
+    fn search(choices: &[(AmlName, IrqDescriptor, Vec<IrqDescriptor>)],
+        plan: &mut Vec<LinkAssignment>, budget: &mut usize) -> Result<bool, AmlError> {
+        let Some((link, before, allowed)) = choices.first() else { return Ok(true); };
+        for after in allowed {
+            *budget = budget.checked_sub(1).ok_or(AmlError::ExecutionLimit)?;
+            if !plan.iter().all(|a| compatible(&a.after, after)) { continue; }
+            plan.push(LinkAssignment { link: link.clone(), before: before.clone(), after: after.clone() });
+            if search(&choices[1..], plan, budget)? { return Ok(true); }
+            plan.pop();
+        }
+        Ok(false)
+    }
+    let mut plan = Vec::new();
+    if !search(&choices, &mut plan, &mut 100_000)? { return Err(AmlError::PrtInvalidGsi); }
+    Ok(plan)
+}
+
+/// Apply a previously planned set while the OS owns and masks all old/new
+/// routes. No hardware reservation is implied by this API: the caller
+/// must keep its allocation transaction exclusive until success or rollback.
+/// On failure restore every earlier link in reverse order. Any failed
+/// restore is a fatal ownership error; the caller must leave routes masked.
+pub fn apply_link_plan<H: Handler>(vm: &mut Interpreter<H>, plan: &[LinkAssignment])
+    -> Result<(), AmlError>
+{
+    if plan.len() > 64 { return Err(AmlError::ExecutionLimit); }
+    for (i, item) in plan.iter().enumerate() {
+        if plan[..i].iter().any(|p| p.link == item.link || !compatible(&p.after, &item.after)) ||
+            current_link(vm, &item.link)? != item.before {
+            return Err(AmlError::PrtInvalidGsi);
+        }
+        let candidates = link_candidates(vm, &item.link)?;
+        if !candidates.contains(&item.before) || !candidates.contains(&item.after) {
+            return Err(AmlError::PrtInvalidGsi);
+        }
+    }
+    for (i, item) in plan.iter().enumerate() {
+        let result = program_link(vm, &item.link, item.after.irq);
+        if result.as_ref().is_ok_and(|irq| *irq == item.after) { continue; }
+        // program_link restores the failing link on a failed _SRS. If the
+        // result differed, explicitly restore it as well. Never claim
+        // success if even one of the earlier links cannot be restored.
+        let mut restored = result.as_ref().err() != Some(&AmlError::LinkRestoreFailed);
+        if result.is_ok() {
+            restored &= program_link(vm, &item.link, item.before.irq).as_ref()
+                .is_ok_and(|irq| *irq == item.before);
+        }
+        for previous in plan[..i].iter().rev() {
+            restored &= program_link(vm, &previous.link, previous.before.irq).as_ref()
+                .is_ok_and(|irq| *irq == previous.before);
+        }
+        return Err(if restored { result.err().unwrap_or(AmlError::PrtInvalidGsi) }
+            else { AmlError::LinkRestoreFailed });
+    }
+    Ok(())
+}
+
+/// Electrical routing metadata shared with the kernel reservation owner.
+/// The old/new union must stay masked and exclusively reserved throughout
+/// the transaction, including rollback. No AML is evaluated by the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct LinkIrqClaim {
+    pub gsi: u32,
+    pub flags: u32,
+}
+impl From<&IrqDescriptor> for LinkIrqClaim {
+    fn from(irq: &IrqDescriptor) -> Self {
+        Self { gsi: irq.irq, flags:
+            u32::from(irq.trigger == InterruptTrigger::Level) |
+            (u32::from(irq.polarity == InterruptPolarity::ActiveLow) << 1) |
+            (u32::from(irq.is_shared) << 2) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTransactionOutcome {
+    Committed,
+    RolledBack,
+    Quarantine,
+}
+
+/// Kernel-facing transaction boundary. The owner must verify every affected
+/// source is quiescent, atomically hold the union of old/new GSIs, and keep
+/// conflicting allocations blocked until finish. If publication fails or
+/// rollback is uncertain it must retain a quarantined reservation.
+pub trait LinkReservation {
+    fn begin(&mut self, before: &[LinkIrqClaim], after: &[LinkIrqClaim]) -> Result<(), AmlError>;
+    fn finish(&mut self, outcome: LinkTransactionOutcome) -> Result<(), AmlError>;
+}
+
+pub fn apply_reserved_link_plan<H: Handler>(
+    vm: &mut Interpreter<H>, plan: &[LinkAssignment], owner: &mut impl LinkReservation,
+) -> Result<(), AmlError> {
+    if plan.is_empty() || plan.len() > 64 { return Err(AmlError::ExecutionLimit); }
+    let before: Vec<_> = plan.iter().map(|a| LinkIrqClaim::from(&a.before)).collect();
+    let after: Vec<_> = plan.iter().map(|a| LinkIrqClaim::from(&a.after)).collect();
+    if before.iter().chain(&after).any(|r| r.flags & 1 == 0) {
+        return Err(AmlError::PrtInvalidGsi);
+    }
+    owner.begin(&before, &after)?;
+    let mut result = apply_link_plan(vm, plan);
+    // Read back the entire group, not just the last link. A later _SRS
+    // method can affect an earlier link through shared chipset registers.
+    let verify = |vm: &Interpreter<H>, after: bool| {
+        plan.iter().all(|a| current_link(vm, &a.link).as_ref().is_ok_and(|irq|
+            irq == if after { &a.after } else { &a.before }))
+    };
+    if result.is_ok() && !verify(vm, true) {
+        // All individual calls succeeded but their combined result did
+        // not. Keep both sets held and restore in reverse order.
+        let mut restored = true;
+        for item in plan.iter().rev() {
+            restored &= program_link(vm, &item.link, item.before.irq).as_ref()
+                .is_ok_and(|irq| *irq == item.before);
+        }
+        result = Err(if restored { AmlError::PrtInvalidGsi } else { AmlError::LinkRestoreFailed });
+    }
+    let expected_after = result.is_ok();
+    let verified = verify(vm, expected_after);
+    let outcome = if !verified || result.as_ref().err() == Some(&AmlError::LinkRestoreFailed) {
+        LinkTransactionOutcome::Quarantine
+    } else if expected_after { LinkTransactionOutcome::Committed }
+    else { LinkTransactionOutcome::RolledBack };
+    owner.finish(outcome).map_err(|_| AmlError::LinkRestoreFailed)?;
+    if outcome == LinkTransactionOutcome::Quarantine { return Err(AmlError::LinkRestoreFailed); }
+    result
 }
 
 /// Program a single-resource PCI interrupt link. The caller owns the route,

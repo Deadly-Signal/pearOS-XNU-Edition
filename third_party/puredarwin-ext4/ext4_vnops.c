@@ -136,13 +136,16 @@ restart:
 
 	/* Heavy lifting (disk read, vnode_create) done without the hash lock. */
 	error = ext4_read_inode(emp, ino, &raw);
-	if (error)
+	if (error) {
+		if (error == EIO)
+			printf("pearOS ext4: vget inode read EIO ino=%llu\n", (unsigned long long)ino);
 		goto fail;
+	}
 
 	vtype = ext4_mode_to_vtype(le16(raw.i_mode));
 	size  = le32(raw.i_size_lo) | ((uint64_t)le32(raw.i_size_high) << 32);
 	if (vtype == VNON) {
-		E4LOG("inode %llu has invalid mode 0%o",
+		printf("pearOS ext4: inode %llu has invalid mode 0%o\n",
 		    (unsigned long long)ino, le16(raw.i_mode));
 		error = EIO;
 		goto fail;
@@ -176,8 +179,11 @@ restart:
 		vfsp.vnfs_flags |= VNFS_NOCACHE;
 
 	error = vnode_create(VNCREATE_FLAVOR, VCREATESIZE, &vfsp, vpp);
-	if (error)
+	if (error) {
+		if (error == EIO)
+			printf("pearOS ext4: vnode_create EIO ino=%llu\n", (unsigned long long)ino);
 		goto fail;
+	}
 
 	vnode_settag(*vpp, VT_OTHER);
 
@@ -418,7 +424,16 @@ ext4_vnop_read_impl(struct vnop_read_args *ap)
 	if (uio_resid(uio) == 0)
 		return 0;
 	// file data lives in the UBC, the one cache mmap and read(2) share
-	return cluster_read(vp, uio, (off_t)ext4_size_snapshot(ep), ap->a_ioflag);
+	off_t offset = uio_offset(uio);
+	user_ssize_t requested = uio_resid(uio);
+	off_t size = (off_t)ext4_size_snapshot(ep);
+	int error = cluster_read(vp, uio, size, ap->a_ioflag);
+	if (error)
+		E4LOG("read ino=%llu offset=%lld count=%lld size=%lld residual=%lld error=%d",
+		    (unsigned long long)ep->e_ino, (long long)offset,
+		    (long long)requested, (long long)size,
+		    (long long)uio_resid(uio), error);
+	return error;
 }
 
 static uint16_t
@@ -2253,8 +2268,14 @@ ext4_vnop_pagein_impl(struct vnop_pagein_args *ap)
 {
 	struct ext4node *ep = VTOE(ap->a_vp);
 
-	return cluster_pagein(ap->a_vp, ap->a_pl, ap->a_pl_offset, ap->a_f_offset,
-	    (size_t)ap->a_size, (off_t)ext4_size_snapshot(ep), ap->a_flags);
+	off_t size = (off_t)ext4_size_snapshot(ep);
+	int error = cluster_pagein(ap->a_vp, ap->a_pl, ap->a_pl_offset, ap->a_f_offset,
+	    (size_t)ap->a_size, size, ap->a_flags);
+	if (error)
+		E4LOG("pagein ino=%llu offset=%lld count=%llu size=%lld error=%d",
+		    (unsigned long long)ep->e_ino, (long long)ap->a_f_offset,
+		    (unsigned long long)ap->a_size, (long long)size, error);
+	return error;
 }
 
 static int
@@ -2562,6 +2583,9 @@ ext4_vnop_lookup(struct vnop_lookup_args *ap)
 
 	ext4_fs_lock(emp);
 	error = ext4_vnop_lookup_impl(ap);
+	if (error == EIO)
+		printf("pearOS ext4: lookup EIO parent=%llu name=%.*s\n", (unsigned long long)VTOE(ap->a_dvp)->e_ino,
+		    (int)ap->a_cnp->cn_namelen, ap->a_cnp->cn_nameptr);
 	ext4_fs_unlock(emp);
 	return error;
 }
@@ -2775,6 +2799,10 @@ ext4_vnop_blockmap(struct vnop_blockmap_args *ap)
 
 	ext4_fs_lock(emp);
 	error = ext4_vnop_blockmap_impl(ap);
+	if (error == EIO)
+		E4LOG("blockmap EIO ino=%llu offset=%lld size=%llu flags=%x",
+		    (unsigned long long)VTOE(ap->a_vp)->e_ino, (long long)ap->a_foffset,
+		    (unsigned long long)ap->a_size, ap->a_flags);
 	ext4_fs_unlock(emp);
 	return error;
 }

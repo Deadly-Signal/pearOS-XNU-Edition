@@ -160,7 +160,7 @@ pci_hotplug_event(unsigned op, uint16_t segment, uint8_t bus, uint8_t dev, uint8
 		return 1;
 	}
 	auto irq = pci_read_interrupt_info(segment, bus, dev, fn, 0, slot->bars);
-	pci_requester_path(irq, segment, bus, dev, fn, root->parents);
+	pci_requester_path(irq, segment, bus, dev, fn, root->parents, root->first);
 	const auto *route = pci_intx_route(segment, bus, dev, fn, irq.pin, root->parents);
 	if (!pci_publish_device(segment, bus, dev, fn, id, pci_read(segment, bus, dev, fn, 8),
 	    header, slot->bars, &irq, route, &slot->nub)) {

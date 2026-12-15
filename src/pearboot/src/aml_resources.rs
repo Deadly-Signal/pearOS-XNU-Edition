@@ -367,8 +367,8 @@ fn discover_routes(interpreter: &Interpreter<ReadOnlyHandler<'_>>, handler: &Rea
             if adr >> 16 > 31 || (function > 7 && function != 0xffff) || pin > 3 {
                 return Err("invalid _PRT address or pin");
             }
-            let (gsi, flags) = match &*fields[2] {
-                Object::Integer(0) => (u32::try_from(index).map_err(|_| "invalid GSI")?, 7),
+            let (gsi, flags, source) = match &*fields[2] {
+                Object::Integer(0) => (u32::try_from(index).map_err(|_| "invalid GSI")?, 7, acpi::PciIntxSource::DIRECT),
                 Object::String(name) => {
                     let source = name.parse::<AmlName>().map_err(|_| "invalid link name")?;
                     let link = if source.search_rules_apply() {
@@ -379,14 +379,17 @@ fn discover_routes(interpreter: &Interpreter<ReadOnlyHandler<'_>>, handler: &Rea
                     };
                     let crs = interpreter.evaluate(child(&link, "_CRS")?, vec![])
                         .map_err(|_| "link _CRS failed")?;
-                    acpi::link_irq(crs.as_buffer().map_err(|_| "invalid link _CRS")?,
-                        usize::try_from(index).map_err(|_| "invalid link index")?)
-                        .ok_or("invalid link IRQ")?
+                    let index = u32::try_from(index).map_err(|_| "invalid link index")?;
+                    let (gsi, flags) = acpi::link_irq(crs.as_buffer().map_err(|_| "invalid link _CRS")?,
+                        index as usize).ok_or("invalid link IRQ")?;
+                    let source = acpi::PciIntxSource::link(&link.as_string(), index)
+                        .ok_or("unrepresentable interrupt link path")?;
+                    (gsi, flags, source)
                 }
                 _ => return Err("unsupported interrupt link source"),
             };
             let route = acpi::PciIntxRoute { segment, bus, device: (adr >> 16) as u8,
-                function: function as u8, pin: pin as u8 + 1, flags, gsi };
+                function: function as u8, pin: pin as u8 + 1, flags, gsi, source };
             if let Some(previous) = out[..count].iter().find(|r| r.segment == segment &&
                 r.bus == bus && r.device == route.device && r.function == route.function && r.pin == route.pin) {
                 if previous != &route { return Err("conflicting _PRT entries"); }
@@ -431,10 +434,18 @@ mod tests {
         let mut allocations = [acpi::McfgAllocation { base: 0, segment: 0, start_bus: 0, end_bus: 0 }; 64];
         let count = acpi::parse_mcfg(get(b"MCFG"), &mut allocations).unwrap();
         assert!(count > 0);
+        for range in &allocations[..count] {
+            std::println!("MCFG: segment {:04x}, buses {:02x}-{:02x}, base {:#x}",
+                range.segment, range.start_bus, range.end_bus, range.base);
+        }
         acpi::fadt_dsdt_address(get(b"FACP")).unwrap();
         if let Some(table) = tables.iter().find(|t| t.starts_with(b"DMAR")) {
             let topology = crate::dmar::Topology::parse(table).unwrap();
             std::println!("DMAR: {} units, interrupt remapping advertised: {}", topology.units.len(), topology.interrupt_remapping);
+            for unit in &topology.units {
+                std::println!("DRHD: segment {:04x}, base {:#x}, include_all={}, scopes={}",
+                    unit.segment, unit.registers, unit.include_all, unit.scopes.len());
+            }
         }
         let dsdt = get(b"DSDT");
         // A table dump does not contain the firmware's live NVS or register
@@ -465,6 +476,21 @@ mod tests {
         }).unwrap();
         assert!(devices > 0);
         std::println!("Validated {count} MCFG ranges, FADT, DSDT and {loaded} SSDTs; {devices} devices, {} simulated reads", replay.0.get());
+        // This is discovery only. Do not install an EC controller or write
+        // firmware registers based on an offline capture.
+        use ::acpi::aml::ec::{discover_ec, discover_smbus};
+        match discover_ec(&vm) {
+            Ok(Some(ec)) => {
+                std::println!("Offline EC candidate: {ec:?}");
+                match discover_smbus(&vm, &ec) {
+                    Ok(hosts) => std::println!("Offline SMBus candidates: {hosts:?}"),
+                    Err(error) => std::println!("SMBus discovery unsupported: {error:?}"),
+                }
+            }
+            Ok(None) => std::println!("No supported EC candidate"),
+            Err(error) => std::println!("EC discovery unsupported: {error:?}"),
+        }
+        std::println!("Offline replay only; {} simulated reads in total. Live EC/SMBus and IRQ delivery NOT VERIFIED.", replay.0.get());
     }
 
     const EMPTY: acpi::PciRootResource = acpi::PciRootResource {
@@ -846,6 +872,99 @@ mod tests {
     }
 
     #[test]
+    fn link_batch_planning_and_rollback() {
+        use ::acpi::aml::pci_routing::{plan_links, apply_link_plan, apply_reserved_link_plan,
+            choose_link, LinkIrqClaim, LinkReservation, LinkTransactionOutcome};
+        struct Reservation {
+            allow: bool,
+            held: bool,
+            outcome: Option<LinkTransactionOutcome>,
+        }
+        impl LinkReservation for Reservation {
+            fn begin(&mut self, before: &[LinkIrqClaim], after: &[LinkIrqClaim]) -> Result<(), AmlError> {
+                assert!(!self.held && self.outcome.is_none());
+                assert_eq!(before.len(), 2);
+                assert_eq!(after.len(), 2);
+                assert!(before.iter().any(|r| r.gsi == 23));
+                assert!(after.iter().any(|r| r.gsi == 22));
+                if !self.allow { return Err(AmlError::HostAccessDenied); }
+                self.held = true;
+                Ok(())
+            }
+            fn finish(&mut self, outcome: LinkTransactionOutcome) -> Result<(), AmlError> {
+                assert!(self.held);
+                self.held = outcome == LinkTransactionOutcome::Quarantine;
+                self.outcome = Some(outcome);
+                Ok(())
+            }
+        }
+        let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
+        // Two exclusive level-triggered links. LNKA can use 18 or 22;
+        // LNKB needs 18 when GSI 23 is occupied by another kernel owner.
+        for (name, other, current) in [(b"LNKA",22,18),(b"LNKB",23,23)] {
+            let mut link = name.to_vec();
+            link.extend(name_buffer(b"_PRS", &[0x89,10,0,5,2,18,0,0,0,other,0,0,0,0x79,0]));
+            link.extend(name_buffer(b"_CRS", &[0x89,6,0,5,1,current,0,0,0,0x79,0]));
+            link.extend(package(&[0x14], b"_SRS\x01\x9d\x68_CRS"));
+            vm.load_table(&package(&[0x5b,0x82], &link)).unwrap();
+        }
+        let a: AmlName = "\\LNKA".parse().unwrap();
+        let b: AmlName = "\\LNKB".parse().unwrap();
+        let reserved = choose_link(&vm, &b, |r| (r.irq == 23).then_some(0)).unwrap();
+        let plan = plan_links(&vm, &[a.clone(),b.clone()], &[reserved], |_| Some(0)).unwrap();
+        assert_eq!(plan.iter().find(|x| x.link == a).unwrap().after.irq,22);
+        assert_eq!(plan.iter().find(|x| x.link == b).unwrap().after.irq,18);
+        assert!(plan_links(&vm,&[a.clone(),a.clone()],&[], |_|Some(0)).is_err());
+        assert!(plan_links(&vm,&[a.clone(),b.clone()],&[], |r|(r.irq==18).then_some(0)).is_err());
+        let mut rejected = Reservation { allow: false, held: false, outcome: None };
+        assert_eq!(apply_reserved_link_plan(&mut vm, &plan, &mut rejected), Err(AmlError::HostAccessDenied));
+        for assignment in &plan {
+            assert_eq!(choose_link(&vm,&assignment.link, |_|Some(0)).unwrap(),assignment.before);
+        }
+        // Fail the second _SRS; the first must be restored.
+        let last = plan.last().unwrap();
+        let path = "_SRS".parse::<AmlName>().unwrap().resolve(&last.link).unwrap();
+        let saved = vm.namespace.lock().get(path.clone()).unwrap();
+        vm.namespace.lock().insert(path.clone(),Object::native_method(1, |_| Ok(Object::Integer(0).wrap())).wrap()).unwrap();
+        let mut owner = Reservation { allow: true, held: false, outcome: None };
+        assert_eq!(apply_reserved_link_plan(&mut vm,&plan,&mut owner),Err(AmlError::PrtInvalidGsi));
+        assert_eq!(owner.outcome, Some(LinkTransactionOutcome::RolledBack));
+        assert!(!owner.held);
+        for assignment in &plan {
+            assert_eq!(choose_link(&vm,&assignment.link, |_|Some(0)).unwrap(),assignment.before);
+        }
+        vm.namespace.lock().insert(path,saved).unwrap();
+        let mut owner = Reservation { allow: true, held: false, outcome: None };
+        apply_reserved_link_plan(&mut vm,&plan,&mut owner).unwrap();
+        assert_eq!(owner.outcome, Some(LinkTransactionOutcome::Committed));
+        assert!(!owner.held);
+        for assignment in &plan {
+            assert_eq!(choose_link(&vm,&assignment.link, |_|Some(0)).unwrap(),assignment.after);
+        }
+        // An already-applied/stale plan cannot be replayed.
+        assert!(apply_link_plan(&mut vm,&plan).is_err());
+        // If a later _SRS corrupts another link, the individual readbacks
+        // can still succeed. A complete group readback must catch it.
+        let reverse: Vec<_> = plan.iter().map(|a| ::acpi::aml::pci_routing::LinkAssignment {
+            link: a.link.clone(), before: a.after.clone(), after: a.before.clone()
+        }).collect();
+        apply_link_plan(&mut vm, &reverse).unwrap();
+        let mut body = b"_SRS\x01\x9d\x68_CRS".to_vec();
+        // Most constrained LNKB is programmed first; LNKA changes LNKB
+        // behind the allocator's back. Store a malformed IRQ template.
+        body.extend(b"\x9d\x11\x03\x01\x00\\LNKB_CRS");
+        // Use a dual-name absolute path for the target.
+        let n = body.len();
+        body.splice(n-9.., b"\\\x2eLNKB_CRS".iter().copied());
+        // Replace only LNKA's _SRS; keep the original for future tests.
+        vm.load_table(&package(&[0x10], &[b"\\LNKA".as_slice(), &package(&[0x14], &body)].concat())).unwrap();
+        let mut owner = Reservation { allow: true, held: false, outcome: None };
+        assert_eq!(apply_reserved_link_plan(&mut vm,&plan,&mut owner),Err(AmlError::LinkRestoreFailed));
+        assert_eq!(owner.outcome, Some(LinkTransactionOutcome::Quarantine));
+        assert!(owner.held);
+    }
+
+    #[test]
     fn link_programming_requires_advertisement_and_readback() {
         use ::acpi::aml::pci_routing::{choose_link, program_link};
         let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
@@ -886,10 +1005,11 @@ mod tests {
         let mut routes = [acpi::PciIntxRoute::EMPTY; 8];
         assert_eq!(evaluate_with_routes(&fadt(), &dsdt, &[], &mut windows, None, &mut routes), Ok((3, 2)));
         assert_eq!(routes[0], acpi::PciIntxRoute { segment: 0, bus: 0, device: 2,
-            function: 0xff, pin: 1, flags: 7, gsi: 18 });
+            function: 0xff, pin: 1, flags: 7, gsi: 18, source: acpi::PciIntxSource::DIRECT });
         assert_eq!(routes[1].gsi, 22);
         assert_eq!(routes[1].flags, 5);
         assert_eq!(routes[1].pin, 2);
+        assert_eq!(routes[1].source, acpi::PciIntxSource::link("\\_SB_.PCI0.LNKA", 0).unwrap());
     }
 
     #[test]

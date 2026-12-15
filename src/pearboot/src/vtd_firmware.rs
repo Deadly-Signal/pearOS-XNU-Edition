@@ -42,7 +42,7 @@ impl<'a> FirmwareMap<'a> {
         Ok(bytes)
     }
     pub fn collect(&self, config: &[ConfigTable], resources: &[acpi::PciRootResource],
-        out: &mut [u8]) -> Result<usize, &'static str> {
+        mcfg: &[acpi::McfgAllocation], out: &mut [u8]) -> Result<usize, &'static str> {
         let rsdp = config.iter().find(|t| t.guid == ACPI_20_GUID)
             .or_else(|| config.iter().find(|t| t.guid == ACPI_10_GUID)).ok_or("missing RSDP")?;
         let header = self.table_bytes(rsdp.table, 20)?;
@@ -81,6 +81,30 @@ impl<'a> FirmwareMap<'a> {
                 if unit.registers <= hi && lo < end { return Err("DRHD overlaps PCI aperture"); }
             }
         }
-        topology.encode_single_ir_unit(out)
+        // The PCI provider supplies root-most bridge identity. Reject a
+        // subtree whose starting bus is not a validated root bus rather
+        // than accidentally assigning its children to an include-all unit.
+        for unit in &topology.units {
+            for scope in unit.scopes.iter().filter(|s| s.kind == 2) {
+                if !resources.iter().any(|r| r.kind == 2 && r.segment == unit.segment &&
+                    r.minimum == u64::from(scope.start_bus)) {
+                    return Err("subtree does not start on a validated root bus");
+                }
+            }
+        }
+        topology.encode_ir_domains(out, |seg,bus,dev,fun,offset| {
+            let address = mcfg.iter().find_map(|m| m.register_address(seg,bus,dev,fun,offset,4))?;
+            let end = address.checked_add(4)?;
+            // The MCFG collector already validated the aperture against RAM.
+            // Recheck the final snapshot before touching a config register.
+            if self.descriptors().any(|d| {
+                if d.number_of_pages == 0 || matches!(d.r#type,
+                    efi::RESERVED_MEMORY_TYPE | efi::MEMORY_MAPPED_IO) { return false; }
+                let Some(top) = d.number_of_pages.checked_mul(4096)
+                    .and_then(|n| d.physical_start.checked_add(n)) else { return true; };
+                address < top && d.physical_start < end
+            }) { return None; }
+            Some(unsafe { core::ptr::read_volatile(address as *const u32) })
+        })
     }
 }

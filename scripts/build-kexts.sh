@@ -86,6 +86,12 @@ COMMON_FLAGS=(
     -g0 -nostdlibinc -ferror-limit=10000 -fno-builtin -fno-common
     -fsigned-bitfields -fno-c++-static-destructors
     -static -arch x86_64
+    # Kernel and kext code runs on the same per-thread kernel stack that
+    # handles interrupts. x86-64 leaf functions otherwise keep locals in the
+    # red zone below %rsp, which an interrupt handler on the same CPU
+    # overwrites (this corrupted ext4_vget's vtype and returned EIO for
+    # launchd during early boot). Match the kernel's -mkernel behaviour.
+    -mno-red-zone
     -Dx86_64 -DX86_64 -D__X86_64__ -DLP64
     -DKERNEL -DKERNEL_PRIVATE -DPRIVATE
     -DXNU_TARGET_OS_OSX=1 -DXNU_PLATFORM_MacOSX=1

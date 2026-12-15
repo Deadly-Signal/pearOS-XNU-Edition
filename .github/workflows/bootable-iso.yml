@@ -123,8 +123,11 @@ jobs:
             --output build/pearboot/pearboot-vtd.efi
           ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-vtd.efi --vtd --timeout 240
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd.efi" \
-              ./scripts/test-darwin-shell-qemu.sh --vtd --pci-only --root-source aml --timeout 240
+            ./scripts/build-kexts.sh --only PearPCIIRQTest
+            PEARBOOT_FEATURES=force-aml,vtd-remap,aml-link-test ./scripts/build-pearboot.sh \
+              --output build/pearboot/pearboot-vtd-reuse.efi
+            PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
+              ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml --timeout 240
           fi
 
       - name: Upload bootable ISO

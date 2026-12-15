@@ -31,6 +31,11 @@ that a kernel-collection build provides from `__PRELINK_INFO`, so
 `src/kexts/ext4/glue.cpp` adds the `KMOD_EXPLICIT_DECL`. Build flags live in
 `scripts/build-kexts.sh`.
 
+`-mno-red-zone` is required for every kext: x86-64 leaf functions would
+otherwise keep locals in the 128-byte red zone below `%rsp` on the shared
+kernel stack, where an interrupt handler overwrites them. That corrupted
+`ext4_vget`'s file type and reproduced the intermittent launchd EIO.
+
 `E4LOG` is compiled out: the kernel config sets `CONFIG_NO_KPRINTF_STRINGS`,
 which maps `kprintf()` to a no-op for `KERNEL_PRIVATE` code. The driver is still
 the one mounting the image; see `docs/KEXT-SUPPORT.md` for the evidence.

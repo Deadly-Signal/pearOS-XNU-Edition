@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "../../xnu/iokit/Kernel/PearPciIrqReservation.h"
+
 #define PEAR_PCI_HOST_TEST
 #define OSDeclareDefaultStructors(...)
 #define OSDefineMetaClassAndStructors(...)
@@ -44,6 +46,7 @@ struct OSNumber : OSObject {
 	uint32_t unsigned32BitValue() { return value; }
 	uint8_t unsigned8BitValue() { return value; }
 };
+struct OSString : OSObject { std::string value; };
 struct OSData : OSObject {
 	std::vector<char> bytes;
 	unsigned getLength() { return bytes.size(); }
@@ -62,6 +65,12 @@ struct IORegistryEntry : OSObject {
 		auto *number = make<OSNumber>();
 		number->value = value;
 		properties[key] = number;
+		return true;
+	}
+	bool setProperty(const char *key, const char *value) {
+		auto *s = make<OSString>();
+		s->value = value;
+		properties[key] = s;
 		return true;
 	}
 	uint64_t number(const char *key) {
@@ -98,8 +107,24 @@ struct IOService : IORegistryEntry {
 	static inline std::vector<IOService *> published;
 	OSArray *memory = nullptr;
 	static IOService *getServiceRoot() { static IOService root; return &root; }
-	IOService *getPlatform() { return getServiceRoot(); }
-	virtual IOReturn callPlatformFunction(const char *, bool, void *, void *, void *, void *) {
+	static IOService *getPlatform() { return getServiceRoot(); }
+	virtual IOReturn callPlatformFunction(const char *name, bool, void *arg, void *countArg, void *, void *) {
+		if (!strcmp(name, "PearReservePCIRoutes")) {
+			// Both segments must be quiescent before the kernel is asked
+			// to reserve routes; no endpoint may have matched a driver.
+			assert(published.empty());
+			for (auto &map : ecam) {
+				assert((map.words[(1 << 15)/4 + 1] & 0x404) == 0x400);
+				assert((map.words[(0x100000 + (3 << 15))/4 + 1] & 0x404) == 0x400);
+			}
+			auto *batch = static_cast<PearPciIrqRequest *>(arg);
+			unsigned count = (uintptr_t)countArg;
+			assert(count <= 256);
+			bool permitted[256] = {};
+			for (unsigned i = 0; i < count; ++i) permitted[i] = batch[i].gsi >= 16 && batch[i].gsi < 24;
+			pear_pci_irq_validate_batch(batch, permitted, count);
+			return kIOReturnSuccess;
+		}
 		return kIOReturnUnsupported;
 	}
 	IOMemoryMap *mapDeviceMemoryWithIndex(unsigned, int) { return nullptr; }
@@ -120,6 +145,39 @@ OSObject *OSMetaClass::allocClassWithName(const char *name) {
 
 int main(int argc, char **argv) {
 	assert(argc == 2);
+	PearPciIrqRequest requests[] = {{20,7},{21,7},{20,7},{22,3},{22,3},
+	    {20,5},{21,7},{23,7},{23,7},{24,0},{25,3}};
+	bool permitted[] = {true,true,true,true,true,true,true,true,false,true,true};
+	pear_pci_irq_validate_batch(requests, permitted, sizeof(requests)/sizeof(requests[0]));
+	for (unsigned i : {0U,2U,3U,4U,5U,7U,8U,9U})
+		assert(requests[i].flags == UINT32_MAX);
+	assert(requests[1].flags == 7 && requests[6].flags == 7 && requests[10].flags == 3);
+	PearPciIrqHold hold;
+	PearPciIrqRequest oldRoutes[] = {{20,7},{22,3}}, newRoutes[] = {{20,3},{23,7}};
+	auto eligible = [](uint32_t gsi) { return gsi >= 16 && gsi < 24; };
+	unsigned publishedCount = 0;
+	auto publishOld = [&](const PearPciIrqRequest *routes, unsigned n) {
+		assert(n == 2 && routes[0].gsi == 20 && routes[0].flags == 7 && routes[1].gsi == 22);
+		++publishedCount;
+	};
+	assert(hold.begin(oldRoutes,2,newRoutes,2,eligible));
+	assert(hold.blocks(20) && hold.blocks(22) && hold.blocks(23) && !hold.blocks(21));
+	assert(!hold.begin(oldRoutes,2,newRoutes,2,eligible));
+	assert(hold.finish(PearIrqOutcome::RolledBack,publishOld));
+	assert(publishedCount == 1 && !hold.blocks(22));
+	assert(!hold.begin(oldRoutes,2,requests,11,eligible)); // invalid group
+	assert(!hold.blocks(20));
+	assert(hold.begin(oldRoutes,2,newRoutes,2,eligible));
+	assert(hold.finish(PearIrqOutcome::Committed,[&](const PearPciIrqRequest *routes,unsigned n) {
+		assert(n == 2 && routes[0].flags == 3 && routes[1].gsi == 23);
+		++publishedCount;
+	}));
+	assert(publishedCount == 2 && !hold.blocks(23));
+	assert(hold.begin(oldRoutes,2,newRoutes,2,eligible));
+	assert(hold.finish(PearIrqOutcome::Quarantine,publishOld));
+	assert(publishedCount == 2 && hold.blocks(20) && hold.blocks(22) && hold.blocks(23));
+	assert(!hold.begin(oldRoutes,2,newRoutes,2,eligible));
+	assert(!hold.finish(PearIrqOutcome::Committed,publishOld));
 	std::ifstream input(argv[1], std::ios::binary);
 	auto load = [&](const char *key, unsigned size) {
 		auto *data = make<OSData>();
@@ -131,6 +189,7 @@ int main(int argc, char **argv) {
 	load("pearOS,pci-mcfg", 32);
 	load("pearOS,pci-root-resources", 288);
 	load("pearOS,pci-intx-routes", 36);
+	load("pearOS,pci-intx-source", 204);
 	assert(input.peek() == EOF);
 
 	constexpr unsigned endpoint = (0x100000 + (3 << 15)) / 4;
@@ -160,6 +219,9 @@ int main(int argc, char **argv) {
 		assert(nub->number("pci-location") == ((segment << 24) | 0x410300));
 		assert(nub->number("device-id") == 0x2000 + i);
 		assert(nub->number("pci-intx-gsi") == 20 + i);
+		assert(nub->number("pci-intx-source-index") == i);
+		assert(dynamic_cast<OSString *>(nub->getProperty("pci-intx-link"))->value ==
+		    std::string("\\_SB_.LNK") + char('0'+i));
 		assert(nub->number("bar0-host-base") == host);
 		assert(nub->memory->entries.at(0)->base == host);
 		assert(ecam[i].words[endpoint + 4] == 0x80001000);
@@ -198,5 +260,45 @@ int main(int argc, char **argv) {
 	bridge[0x40 / 4] = 0x00414010; // Cyclic capabilities must fail closed.
 	pci_requester_path(route, 0, 1, 3, 0, parents);
 	assert(!route.exactRequester);
+	uint8_t invalidSource[68] = {};
+	IntxRoute decoded = {};
+	assert(pci_decode_intx_source(decoded, invalidSource));
+	invalidSource[64] = 1;
+	assert(!pci_decode_intx_source(decoded, invalidSource));
+	invalidSource[64] = 0;
+	memcpy(invalidSource, "\\LNK0", 5);
+	assert(pci_decode_intx_source(decoded, invalidSource));
+	invalidSource[1] = '0';
+	assert(!pci_decode_intx_source(decoded, invalidSource));
+	invalidSource[1] = 'L';
+	invalidSource[63] = 1;
+	assert(!pci_decode_intx_source(decoded, invalidSource));
+	auto *chosen = IORegistryEntry::fromPath("IODeviceTree:/chosen");
+	auto *sources = dynamic_cast<OSData *>(chosen->getProperty("pearOS,pci-intx-source"));
+	assert(gIntxProvenanceValid);
+	auto savedSources = sources->bytes;
+	// The same resource cannot have different GSIs across segments.
+	memcpy(sources->bytes.data()+68, sources->bytes.data(), 68);
+	pci_load_intx_routes(chosen);
+	assert(!gIntxCount && !gIntxProvenanceValid);
+	sources->bytes = savedSources;
+	sources->bytes.pop_back();
+	pci_load_intx_routes(chosen);
+	assert(!gIntxCount && !gIntxProvenanceValid);
+	sources->bytes = savedSources;
+	chosen->properties.erase("pearOS,pci-intx-source");
+	pci_load_intx_routes(chosen);
+	assert(gIntxCount == 3 && !gIntxProvenanceValid);
+	chosen->properties["pearOS,pci-intx-source"] = sources;
+	pci_load_intx_routes(chosen);
+	assert(gIntxCount == 3 && gIntxProvenanceValid);
+	gIntxCount = 3;
+	gIntxRoutes[0] = {0,0,1,0xff,1,7,20};
+	gIntxRoutes[1] = {0,1,3,0,1,0xff,21};
+	gIntxRoutes[2] = {0,1,3,0xff,1,7,22};
+	assert(!pci_intx_route(0,1,3,0,1,parents));
+	assert(pci_intx_route(0,1,3,1,1,parents)->gsi == 22);
+	gIntxRoutes[2].flags = 0xff;
+	assert(!pci_intx_route(0,1,3,1,1,parents));
 	assert(pear_pci_scan_stop(&module, nullptr) == KERN_FAILURE);
 }

@@ -78,6 +78,75 @@ impl<'a> Topology<'a> {
         Ok(result)
     }
 
+    /// Versioned domain handoff. Explicit PCI scopes take precedence over
+    /// include-all coverage within their segment. Resolve endpoint and IOAPIC
+    /// paths through firmware-configured bridges; do not silently discard an
+    /// unresolved scope (that could assign a requester to the wrong unit).
+    pub const IR_HANDOFF_MAX: usize = 8 + 8 * (16 + 255 * 4 + 8 * 4);
+
+    pub fn encode_ir_domains(&self, out: &mut [u8],
+        mut config: impl FnMut(u16, u8, u8, u8, u16) -> Option<u32>)
+        -> Result<usize, &'static str>
+    {
+        if !self.interrupt_remapping || self.units.is_empty() || self.units.len() > 8 || out.len() < 8 {
+            return Err("unsupported interrupt remapping topology");
+        }
+        out[..8].copy_from_slice(&[b'P', b'I', b'R', b'2', self.host_address_width,
+            self.units.len() as u8, 0, 0]);
+        let mut used: usize = 8;
+        let mut ioapic_ids = [false; 256];
+        let mut total_ioapics = 0;
+        // All duplicate explicit scopes across units are invalid. A subtree
+        // and an endpoint may overlap; the runtime additionally checks the
+        // actual validated requester path before allocating the route.
+        let mut explicit = Vec::new();
+        for (domain, unit) in self.units.iter().enumerate() {
+            let header = used;
+            used = used.checked_add(16).ok_or("handoff overflow")?;
+            if used > out.len() { return Err("short remapping handoff"); }
+            out[header..used].fill(0);
+            out[header..header+8].copy_from_slice(&unit.registers.to_le_bytes());
+            out[header+8..header+10].copy_from_slice(&unit.segment.to_le_bytes());
+            out[header+10] = u8::from(unit.include_all);
+            let mut io_count = 0;
+            let mut pci_count = 0u16;
+            for scope in unit.scopes.iter().filter(|s| s.kind == 3) {
+                if ioapic_ids[scope.id as usize] || total_ioapics >= 8 {
+                    return Err("ambiguous or excessive IOAPIC scopes");
+                }
+                let sid = self.resolve_source(unit, scope, &mut config).ok_or("unresolved IOAPIC path")?;
+                if used + 4 > out.len() { return Err("short remapping handoff"); }
+                out[used..used+4].copy_from_slice(&[scope.id, 0, sid as u8, (sid >> 8) as u8]);
+                used += 4;
+                ioapic_ids[scope.id as usize] = true;
+                io_count += 1;
+                total_ioapics += 1;
+            }
+            for scope in unit.scopes.iter().filter(|s| matches!(s.kind, 1 | 2)) {
+                // The scanner records the root-most bridge, not all
+                // ancestors. Nested subtree scopes must not become catchalls.
+                if scope.kind == 2 && scope.path.len() != 2 {
+                    return Err("nested remapping subtree unsupported");
+                }
+                let sid = self.resolve_source(unit, scope, &mut config).ok_or("unresolved PCI scope")?;
+                let key = (unit.segment, scope.kind, sid);
+                if let Some((_, previous)) = explicit.iter().find(|(k, _)| *k == key) {
+                    if *previous != domain { return Err("duplicate PCI scope across units"); }
+                    continue;
+                }
+                explicit.push((key, domain));
+                if used + 4 > out.len() || pci_count == 255 { return Err("too many requester scopes"); }
+                out[used..used+4].copy_from_slice(&[scope.kind, 0, sid as u8, (sid >> 8) as u8]);
+                used += 4;
+                pci_count += 1;
+            }
+            out[header+11] = io_count;
+            out[header+12..header+14].copy_from_slice(&pci_count.to_le_bytes());
+        }
+        if total_ioapics == 0 { return Err("no IOAPIC scopes"); }
+        Ok(used)
+    }
+
     /// First activation scope: one segment-zero unit and direct IOAPIC
     /// scopes. Preserve direct root-bus endpoint and subtree coverage.
     /// The kernel consumes a small validated byte record, not pointers
@@ -163,6 +232,48 @@ impl<'a> Topology<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multi_domain_handoff_preserves_segments_and_resolves_paths() {
+        // One include-all unit and a second scoped unit in segment 7.
+        // Identical requester IDs in different segments must remain distinct.
+        let mut table = [0u8; 114];
+        table[..4].copy_from_slice(b"DMAR");
+        table[4] = 114;
+        table[36] = 47;
+        table[37] = 1;
+        table[50] = 32;
+        table[52] = 1;
+        table[56..64].copy_from_slice(&0xfed90000u64.to_le_bytes());
+        table[64..72].copy_from_slice(&[3,8,0,0,9,0,2,1]);
+        table[72..80].copy_from_slice(&[1,8,0,0,0,0,3,0]);
+        table[82] = 34;
+        table[86] = 7;
+        table[88..96].copy_from_slice(&0xfed91000u64.to_le_bytes());
+        table[96..104].copy_from_slice(&[1,8,0,0,0,0,3,0]);
+        table[104..].copy_from_slice(&[1,10,0,0,0,64,1,0,2,1]);
+        let seal = |t: &mut [u8]| t[9] = t[9].wrapping_sub(t.iter().fold(0u8, |a,b| a.wrapping_add(*b)));
+        seal(&mut table);
+        let topology = Topology::parse(&table).unwrap();
+        let config = |seg,bus,dev,fun,reg| {
+            assert_eq!((seg,bus,dev,fun), (7,64,1,0));
+            match reg { 0 => Some(0x12348086), 8 => Some(0x06040000),
+                0x0c => Some(0x10000), 0x18 => Some(0x504140), _ => None }
+        };
+        let mut out = [0; 56];
+        assert_eq!(topology.encode_ir_domains(&mut out, config), Ok(56));
+        assert_eq!(&out[..8], b"PIR2\x30\x02\x00\x00");
+        assert_eq!(&out[16..24], &[0,0,1,1,1,0,0,0]);
+        assert_eq!(&out[24..32], &[9,0,17,0,1,0,24,0]);
+        assert_eq!(&out[40..48], &[7,0,0,0,2,0,0,0]);
+        assert_eq!(&out[48..56], &[1,0,24,0,1,0,17,65]);
+        assert!(topology.encode_ir_domains(&mut out, |_,_,_,_,_| None).is_err());
+        assert!(topology.encode_ir_domains(&mut [0;55], config).is_err());
+        let mut conflict = table;
+        conflict[86] = 0;
+        seal(&mut conflict);
+        assert!(Topology::parse(&conflict).unwrap().encode_ir_domains(&mut out, |_,_,_,_,_| None).is_err());
+    }
+
     #[test]
     fn single_ir_unit_handoff() {
         let mut table = [0u8; 72];
