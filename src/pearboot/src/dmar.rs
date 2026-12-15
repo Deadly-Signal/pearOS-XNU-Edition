@@ -123,11 +123,6 @@ impl<'a> Topology<'a> {
                 total_ioapics += 1;
             }
             for scope in unit.scopes.iter().filter(|s| matches!(s.kind, 1 | 2)) {
-                // The scanner records the root-most bridge, not all
-                // ancestors. Nested subtree scopes must not become catchalls.
-                if scope.kind == 2 && scope.path.len() != 2 {
-                    return Err("nested remapping subtree unsupported");
-                }
                 let sid = self.resolve_source(unit, scope, &mut config).ok_or("unresolved PCI scope")?;
                 let key = (unit.segment, scope.kind, sid);
                 if let Some((_, previous)) = explicit.iter().find(|(k, _)| *k == key) {
@@ -180,7 +175,7 @@ impl<'a> Topology<'a> {
         let start = end;
         // Do not infer coverage for paths needing PCI bridge resolution.
         for scope in unit.scopes.iter().filter(|s| !unit.include_all && matches!(s.kind, 1 | 2) && s.start_bus == 0 && s.path.len() == 2) {
-            let sid = self.resolve_source(unit, scope, |_,_,_,_,_| None).ok_or("bad requester scope")?;
+            let sid = (u16::from(scope.path[0]) << 3) | u16::from(scope.path[1]);
             let record = [scope.kind, 0, sid as u8, (sid >> 8) as u8];
             if out[start..end].chunks_exact(4).any(|r| r == record) { continue; }
             if end + 4 > out.len() || (end - start) / 4 == 255 { return Err("too many requester scopes"); }
@@ -192,8 +187,8 @@ impl<'a> Topology<'a> {
     }
 
     /// Resolve a DMAR scope to an exact PCI requester ID using validated
-    /// bridge topology. The final hop need not be a readable PCI function
-    /// (IOAPIC and HPET requesters are often synthetic).
+    /// bridge topology. A subtree must end at a validated bridge; other final
+    /// hops need not be readable PCI functions (IOAPIC requesters can be synthetic).
     pub fn resolve_source(&self, unit: &Unit<'a>, scope: &Scope<'a>,
         mut config: impl FnMut(u16, u8, u8, u8, u16) -> Option<u32>) -> Option<u16> {
         if !self.units.iter().any(|u| core::ptr::eq(u, unit)) ||
@@ -203,7 +198,8 @@ impl<'a> Topology<'a> {
         let mut hops = scope.path.chunks_exact(2).peekable();
         while let Some(hop) = hops.next() {
             let (device, function) = (hop[0], hop[1]);
-            if hops.peek().is_none() { return Some((u16::from(bus) << 8) |
+            let last = hops.peek().is_none();
+            if last && scope.kind != 2 { return Some((u16::from(bus) << 8) |
                 (u16::from(device) << 3) | u16::from(function)); }
             let id = config(unit.segment, bus, device, function, 0)?;
             let header = config(unit.segment, bus, device, function, 0x0c)?;
@@ -213,6 +209,10 @@ impl<'a> Topology<'a> {
             if id as u16 == 0xffff || id as u16 == 0 || (header >> 16) & 0x7f != 1 ||
                 class >> 16 != 0x0604 || primary != bus || secondary <= bus ||
                 secondary > subordinate || subordinate > ceiling { return None; }
+            if last {
+                return Some((u16::from(bus) << 8) |
+                    (u16::from(device) << 3) | u16::from(function));
+            }
             bus = secondary;
             ceiling = subordinate;
         }
@@ -250,14 +250,18 @@ mod tests {
         table[86] = 7;
         table[88..96].copy_from_slice(&0xfed91000u64.to_le_bytes());
         table[96..104].copy_from_slice(&[1,8,0,0,0,0,3,0]);
-        table[104..].copy_from_slice(&[1,10,0,0,0,64,1,0,2,1]);
+        table[104..].copy_from_slice(&[2,10,0,0,0,64,1,0,2,1]);
         let seal = |t: &mut [u8]| t[9] = t[9].wrapping_sub(t.iter().fold(0u8, |a,b| a.wrapping_add(*b)));
         seal(&mut table);
         let topology = Topology::parse(&table).unwrap();
         let config = |seg,bus,dev,fun,reg| {
-            assert_eq!((seg,bus,dev,fun), (7,64,1,0));
+            let buses = match (seg,bus,dev,fun) {
+                (7,64,1,0) => 0x504140,
+                (7,65,2,1) => 0x484241,
+                _ => return None,
+            };
             match reg { 0 => Some(0x12348086), 8 => Some(0x06040000),
-                0x0c => Some(0x10000), 0x18 => Some(0x504140), _ => None }
+                0x0c => Some(0x10000), 0x18 => Some(buses), _ => None }
         };
         let mut out = [0; 56];
         assert_eq!(topology.encode_ir_domains(&mut out, config), Ok(56));
@@ -265,7 +269,11 @@ mod tests {
         assert_eq!(&out[16..24], &[0,0,1,1,1,0,0,0]);
         assert_eq!(&out[24..32], &[9,0,17,0,1,0,24,0]);
         assert_eq!(&out[40..48], &[7,0,0,0,2,0,0,0]);
-        assert_eq!(&out[48..56], &[1,0,24,0,1,0,17,65]);
+        assert_eq!(&out[48..56], &[1,0,24,0,2,0,17,65]);
+        assert_eq!(topology.encode_ir_domains(&mut out, |seg,bus,dev,fun,reg| {
+            if bus == 65 && reg == 0x18 { return Some(0x514241); }
+            config(seg,bus,dev,fun,reg)
+        }), Err("unresolved PCI scope"));
         assert!(topology.encode_ir_domains(&mut out, |_,_,_,_,_| None).is_err());
         assert!(topology.encode_ir_domains(&mut [0;55], config).is_err());
         let mut conflict = table;

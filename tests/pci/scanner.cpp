@@ -253,7 +253,24 @@ int main(int argc, char **argv) {
 	parents[1] = {0, 1, 0, true};
 	PciInterruptInfo route = {};
 	pci_requester_path(route, 0, 1, 3, 0, parents);
-	assert(route.exactRequester && route.rootBridge == 8);
+	assert(route.exactRequester && route.requesterAncestors[0] == 8 &&
+	    route.requesterAncestors[1] == UINT16_MAX);
+
+	// Add bus 2 behind a second bridge and retain both ancestor identities.
+	const auto savedWindow = gEcamWindows[1];
+	gEcamWindows[1].segment = 0;
+	gEcamWindows[1].startBus = gEcamWindows[1].endBus = 2;
+	auto *nestedEndpoint = ecam[1].words + (3 << 15) / 4;
+	nestedEndpoint[1] |= 1U << 20;
+	nestedEndpoint[0x34 / 4] = 0x40;
+	nestedEndpoint[0x40 / 4] = 0x00010010;
+	device[0x40 / 4] = 0x00610010; // PCIe downstream port
+	parents[2] = {1, 3, 0, true};
+	pci_requester_path(route, 0, 2, 3, 0, parents);
+	assert(route.exactRequester && route.requesterAncestors[0] == 8 &&
+	    route.requesterAncestors[1] == 0x118 && route.requesterAncestors[2] == UINT16_MAX);
+	gEcamWindows[1] = savedWindow;
+	device[0x40 / 4] = 0x00010010;
 	bridge[0x40 / 4] = 0x00710010; // PCIe-to-PCI bridge aliases requester IDs
 	pci_requester_path(route, 0, 1, 3, 0, parents);
 	assert(!route.exactRequester);

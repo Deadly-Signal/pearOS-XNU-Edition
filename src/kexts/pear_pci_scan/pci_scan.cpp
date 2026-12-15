@@ -37,7 +37,7 @@ class PearPCIDevice : public IOService {
 	uint8_t fBus;
 	uint8_t fDevice;
 	uint8_t fFunction;
-	uint32_t fRootBridge;
+	uint16_t fRequesterAncestors[256];
 	bool fExactRequester;
 	uint8_t fMsixCap;
 	uint8_t fTableIndex;
@@ -59,7 +59,11 @@ public:
 	    void *param3, void *param4) override;
 	void setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function);
 	bool quiesce();
-	void setRequester(bool exact, uint32_t bridge) { fExactRequester = exact; fRootBridge = bridge; }
+	void setRequester(bool exact, const uint16_t *ancestors)
+	{
+		fExactRequester = exact;
+		memcpy(fRequesterAncestors, ancestors, sizeof(fRequesterAncestors));
+	}
 	void setMSIXResource(uint8_t cap, uint8_t index, uint32_t offset, uint16_t count)
 	{
 		fMsixCap = cap;
@@ -151,7 +155,7 @@ struct PciInterruptInfo {
 	uint32_t msixPbaOffset;
 	uint64_t msixTableHostAddress;
 	uint64_t msixPbaHostAddress;
-	uint32_t rootBridge;
+	uint16_t requesterAncestors[256];
 	bool exactRequester;
 };
 
@@ -409,7 +413,6 @@ PearPCIDevice::setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_
 	fDevice = device;
 	fFunction = function;
 	fExactRequester = false;
-	fRootBridge = UINT32_MAX;
 	fMsixCap = 0;
 	fTableMap = NULL;
 	fIntxMap = NULL;
@@ -432,12 +435,16 @@ PearPCIDevice::setMSIX(bool enable)
 		IOLockUnlock(gPciConfigLock);
 		return kIOReturnBusy;
 	}
-	struct { uint32_t segment, requester, address, data, rootBridge; } message = {
-	    fSegment, fExactRequester ? ((uint32_t)fBus << 8) | ((uint32_t)fDevice << 3) | fFunction : UINT32_MAX, 0, 0, fRootBridge};
+	struct {
+		uint32_t segment, requester, address, data;
+		const uint16_t *ancestors;
+	} message = {
+	    fSegment, fExactRequester ? ((uint32_t)fBus << 8) | ((uint32_t)fDevice << 3) | fFunction : UINT32_MAX,
+	    0, 0, fRequesterAncestors};
 	if (enable) {
 		fTableMap = mapDeviceMemoryWithIndex(fTableIndex, kIOMapInhibitCache);
 		if (!fTableMap || !fTableMap->getVirtualAddress() ||
-		    platform->callPlatformFunction("PearAllocateMSIMessage", false, this,
+		    platform->callPlatformFunction("PearAllocateMSIMessageV2", false, this,
 		        &fVector, &message, &fSequence) != kIOReturnSuccess) {
 			if (fTableMap) {
 				fTableMap->release();
@@ -731,7 +738,7 @@ static void
 pci_requester_path(PciInterruptInfo &info, uint16_t segment, uint8_t bus,
     uint8_t device, uint8_t function, const BridgeParent *parents, uint8_t firstBus = 0)
 {
-	info.rootBridge = UINT32_MAX;
+	memset(info.requesterAncestors, 0xff, sizeof(info.requesterAncestors));
 	info.exactRequester = bus == firstBus;
 	if (bus == firstBus) return;
 	if (pci_express_type(segment, bus, device, function) > 1) return;
@@ -740,7 +747,7 @@ pci_requester_path(PciInterruptInfo &info, uint16_t segment, uint8_t bus,
 		if (!parent.valid || parent.bus >= bus || parent.bus < firstBus) return;
 		const auto type = pci_express_type(segment, parent.bus, parent.device, parent.function);
 		if (parent.bus == firstBus ? type != 4 : (type != 5 && type != 6)) return;
-		if (parent.bus == firstBus) info.rootBridge = (parent.bus << 8) | (parent.device << 3) | parent.function;
+		info.requesterAncestors[parent.bus] = (parent.bus << 8) | (parent.device << 3) | parent.function;
 		bus = parent.bus;
 	}
 	info.exactRequester = true;
@@ -1277,7 +1284,7 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 		return false;
 	}
 	nub->setLocation(segment, bus, device, function);
-	nub->setRequester(interruptInfo->exactRequester, interruptInfo->rootBridge);
+	nub->setRequester(interruptInfo->exactRequester, interruptInfo->requesterAncestors);
 
 	const uint16_t vendor = (uint16_t)id;
 	const uint16_t product = (uint16_t)(id >> 16);

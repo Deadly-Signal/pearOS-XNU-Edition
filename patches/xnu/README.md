@@ -32,8 +32,10 @@ changes for bounded EC port access and GPE ownership checks. The resident
 PCIConfig read callback is supplied by PearPCIScan. `PearInterruptRemap.inc`
 connects the versioned multi-domain DMAR handoff to the Rust VT-d
 controller in `src/kernel/aml`, with per-route unit ownership and target-CPU
-LAPIC drain checks before vector reclamation. The kernel also validates the
-read-only FADT PM timer port, and emits Mach-O I/O error diagnostics.
+LAPIC drain checks before vector reclamation. The versioned PCI allocation
+call carries the bridge ancestry used to match nested subtree scopes. The kernel
+also validates the read-only FADT PM timer port and emits Mach-O I/O error
+diagnostics.
 The pre-publication PCI IRQ reservation and link transaction hold are in
 `PearPciIrqReservation.h`; `src/kernel/aml/src/link_transaction.rs`
 exercises the real XNU hold with isolated synthetic AML methods.

@@ -247,16 +247,17 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only
      VT-d implementation. The versioned DMAR handoff carries up to eight DRHD
      domains across PCI segments, validated endpoint and IOAPIC requester
-     paths, and include-all or root-level subtree PCI scopes. Explicit scope
-     matches precede segment-local include-all fallback; conflicting matches
-     fail closed. Each unit owns a wired interrupt table, queued invalidations
+     paths, and include-all or nested PCI subtree scopes rooted at a validated
+     PCI root bus. Exact endpoint scopes take precedence, then the nearest
+     matching bridge, then the segment-local include-all unit. Conflicting
+     definitions fail closed. Each unit owns a wired interrupt table, queued invalidations
      and completion page (explicit cache flushes on noncoherent units). The
      kernel checks QI/IR capability, quiescent IOAPICs and inactive firmware
      translation. Remappable IOAPIC entries use directed EOI, and MSI-X entries
      verify exact requester IDs, including endpoints behind validated PCIe
      ports. Multi-domain encoding and nonzero segments are host-tested; live
-     tests still use a single QEMU unit. Conventional PCI bridge aliases,
-     nested subtree scopes and x2APIC remain unsupported. After IEC drain,
+     tests still use a single QEMU unit. Conventional PCI bridge aliases
+     and x2APIC remain unsupported. After IEC drain,
      a released LAPIC vector is reclaimed only when its target CPU reports
      neither pending nor in-service state. Each lifetime uses a fresh IRTE
      index, leaving old handles invalid (256 lifetimes per domain per boot).

@@ -274,8 +274,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       region owners and publish revised routes only after verified _SRS and
       full affected-source quiescence.
 - [ ] Extend AML region ownership and PCI drivers.
-- [ ] Support conventional PCI bridge requester aliases, nested subtree
-      scopes, x2APIC and safe reuse of retired remapping handles (currently
+- [x] Resolve nested DMAR subtree scopes and select the closest matching
+      bridge on the PCI provider's validated requester path.
+- [ ] Support conventional PCI bridge requester aliases, x2APIC and safe
+      reuse of retired remapping handles (currently
       limited to 256 lifetimes per domain per boot). DMA translation remains
       separate; see `docs/VIRTUAL-DEVICES.md`.
 - [x] Reproduce intermittent launchd EIO with the full VirtIO device set and

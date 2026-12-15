@@ -81,9 +81,8 @@ impl<'a> FirmwareMap<'a> {
                 if unit.registers <= hi && lo < end { return Err("DRHD overlaps PCI aperture"); }
             }
         }
-        // The PCI provider supplies root-most bridge identity. Reject a
-        // subtree whose starting bus is not a validated root bus rather
-        // than accidentally assigning its children to an include-all unit.
+        // Resolve each subtree from a validated root through its explicit
+        // bridge path, so malformed scopes cannot become catch-all coverage.
         for unit in &topology.units {
             for scope in unit.scopes.iter().filter(|s| s.kind == 2) {
                 if !resources.iter().any(|r| r.kind == 2 && r.segment == unit.segment &&

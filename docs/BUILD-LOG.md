@@ -807,3 +807,11 @@ binary cache with a bounded timeout. If `hydra.lab004.dev` is down, the
 bootable-ISO workflow warns, continues with the static bootstrap root image,
 and runs the AML test against that image; it no longer waits indefinitely in
 Nix substitution and still publishes a bootable ISO.
+
+The full VirtIO boot reproduced PID 1's EIO in ext4 name lookup: a valid
+regular-file inode mode was rejected. Disassembly showed the kext's
+mode decoder using stack space below `%rsp`, which XNU interrupt entry
+can overwrite. `scripts/build-kexts.sh` now disables the red zone for all
+kexts. The rebuilt decoder reserves stack space, and the full Q35
+VirtIO/VT-d/link-fixture regression reached the shell and verified disk
+writeback.
