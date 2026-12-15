@@ -59,11 +59,14 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      descriptors. Devices without MSI-X retain polling. A failed MSI-X wait
      fails the request rather than silently switching to polling.
 
-     The `PearVirtIO` network adapter discovers/maps modern capabilities, negotiates
-     `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, and reads a stable MAC. It
-     allocates DMA-backed split virtqueues with XNU `IODMACommand`, publishes
-     receive buffers and enables bus mastering only after queue configuration.
-     BSD handles Ethernet protocols; the driver does not assign IP addresses.
+     The `PearVirtIO` network adapter discovers/maps modern capabilities,
+     negotiates `VIRTIO_F_VERSION_1`, MAC/status and multiqueue features, and
+     reads a stable MAC. It allocates DMA-backed split virtqueues with XNU
+     `IODMACommand`, publishes receive buffers and enables bus mastering only
+     after queue configuration. It reports link transitions to BSD, recovers
+     from device reset requests and round-robins transmit traffic over up to
+     two queue pairs. A test-only boot argument injects reset recovery. BSD
+     handles Ethernet protocols; the driver does not assign IP addresses.
      The kext's second personality, `PearVirtIOBlock`, reuses that transport for
       read, write and flush requests. It reports capacity and write protection
       through `IOBlockStorageDevice`; IOStorageFamily publishes `IOMedia` and
@@ -110,9 +113,20 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      `scripts/test-darwin-shell-qemu.sh`) use QMP screendumps and compare
      expected kernel and shell glyphs against the pinned XNU ISO font, rather
      than merely checking for lit pixels. Serial input is unchanged.
+     The standard VGA fallback publishes the separate
+     `PearVGAFramebuffer` service with the same basic info/modes/map/present
+     operations, but does not alias the VirtIO GPU's `PearFramebuffer` class
+     or take ownership of XNU's GOP console. Its in-bundle contract client
+     verifies the service during boot.
      `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
      requires text pixels and the refresh marker at 1024x768, then waits for the
      shell prompt and requires the text area to grow.
+     The Darwin shell regression exercises the default `-vga std` path over
+     both QEMU's framed-socket peer and TAP. The TAP multiqueue run checks two
+     negotiated queue pairs, injected block/network reset recovery, QMP link
+     down/up notifications, serial shell input and 24 UDP echoes; the framed
+     socket run independently checks serial shell interaction and 24 UDP
+     round trips.
      A userspace IOUserClient and the
      IOGraphicsFamily port (`WindowServer`/`SkyLight` ABI) remain.
      When UEFI root-bridge Configuration() is unavailable or incomplete,

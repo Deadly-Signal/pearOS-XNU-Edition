@@ -314,9 +314,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       ext2 data disk mount, read, write, flush and persistence in QEMU.
 - [x] Attach VirtIO Ethernet as a BSD `ifnet`; QEMU verifies ARP resolution
       and 24 userspace UDP round trips through both split rings.
-- [ ] Add VirtIO reset recovery, error injection, link-change events and
-      multi-queue networking; test a TAP backend in addition to the framed
-      socket peer.
+- [x] Add VirtIO reset recovery, error injection, link-change events and
+      multi-queue networking; test both TAP and framed-socket backends. QEMU
+      verified block and network reset/recovery, two queue pairs, link down/up,
+      24 TAP UDP echoes and 24 framed-socket UDP round trips.
 - [x] Publish the VirtIO GPU scanout as the `PearFramebuffer` display service
       with mode enumeration/switching, mapped pixel access and rect
       presentation; QEMU verifies a 1024x768 mode switch and its pixels.
@@ -326,12 +327,13 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Port Apple's IOGraphicsFamily (`IOFramebuffer`) so WindowServer/SkyLight
       can use the display, or add a userspace `PearFramebuffer` IOUserClient
       for the pearOS display server.
-- [ ] Verify the default standard VGA GOP text console end to end in QEMU:
+- [x] Verify the default standard VGA GOP text console end to end in QEMU:
       buffered kernel messages, subsequent console output, and shell prompt
-      visible in screendumps, with serial input still working. The shell tests
-      assert XNU glyphs instead of the previous test pattern.
-- [ ] Extend the QEMU standard VGA driver with the display service contract;
-      keep it separate from the long-term VirtIO GPU display interface.
+      visible in QMP screendumps, with serial input still working. The shell
+      tests recognize glyphs from the pinned XNU ISO font.
+- [x] Extend the QEMU standard VGA driver with the `PearVGAFramebuffer`
+      display-service contract; keep it separate from the VirtIO GPU's
+      `PearFramebuffer` interface.
 - [x] Add RAMFB support through `fw_cfg` and its DMA setup; QEMU verifies the
       published scanout pixels.
 - [x] Verify the default ACPI-gated PS/2 keyboard on the QEMU console,

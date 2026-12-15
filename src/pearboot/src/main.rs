@@ -74,6 +74,12 @@ const CMDLINE: &[u8] = if cfg!(feature = "q35-apic-link-test") {
     } else {
         b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_root_ext4=1 rd=md0"
     }
+} else if cfg!(feature = "virtio-recovery-test") {
+    if PEARBOOT_RAMDISK.is_empty() {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_virtio_test_recovery=1"
+    } else {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_virtio_test_recovery=1 pear_root_ext4=1 rd=md0"
+    }
 } else if PEARBOOT_RAMDISK.is_empty() {
     b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1"
 } else {

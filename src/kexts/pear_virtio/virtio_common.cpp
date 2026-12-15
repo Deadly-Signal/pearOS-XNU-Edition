@@ -239,7 +239,7 @@ bool
 Transport::allocatePage(DmaPage *page)
 {
 	constexpr UInt32 kPageSize = 4096;
-	if (!page || fPageCount == 16) {
+	if (!page || fPageCount >= sizeof(fPages) / sizeof(fPages[0])) {
 		return false;
 	}
 	page->memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
@@ -352,7 +352,7 @@ bool
 Transport::allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size)
 {
 	constexpr uint32_t kPageSize = 4096;
-	if (!queue || index >= 2 || size == 0 || size > 8 ||
+	if (!queue || index >= 16 || size == 0 || size > 8 ||
 	    !allocatePage(&queue->ring)) {
 		return false;
 	}
@@ -371,7 +371,7 @@ Transport::allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size)
 bool
 Transport::configureQueue(uint16_t index, SplitQueue *queue, IOService *interruptProvider)
 {
-	if (!fCommon || !queue || index >= 2) {
+	if (!fCommon || !queue || index >= 16) {
 		return false;
 	}
 	write16(fCommon, kCommonQueueSelect, index);

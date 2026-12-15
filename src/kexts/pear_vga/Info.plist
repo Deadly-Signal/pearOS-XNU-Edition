@@ -47,6 +47,25 @@
 				<integer>4369</integer>
 			</dict>
 		</dict>
+		<!-- VGA fallback contract, deliberately separate from PearFramebuffer. -->
+		<key>PearVGAFramebuffer</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.vga</string>
+			<key>IOClass</key>
+			<string>PearVGAFramebuffer</string>
+			<key>IOProviderClass</key>
+			<string>PearVGA</string>
+		</dict>
+		<key>PearVGAFBTest</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.vga</string>
+			<key>IOClass</key>
+			<string>PearVGAFBTest</string>
+			<key>IOProviderClass</key>
+			<string>PearVGAFramebuffer</string>
+		</dict>
 	</dict>
 </dict>
 </plist>

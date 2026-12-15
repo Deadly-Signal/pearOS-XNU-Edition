@@ -1,0 +1,15 @@
+diff --git a/osfmk/kern/bits.h b/osfmk/kern/bits.h
+--- a/osfmk/kern/bits.h
++++ b/osfmk/kern/bits.h
+@@ -116,3 +116,4 @@
+ {
+-	return 63 - __builtin_clzg(bitmap, 64);
++	/* Keep zero's sentinel explicit for compilers without the generic builtin. */
++	return bitmap ? 63 - __builtin_clzll(bitmap) : -1;
+ }
+@@ -145,3 +146,4 @@
+ {
+-	return __builtin_ctzg(bitmap, -1);
++	/* ctz builtins are undefined for zero, so preserve the -1 sentinel. */
++	return bitmap ? __builtin_ctzll(bitmap) : -1;
+ }

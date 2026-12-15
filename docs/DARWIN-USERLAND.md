@@ -256,6 +256,14 @@ select the test peer; omit them to configure only the IPv4 address and
 prefix. The peer runs over QEMU's framed Ethernet socket, so the test
 does not need host routes or a TAP device.
 
+The same regression checks the default standard-VGA GOP console with QMP
+screendumps decoded against XNU's ISO font: buffered kernel messages are
+asserted before shell interaction, then a shell marker and prompt are checked
+after commands have been sent through the serial socket. Use `--tap --mq
+--link-change --virtio-recovery` with an EFI built using
+`PEARBOOT_FEATURES=virtio-recovery-test` to additionally test the TAP backend,
+two network queue pairs, reset recovery and QMP link events.
+
 `scripts/boot-serial-test.py` logs the whole serial console to a file and stops
 early on a panic or a missing library, so a failed boot does not wait out the
 timeout. Use `--expect` to wait for a marker and `--send` to type a line.

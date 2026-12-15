@@ -27,6 +27,7 @@
 #   scripts/test-darwin-shell-qemu.sh [--timeout SECONDS] [--smp COUNT]
 #                                    [--toybox] [--services] [--pci-only] [--root-source aml|uefi]
 #                                    [--multi-root] [--intx] [--generic-intx] [--aml-fixtures] [--link-fixture] [--apic-link-fixture] [--vtd]
+#                                    [--mq] [--link-change] [--virtio-recovery] [--tap]
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
@@ -48,8 +49,13 @@ GENERIC_INTX=0
 AML_FIXTURES=0
 LINK_FIXTURE=0
 APIC_LINK_FIXTURE=0
+MQ=0
+LINK_CHANGE=0
+VIRTIO_RECOVERY=0
+TAP=0
 ROOT_SOURCE=
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
+ORIG_ARGS=("$@")
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -65,6 +71,10 @@ while [ $# -gt 0 ]; do
         --aml-fixtures) AML_FIXTURES=1; shift ;;
         --link-fixture) LINK_FIXTURE=1; shift ;;
         --apic-link-fixture) APIC_LINK_FIXTURE=1; shift ;;
+        --mq) MQ=1; shift ;;
+        --link-change) LINK_CHANGE=1; shift ;;
+        --virtio-recovery) VIRTIO_RECOVERY=1; shift ;;
+        --tap) TAP=1; shift ;;
         --root-source)
             case "$2" in aml|uefi) ROOT_SOURCE=$2 ;; *) echo "invalid --root-source" >&2; exit 2 ;; esac
             shift 2 ;;
@@ -88,6 +98,24 @@ if [ "$APIC_LINK_FIXTURE" = 1 ]; then
     for arg in pear_q35_apic_link_test=1 pear_q35_link_inject=1; do
         if ! grep -aFq "$arg" "$EFI"; then
             echo "--apic-link-fixture requires an EFI built with PEARBOOT_FEATURES=q35-apic-link-test (missing $arg)" >&2
+            exit 1
+        fi
+    done
+fi
+if [ "$VIRTIO_RECOVERY" = 1 ] && ! grep -aFq pear_virtio_test_recovery=1 "$EFI"; then
+    echo "--virtio-recovery requires an EFI built with PEARBOOT_FEATURES=virtio-recovery-test" >&2
+    exit 1
+fi
+if [ "$TAP" = 1 ] && [ "${PEARBOOT_DARWIN_TAP_NS:-0}" != 1 ]; then
+    # A private network namespace gives an unprivileged user CAP_NET_ADMIN,
+    # so the QEMU TAP backend can be exercised without host-side privileges.
+    exec unshare -Urn -- env PEARBOOT_DARWIN_TAP_NS=1 \
+        "$ROOT/scripts/test-darwin-shell-qemu.sh" "${ORIG_ARGS[@]}"
+fi
+if [ "$TAP" = 1 ]; then
+    for tool in ip python3; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "test-darwin-shell-qemu.sh: $tool is required for --tap" >&2
             exit 1
         fi
     done
@@ -126,7 +154,7 @@ for tool in mkfs.ext2 debugfs rustc; do
     fi
 done
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/pearboot-darwin.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/pearboot-darwin.XXXXXX")
 QPID=
 PEER_PID=
 stop_vm() {
@@ -149,7 +177,11 @@ cleanup() {
         kill "$PEER_PID" 2>/dev/null || true
         wait "$PEER_PID" 2>/dev/null || true
     fi
-    rm -rf "$WORK"
+    if [ "$status" -eq 0 ]; then
+        rm -rf "$WORK"
+    else
+        echo "test-darwin-shell-qemu.sh: preserving failed-run artifacts at $WORK" >&2
+    fi
 }
 trap cleanup EXIT
 mkdir -p "$WORK/esp/EFI/BOOT"
@@ -164,23 +196,34 @@ printf 'PEAROS_BLOCK_MOUNTED_FILE_OK\n' > "$WORK/fixture/blockmarker"
 truncate -s 4M "$DISK"
 mkfs.ext2 -q -F -b 1024 -I 128 -O ^resize_inode,^has_journal,^extent,^64bit \
     -d "$WORK/fixture" "$DISK"
-PEER=$WORK/virtio-net-peer
 PEER_LOG=$WORK/net-peer.log
-
-rustc --edition=2021 "$ROOT/scripts/virtio-net-test-peer.rs" -o "$PEER"
-"$PEER" "$NET_PORT_FILE" >"$PEER_LOG" 2>&1 &
-PEER_PID=$!
-# The peer publishes the port after binding; only then can QEMU connect.
-for _ in $(seq 1 100); do
-    [ -s "$NET_PORT_FILE" ] && break
-    sleep 0.1
-done
-if [ ! -s "$NET_PORT_FILE" ]; then
-    echo "test-darwin-shell-qemu.sh: VirtIO packet peer did not publish a port" >&2
-    cat "$PEER_LOG" >&2
-    exit 1
+NETDEV_ARGS=()
+if [ "$TAP" = 1 ]; then
+    TAP_IF=peartap0
+    TAP_QUEUES=1
+    [ "$MQ" = 1 ] && TAP_QUEUES=2
+    ip link set lo up
+    # Let QEMU own the TAP file descriptor so a multiqueue request uses
+    # IFF_MULTI_QUEUE. The interface and peer are configured after launch.
+    NETDEV_ARGS=(-netdev "tap,id=net0,ifname=$TAP_IF,script=no,downscript=no,queues=$TAP_QUEUES")
+else
+    PEER=$WORK/virtio-net-peer
+    rustc --edition=2021 "$ROOT/scripts/virtio-net-test-peer.rs" -o "$PEER"
+    "$PEER" "$NET_PORT_FILE" >"$PEER_LOG" 2>&1 &
+    PEER_PID=$!
+    # The peer publishes the port after binding; only then can QEMU connect.
+    for _ in $(seq 1 100); do
+        [ -s "$NET_PORT_FILE" ] && break
+        sleep 0.1
+    done
+    if [ ! -s "$NET_PORT_FILE" ]; then
+        echo "test-darwin-shell-qemu.sh: VirtIO packet peer did not publish a port" >&2
+        cat "$PEER_LOG" >&2
+        exit 1
+    fi
+    NET_PORT=$(cat "$NET_PORT_FILE")
+    NETDEV_ARGS=(-netdev socket,id=net0,connect=127.0.0.1:"$NET_PORT")
 fi
-NET_PORT=$(cat "$NET_PORT_FILE")
 
 # QEMU QMP endpoint used to verify actual VGA console glyphs.
 VGA_QMP_PORT=${VGA_QMP_PORT:-5599}
@@ -208,6 +251,16 @@ if [ "$INTX" = 1 ]; then
     # Root port slot 6 and block slot 2 share the q35 PIRQ/GSI.
     ROOT_PORT=0x6
     VIRTIO_VECTORS=,vectors=0
+fi
+NET_VECTORS=$VIRTIO_VECTORS
+if [ "$MQ" = 1 ]; then
+    if [ "$INTX" = 1 ] || [ "$TAP" != 1 ]; then
+        echo "--mq requires --tap and cannot be combined with --intx" >&2
+        exit 2
+    fi
+    # Two queue pairs plus the configuration vector. QEMU's socket frame
+    # backend has no multiqueue support; TAP exposes it with queues=2.
+    NET_VECTORS=",mq=on,vectors=6"
 fi
 if [ "$GENERIC_INTX" = 1 ]; then
     # Explicitly select the primary root when a pxb-pcie is also present.
@@ -240,8 +293,8 @@ fi
 qemu-system-x86_64 \
     -M q35 -m 2G -cpu Haswell -smp "$SMP" \
     -device pcie-root-port,id=rp1,bus=pcie.0,addr="$ROOT_PORT" \
-    -netdev socket,id=net0,connect=127.0.0.1:"$NET_PORT" \
-    -device "virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0$VIRTIO_VECTORS" \
+    "${NETDEV_ARGS[@]}" \
+    -device "virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0$NET_VECTORS" \
     -drive if=none,id=vd0,format=raw,file="$DISK" \
     -device "virtio-blk-pci,disable-legacy=on,drive=vd0$VIRTIO_VECTORS" \
     -device "virtio-gpu-pci,disable-legacy=on$VIRTIO_VECTORS" \
@@ -256,6 +309,23 @@ qemu-system-x86_64 \
     -no-reboot -no-shutdown \
     >"$WORK/qemu.out" 2>&1 &
 QPID=$!
+
+if [ "$TAP" = 1 ]; then
+    for _ in $(seq 1 100); do
+        ip link show "$TAP_IF" >/dev/null 2>&1 && break
+        kill -0 "$QPID" 2>/dev/null || break
+        sleep 0.1
+    done
+    if ! ip link show "$TAP_IF" >/dev/null 2>&1; then
+        echo "test-darwin-shell-qemu.sh: QEMU did not create the TAP interface" >&2
+        cat "$WORK/qemu.out" >&2
+        exit 1
+    fi
+    ip link set "$TAP_IF" up
+    ip addr add 10.0.2.2/24 dev "$TAP_IF"
+    python3 "$ROOT/scripts/tap-udp-peer.py" 10.0.2.2 7777 >"$PEER_LOG" 2>&1 &
+    PEER_PID=$!
+fi
 
 for _ in $(seq 1 100); do
     [ -S "$SOCKET" ] && break
@@ -280,6 +350,10 @@ export PEARBOOT_DARWIN_GENERIC_INTX=$GENERIC_INTX
 export PEARBOOT_DARWIN_AML_FIXTURES=$AML_FIXTURES
 export PEARBOOT_DARWIN_LINK_FIXTURE=$LINK_FIXTURE
 export PEARBOOT_DARWIN_APIC_LINK_FIXTURE=$APIC_LINK_FIXTURE
+export PEARBOOT_DARWIN_MQ=$MQ
+export PEARBOOT_DARWIN_LINK_CHANGE=$LINK_CHANGE
+export PEARBOOT_DARWIN_VIRTIO_RECOVERY=$VIRTIO_RECOVERY
+export PEARBOOT_DARWIN_TAP=$TAP
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -377,11 +451,10 @@ wait_for_text {pearOS: GOP text console enabled} \
 # Check real kernel glyphs, not the UEFI screen or serial output alone.
 if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
     $env(VGA_QMP_PORT) "$env(VGA_SCREENSHOT).boot.ppm" \
-    --expect-any {pearOS: GOP text console enabled} \
     --expect-any {pearos-pci:} --expect-any {Darwin Kernel Version} \
-    --expect-any {PearVGA:} --expect-any {PearVirtIO} \
+    --expect-any {pearOS: GOP text console enabled} --expect-any {PearVGA:} \
     >@ stdout 2>@ stderr} message]} {
-    fail "kernel text missing from VGA scanout: $message"
+    fail "buffered kernel text missing from VGA scanout: $message"
 }
 wait_for_text {pearos-pci: validated } \
     "PearPCIScan did not validate pearBoot's PCI root-bridge resources"
@@ -512,18 +585,49 @@ wait_for_text { bridges, } \
     "PearPCIScan did not report its bridge count"
 wait_for_text { buses} \
     "PearPCIScan did not enumerate PCI functions"
+if {$env(PEARBOOT_DARWIN_VIRTIO_RECOVERY) == 1} {
+    wait_for_text {PearVirtIOBlock: injected reset recovery} \
+        "the block driver did not inject a reset"
+    wait_for_text {PearVirtIOBlock: reset recovery complete} \
+        "the block driver did not recover after reset"
+    wait_for_text {PearVirtIO: injected reset recovery} \
+        "the network driver did not inject a reset"
+    wait_for_text {PearVirtIO: reset recovery complete, } \
+        "the network driver did not recover its queue pairs"
+}
 wait_for_text {PearVirtIO: MAC } \
     "PearVirtIO did not read a stable MAC address from device configuration"
 wait_for_text {PearVirtIO: queue 0 enabled size=8 desc=} \
     "VirtIO receive queue was not DMA-backed and enabled"
 wait_for_text {PearVirtIO: queue 1 enabled size=8 desc=} \
     "VirtIO transmit queue was not DMA-backed and enabled"
+if {$env(PEARBOOT_DARWIN_MQ) == 1} {
+    wait_for_text {PearVirtIO: queue 2 enabled size=8 desc=} \
+        "the second VirtIO receive queue was not enabled"
+    wait_for_text {PearVirtIO: queue 3 enabled size=8 desc=} \
+        "the second VirtIO transmit queue was not enabled"
+}
 wait_for_text {PearVirtIO: PCI bus mastering enabled after queue setup} \
     "PCI bus mastering was not enabled after queue configuration"
-wait_for_text {PearVirtIO: DRIVER_OK with both DMA-backed split queues active} \
-    "PearVirtIO did not activate both DMA-backed network queues"
+if {$env(PEARBOOT_DARWIN_MQ) == 1} {
+    wait_for_text {PearVirtIO: DRIVER_OK with 2 DMA-backed queue pair(s)} \
+        "PearVirtIO did not activate two DMA-backed network queue pairs"
+    puts "PASS: VirtIO multi-queue negotiated and enabled two queue pairs"
+} else {
+    wait_for_text {PearVirtIO: DRIVER_OK with } \
+        "PearVirtIO did not activate its DMA-backed network queues"
+}
 wait_for_text {PearVirtIO: attached BSD ifnet en0} \
     "VirtIO did not attach an Ethernet interface to BSD"
+if {$env(PEARBOOT_DARWIN_LINK_CHANGE) == 1} {
+    wait_for_text {PearVirtIO: link up} \
+        "the VirtIO link was not reported up at attach"
+}
+wait_for_text {PearVGA: framebuffer service published} \
+    "the VGA driver did not publish its display service"
+wait_for_text {PearVGAFBTest: } \
+    "the VGA display service contract was not consumable"
+puts "PASS: VGA display service contract verified"
 wait_for_text {PearVirtIOBlock: block ready 8192 sectors} \
     "the VirtIO block driver did not read the disk capacity"
 wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
@@ -564,6 +668,25 @@ run_shell {/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777} \
 wait_for_text "PearVirtIO: $irqmode network completion" \
     "the network queue did not complete through MSI-X"
 puts "PASS: Darwin en0 sent and received 24 UDP datagrams"
+
+if {$env(PEARBOOT_DARWIN_LINK_CHANGE) == 1} {
+    set link_start $serial_prompt_from
+    if {[catch {exec python3 "$env(ROOT)/scripts/qmp-set-link.py" \
+        $env(VGA_QMP_PORT) net0 down >@ stdout 2>@ stderr} message]} {
+        fail "could not set the QEMU link down: $message"
+    }
+    set down_end [wait_for_text {PearVirtIO: link down} \
+        "the guest did not observe the link-down event" $link_start]
+    if {[catch {exec python3 "$env(ROOT)/scripts/qmp-set-link.py" \
+        $env(VGA_QMP_PORT) net0 up >@ stdout 2>@ stderr} message]} {
+        fail "could not set the QEMU link up: $message"
+    }
+    wait_for_text {PearVirtIO: link up} \
+        "the guest did not observe the link-up event" $down_end
+    run_shell {printf '%s%s\n' LINK_ STATUS_OK} \
+        "the shell did not survive the link-change event" {LINK_STATUS_OK}
+    puts "PASS: VirtIO link-down/link-up events reached BSD"
+}
 
 # IOStorageFamily publishes /dev/disk0 once IOBlockStorageDriver starts.
 run_shell {test -b /dev/disk0} \
@@ -680,7 +803,13 @@ puts "DONE"
 exit 0
 EXPECT
 
-if ! grep -q 'peer: answered ARP' "$PEER_LOG" ||
+if [ "$TAP" = 1 ]; then
+    if [ "$(grep -c '^peer: UDP echo ' "$PEER_LOG")" -lt 24 ]; then
+        cat "$PEER_LOG" >&2
+        exit 1
+    fi
+    echo "PASS: TAP backend carried 24 UDP echoes"
+elif ! grep -q 'peer: answered ARP' "$PEER_LOG" ||
     [ "$(grep -c '^peer: UDP echo ' "$PEER_LOG")" -ne 24 ]; then
     cat "$PEER_LOG" >&2
     exit 1

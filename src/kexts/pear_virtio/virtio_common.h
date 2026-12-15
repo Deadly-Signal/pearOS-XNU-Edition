@@ -199,9 +199,13 @@ private:
 	uint32_t fDeviceConfigLength;
 	uint8_t fNotifyBar;
 	uint8_t fMappedBars;
-	DmaPage fPages[16];
+	/*
+	 * Two queue pairs need four ring pages plus sixteen packet pages. Keep
+	 * room for the block and GPU personalities and future queue growth.
+	 */
+	DmaPage fPages[64];
 	uint32_t fPageCount;
-	SplitQueue fQueues[2];
+	SplitQueue fQueues[16];
 
 	bool mapBar(IOService *provider, uint8_t bar);
 };

@@ -131,6 +131,23 @@ jobs:
             ./scripts/test-shell-qemu.sh --timeout 240
           fi
 
+      - name: Test TAP multiqueue, reset recovery, and link changes
+        if: steps.userland.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -c /dev/net/tun ]; then
+            echo "::warning title=TAP regression skipped::This runner does not expose /dev/net/tun."
+            exit 0
+          fi
+          PEARBOOT_FEATURES=intx-routes,virtio-recovery-test \
+            ./scripts/build-pearboot.sh --output build/pearboot/pearboot-virtio-recovery.efi
+          sudo env PATH="$PATH" \
+            PEARBOOT_DARWIN_TAP_NS=1 \
+            PEARBOOT_EFI="$PWD/build/pearboot/pearboot-virtio-recovery.efi" \
+            PEARBOOT_DARWIN_LOG=/tmp/pearboot-darwin-tap.log \
+            ./scripts/test-darwin-shell-qemu.sh --tap --mq --link-change \
+              --virtio-recovery --pci-only --root-source uefi --timeout 300
+
       - name: Exercise resident AML and deferred GPE dispatch
         run: |
           PEARBOOT_FEATURES=aml-runtime,intx-routes ./scripts/build-pearboot.sh \

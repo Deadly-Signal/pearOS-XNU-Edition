@@ -16,6 +16,8 @@
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include "virtio_common.h"
 
+extern "C" boolean_t PE_parse_boot_argn(const char *, void *, int);
+
 using namespace pearvirtio;
 
 #define super IOBlockStorageDevice
@@ -64,12 +66,14 @@ class PearVirtIOBlock : public IOBlockStorageDevice {
 	uint16_t fQueueIndex;
 	bool fOnline;
 	bool fDMAExposed;
+	bool fTestRecovery;
 
 	IOReturn performRequest(uint32_t type, uint64_t sector, uint32_t length);
 	IOReturn multiTransfer(IOMemoryDescriptor *buffer, UInt64 block,
 	    UInt64 length, uint32_t type, UInt64 *transferred);
 	IOReturn flush();
 	bool bringUpTransport(IOService *provider);
+	bool recoverTransport(IOService *provider);
 	void tearDown(IOService *provider);
 
 public:
@@ -120,6 +124,7 @@ PearVirtIOBlock::init(OSDictionary *dictionary)
 	fQueueIndex = 0;
 	fOnline = false;
 	fDMAExposed = false;
+	fTestRecovery = false;
 	return fRequestLock != NULL;
 }
 
@@ -196,6 +201,21 @@ PearVirtIOBlock::tearDown(IOService *provider)
 	}
 }
 
+bool
+PearVirtIOBlock::recoverTransport(IOService *provider)
+{
+	if (!provider) return false;
+	tearDown(provider);
+	fQueueIndex = 0;
+	if (!bringUpTransport(provider)) {
+		IOLog("PearVirtIOBlock: reset recovery failed\n");
+		return false;
+	}
+	IOLog("PearVirtIOBlock: reset recovery complete, %llu sectors\n",
+	    (unsigned long long)fCapacitySectors);
+	return true;
+}
+
 IOReturn
 PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 {
@@ -204,7 +224,7 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 	}
 	volatile uint8_t *common = fTransport.common();
 	if (common[kCommonDeviceStatus] & kStatusDeviceNeedsReset) {
-		tearDown(getProvider());
+		fOnline = recoverTransport(getProvider());
 		return kIOReturnOffline;
 	}
 
@@ -274,7 +294,7 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 		}
 		fTransport.synchronize(false);
 		if (common[kCommonDeviceStatus] & kStatusDeviceNeedsReset) {
-			tearDown(getProvider());
+			fOnline = recoverTransport(getProvider());
 			return kIOReturnOffline;
 		}
 		const uint16_t usedIndex = *used;
@@ -312,7 +332,7 @@ PearVirtIOBlock::performRequest(uint32_t type, uint64_t sector, uint32_t length)
 	const IOReturn result = *used == (uint16_t)(fQueueIndex - 1)
 	    ? kIOReturnTimeout : kIOReturnIOError;
 	IOLog("PearVirtIOBlock: invalid or missing completion for request %u\n", type);
-	tearDown(getProvider());
+	fOnline = recoverTransport(getProvider());
 	return result;
 }
 
@@ -534,6 +554,16 @@ PearVirtIOBlock::start(IOService *provider)
 	if (!bringUpTransport(provider)) {
 		tearDown(provider);
 		return false;
+	}
+	unsigned recovery = 0;
+	(void)PE_parse_boot_argn("pear_virtio_test_recovery", &recovery,
+	    sizeof(recovery));
+	fTestRecovery = recovery != 0;
+	if (fTestRecovery) {
+		IOLog("PearVirtIOBlock: injected reset recovery\n");
+		if (!recoverTransport(provider)) {
+			return false;
+		}
 	}
 	fOnline = true;
 	IOLog("PearVirtIOBlock: block ready %llu sectors (%s, %s)\n",

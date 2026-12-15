@@ -266,6 +266,7 @@ if want PearVGA; then
     rm -rf "$VGA_SRC"
     mkdir -p "$VGA_SRC/srcs"
     cp "$ROOT/src/kexts/pear_vga/vga.cpp" "$VGA_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio_gpu/pear_framebuffer.h" "$VGA_SRC/srcs/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVGA.kext/Contents/MacOS/PearVGA" ]; then
         build_one PearVGA "$VGA_SRC" "$ROOT/src/kexts/pear_vga/Info.plist"
     else

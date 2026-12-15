@@ -35,6 +35,7 @@ PACKAGES=(
     meson
     git
     python3
+    iproute2
     flex
     bison
     autoconf

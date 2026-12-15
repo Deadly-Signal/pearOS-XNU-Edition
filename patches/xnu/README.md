@@ -71,8 +71,8 @@ and loader/kext build.
 
 ## Current state
 
-Five Linux portability patches apply in series to the pristine
-`xnu-12377.121.6` tag. They were imported from
+The Linux portability series applies to the pearOS XNU fork. The first five
+patches were imported from
 [`Allenwdk/xnu-linux-toolchain`](https://github.com/Allenwdk/xnu-linux-toolchain)
 at commit `961412e84745aa1a4c9a8183b583cbb6c7c95ba5` and verified on 2026-12-11.
 
@@ -83,6 +83,7 @@ at commit `961412e84745aa1a4c9a8183b583cbb6c7c95ba5` and verified on 2026-12-11.
 | `0003-llvm-clang-arm64-crypto-asm.patch` | `llvm-clang-arm64-crypto-asm.patch` | Selects `qN` or `vN.4s` assembler syntax by parser capability. |
 | `0004-iig-method-forwarders.patch` | `iig-method-forwarders.patch` | Hand-written forwarders for methods the Python `iig` does not generate. |
 | `0005-linux-link-shims.patch` | `linux-link-shims.patch` | PGO hooks, `__cxa_atexit`, and old VM test API names. **Rebased** for the new `osfmk/conf/files` VM source list. |
+| `0006-clang-portable-bit-scan-builtins.patch` | pearOS | Uses width-specific bit-scan builtins with explicit zero handling so the fork builds with the Clang versions provided by Ubuntu 24.04. |
 
 The two rebases are context-only changes: `conf/Makefile` gained
 `$(PLATFORM_FOR_CONFIG)` and `$(DOCONF_*)` arguments, and `osfmk/conf/files`

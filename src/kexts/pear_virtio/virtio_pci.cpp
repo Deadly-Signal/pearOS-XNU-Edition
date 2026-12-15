@@ -20,6 +20,7 @@ extern "C" {
 // loadable driver uses the public BSD KPI and its legacy output contract.
 #undef ifnet_allocate
 errno_t ifnet_allocate(const struct ifnet_init_params *, ifnet_t *);
+boolean_t PE_parse_boot_argn(const char *, void *, int);
 }
 
 using namespace pearvirtio;
@@ -43,7 +44,11 @@ constexpr uint32_t stride = 2048; // two standard-MTU frames per DMA page
 constexpr uint32_t prefix = 12;   // VERSION_1 virtio_net_hdr
 constexpr uint32_t ethernet = 14;
 constexpr uint32_t mtu = 1500;
+constexpr unsigned kMaxQueuePairs = 2;
 constexpr uint64_t version1 = 1ULL << 32, macFeature = 1ULL << 5;
+constexpr uint64_t statusFeature = 1ULL << 16, mqFeature = 1ULL << 22;
+constexpr uint8_t kNetConfigStatus = 6; // after the 6-byte MAC address
+constexpr uint8_t kNetConfigMaxPairs = 8;
 
 struct PacketQueue {
 	SplitQueue queue;
@@ -85,18 +90,26 @@ struct PacketQueue {
 class PearVirtIONet : public IOService {
 	OSDeclareDefaultStructors(PearVirtIONet);
 	Transport transport;
-	PacketQueue rx{}, tx{};
+	PacketQueue rx[kMaxQueuePairs]{}, tx[kMaxQueuePairs]{};
 	ifnet_t interface = NULL;
 	IOLock *lock = NULL;
 	bool stopping = false, running = false, pinned = false;
+	bool linkUp = true;
+	bool recovering = false;
+	bool testRecovery = false;
+	unsigned queuePairs = 1;
+	uint32_t nextTxPair = 0;
+	uint64_t features = 0;
 	uint8_t mac[6]{};
 	static errno_t output(ifnet_t, mbuf_t);
 	static errno_t control(ifnet_t, unsigned long, void *);
 	static void detached(ifnet_t);
 	static void worker(void *, wait_result_t);
-	void receive(const VirtQueueUsedElement &);
+	void receive(unsigned pair, const VirtQueueUsedElement &);
 	bool attachInterface();
 	bool configure(IOService *);
+	bool recover(IOService *);
+	bool updateLink(bool force);
 	void shutdown(IOService *);
 public:
 	bool start(IOService *) override;
@@ -112,23 +125,32 @@ PearVirtIONet::output(ifnet_t interface, mbuf_t packet)
 	size_t length = mbuf_pkthdr_len(packet);
 	errno_t error = 0;
 	IOLockLock(self->lock);
-	auto &q = self->tx;
-	unsigned id = 0;
-	while (id < slots && (q.owned & (1U << id))) {
-		++id;
+	unsigned pair = 0;
+	unsigned id = slots;
+	for (unsigned attempt = 0; attempt < self->queuePairs; ++attempt) {
+		pair = (self->nextTxPair + attempt) % self->queuePairs;
+		id = 0;
+		while (id < slots && (self->tx[pair].owned & (1U << id))) {
+			++id;
+		}
+		if (id != slots) break;
 	}
 	if (__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) {
+		error = ENETDOWN;
+	} else if (self->recovering || !self->linkUp) {
 		error = ENETDOWN;
 	} else if (id == slots) {
 		error = ENOBUFS;
 	} else if (length < ethernet || length > ethernet + mtu) {
 		error = EMSGSIZE;
 	} else {
+		auto &q = self->tx[pair];
 		memset(q.buffer(id), 0, prefix);
 		error = mbuf_copydata(packet, 0, length, q.buffer(id) + prefix);
 		if (!error) {
 			q.post(id, prefix + length, false);
-			self->transport.notifyQueue(1, &q.queue);
+			self->nextTxPair = (pair + 1) % self->queuePairs;
+			self->transport.notifyQueue(pair * 2 + 1, &q.queue);
 		}
 	}
 	IOLockUnlock(self->lock);
@@ -138,9 +160,10 @@ PearVirtIONet::output(ifnet_t interface, mbuf_t packet)
 }
 
 void
-PearVirtIONet::receive(const VirtQueueUsedElement &entry)
+PearVirtIONet::receive(unsigned pair, const VirtQueueUsedElement &entry)
 {
-	if (entry.length < prefix + ethernet || entry.length > prefix + ethernet + mtu) {
+	if (pair >= queuePairs || entry.length < prefix + ethernet ||
+	    entry.length > prefix + ethernet + mtu) {
 		return;
 	}
 	mbuf_t packet = NULL;
@@ -156,13 +179,71 @@ PearVirtIONet::receive(const VirtQueueUsedElement &entry)
 		mbuf_freem(packet);
 		return;
 	}
-	memcpy(header, rx.buffer(entry.id) + prefix, length);
+	memcpy(header, rx[pair].buffer(entry.id) + prefix, length);
 	mbuf_pkthdr_setheader(packet, header);
 	mbuf_pkthdr_setlen(packet, length - ethernet);
 	ifnet_stat_increment_param stats{};
 	stats.packets_in = 1;
 	stats.bytes_in = length;
 	ifnet_input(interface, packet, &stats);
+}
+
+bool
+PearVirtIONet::updateLink(bool force)
+{
+	if (!(features & statusFeature)) {
+		return true;
+	}
+	uint8_t status[2] = {};
+	if (!transport.readDeviceConfig(kNetConfigStatus, status, sizeof(status))) {
+		return false;
+	}
+	const bool up = (status[0] & 1) != 0;
+	IOLockLock(lock);
+	const bool changed = force || up != linkUp;
+	linkUp = up;
+	if (changed && interface) {
+		(void)ifnet_set_flags(interface, up ? IFF_RUNNING : 0, IFF_RUNNING);
+	}
+	IOLockUnlock(lock);
+	if (changed) {
+		IOLog("PearVirtIO: link %s\n", up ? "up" : "down");
+	}
+	return true;
+}
+
+bool
+PearVirtIONet::recover(IOService *provider)
+{
+	if (!provider) {
+		return false;
+	}
+	IOLockLock(lock);
+	recovering = true;
+	IOLockUnlock(lock);
+	if (!transport.reset()) {
+		IOLockLock(lock);
+		recovering = false;
+		IOLockUnlock(lock);
+		return false;
+	}
+	/*
+	 * reset() releases the interrupt route but the queue rings and packet
+	 * pages stay owned by this driver. Release the whole transport, then let
+	 * configure() re-probe the same PCI function and repost every RX slot.
+	 */
+	transport.release();
+	for (unsigned pair = 0; pair < kMaxQueuePairs; ++pair) {
+		rx[pair] = PacketQueue{};
+		tx[pair] = PacketQueue{};
+	}
+	queuePairs = 1;
+	nextTxPair = 0;
+	const bool ok = configure(provider);
+	IOLockLock(lock);
+	recovering = false;
+	IOLockUnlock(lock);
+	return ok;
 }
 
 void
@@ -177,6 +258,20 @@ PearVirtIONet::worker(void *argument, wait_result_t)
 	if (!__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE) && !self->attachInterface()) {
 		__atomic_store_n(&self->stopping, true, __ATOMIC_RELEASE);
 	}
+	if (!__atomic_load_n(&self->stopping, __ATOMIC_ACQUIRE)) {
+		self->updateLink(true);
+		if (self->testRecovery) {
+			IOLog("PearVirtIO: injected reset recovery\n");
+			if (self->recover(self->getProvider())) {
+				IOLog("PearVirtIO: reset recovery complete, %u queue pairs\n",
+				    self->queuePairs);
+				self->updateLink(true);
+			} else {
+				IOLog("PearVirtIO: reset recovery failed\n");
+				__atomic_store_n(&self->stopping, true, __ATOMIC_RELEASE);
+			}
+		}
+	}
 	bool reported = false;
 	for (;;) {
 		IOLockLock(self->lock);
@@ -187,8 +282,22 @@ PearVirtIONet::worker(void *argument, wait_result_t)
 			break;
 		}
 		IOLockUnlock(self->lock);
-		// One consumer drains both rings on a shared MSI-X vector. An idle
-		// wait may expire; this is not a failed packet transaction.
+		if (!self->updateLink(false)) {
+			IOLog("PearVirtIO: link status read failed\n");
+		}
+		if (self->transport.common()[kCommonDeviceStatus] &
+		    kStatusDeviceNeedsReset) {
+			IOLog("PearVirtIO: device requested reset\n");
+			if (!self->recover(self->getProvider())) {
+				IOLog("PearVirtIO: device reset recovery failed\n");
+				__atomic_store_n(&self->stopping, true, __ATOMIC_RELEASE);
+				continue;
+			}
+			IOLog("PearVirtIO: device reset recovery complete\n");
+			reported = false;
+		}
+		// One consumer drains all queue pairs on a shared MSI-X vector. An
+		// idle wait may expire; this is not a failed packet transaction.
 		bool irq = self->transport.hasInterrupt();
 		if (irq && !self->transport.waitForInterrupt()) {
 			continue;
@@ -198,22 +307,27 @@ PearVirtIONet::worker(void *argument, wait_result_t)
 		}
 		VirtQueueUsedElement entry{};
 		IOLockLock(self->lock);
-		while (self->tx.pop(entry)) {
-			if (irq && !reported) {
-				IOLog("PearVirtIO: %s network completion\n", self->transport.interruptMode());
-				reported = true;
+		for (unsigned pair = 0; pair < self->queuePairs; ++pair) {
+			while (self->tx[pair].pop(entry)) {
+				if (irq && !reported) {
+					IOLog("PearVirtIO: %s network completion\n",
+					    self->transport.interruptMode());
+					reported = true;
+				}
 			}
 		}
 		IOLockUnlock(self->lock);
 		// ifnet_input can cause an immediate reply. Do not hold the TX lock.
-		bool refill = false;
-		while (self->rx.pop(entry)) {
-			self->receive(entry);
-			self->rx.post(entry.id, stride, true);
-			refill = true;
-		}
-		if (refill) {
-			self->transport.notifyQueue(0, &self->rx.queue);
+		for (unsigned pair = 0; pair < self->queuePairs; ++pair) {
+			bool refill = false;
+			while (self->rx[pair].pop(entry)) {
+				self->receive(pair, entry);
+				self->rx[pair].post(entry.id, stride, true);
+				refill = true;
+			}
+			if (refill) {
+				self->transport.notifyQueue(pair * 2, &self->rx[pair].queue);
+			}
 		}
 	}
 	thread_terminate(current_thread());
@@ -300,33 +414,63 @@ PearVirtIONet::configure(IOService *provider)
 	auto *common = transport.common();
 	common[kCommonDeviceStatus] = kStatusAcknowledge;
 	common[kCommonDeviceStatus] = kStatusAcknowledge | kStatusDriver;
-	uint64_t features;
-	if (!transport.negotiate(version1 | macFeature, version1 | macFeature, &features) ||
-	    !transport.featuresOk() || read16(common, kCommonNumQueues) < 2 ||
+	uint64_t negotiated = 0;
+	if (!transport.negotiate(version1 | macFeature | statusFeature | mqFeature,
+	    version1 | macFeature, &negotiated) || !transport.featuresOk() ||
 	    !transport.readDeviceConfig(0, mac, sizeof(mac))) {
 		return false;
 	}
-	IOLog("PearVirtIO: MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
-	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-	for (unsigned i = 0; i < 2; ++i) {
-		auto &q = i ? tx : rx;
-		if (!transport.allocateQueue(i, &q.queue, slots)) {
+	features = negotiated;
+	unsigned pairs = 1;
+	unsigned offeredPairs = 1;
+	if ((features & mqFeature) && transport.deviceConfigLength() >= 10) {
+		uint8_t maxPairs[2] = {};
+		if (!transport.readDeviceConfig(kNetConfigMaxPairs, maxPairs,
+		    sizeof(maxPairs))) {
 			return false;
 		}
-		for (auto &page : q.pages) {
-			if (!transport.allocatePage(&page)) {
+		offeredPairs = maxPairs[0] | ((unsigned)maxPairs[1] << 8);
+		if (offeredPairs < pairs) {
+			return false;
+		}
+		pairs = offeredPairs < kMaxQueuePairs ? offeredPairs : kMaxQueuePairs;
+	}
+	IOLog("PearVirtIO: features 0x%llx, device queue pairs=%u\n",
+	    (unsigned long long)features, offeredPairs);
+	const unsigned queueCount = read16(common, kCommonNumQueues);
+	if (pairs * 2 > queueCount) {
+		pairs = queueCount / 2;
+	}
+	if (pairs == 0) {
+		return false;
+	}
+	queuePairs = pairs;
+	IOLog("PearVirtIO: MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	for (unsigned pair = 0; pair < queuePairs; ++pair) {
+		for (unsigned direction = 0; direction < 2; ++direction) {
+			auto &q = direction ? tx[pair] : rx[pair];
+			const unsigned index = pair * 2 + direction;
+			if (!transport.allocateQueue(index, &q.queue, slots)) {
+				return false;
+			}
+			for (auto &page : q.pages) {
+				if (!transport.allocatePage(&page)) {
+					return false;
+				}
+			}
+			if (!direction) {
+				for (unsigned id = 0; id < slots; ++id) {
+					q.post(id, stride, true);
+				}
+			}
+			if (!transport.configureQueue(index, &q.queue, provider)) {
 				return false;
 			}
 		}
-		if (!i) {
-			for (unsigned id = 0; id < slots; ++id) {
-				q.post(id, stride, true);
-			}
-		}
-		if (!transport.configureQueue(i, &q.queue, provider)) {
-			return false;
-		}
 	}
+	/* Configuration changes (link status) share the queue-zero MSI-X entry. */
+	write16(common, kCommonMsixConfig, 0);
 	transport.synchronize(true);
 	uint32_t command;
 	if (provider->callPlatformFunction("PearPCIUpdateCommand", false,
@@ -338,8 +482,11 @@ PearVirtIONet::configure(IOService *provider)
 	if (!transport.driverOk()) {
 		return false;
 	}
-	IOLog("PearVirtIO: DRIVER_OK with both DMA-backed split queues active\n");
-	transport.notifyQueue(0, &rx.queue);
+	IOLog("PearVirtIO: DRIVER_OK with %u DMA-backed queue pair(s), %s\n",
+	    queuePairs, (features & statusFeature) ? "link status active" : "no link status");
+	for (unsigned pair = 0; pair < queuePairs; ++pair) {
+		transport.notifyQueue(pair * 2, &rx[pair].queue);
+	}
 	return true;
 }
 
@@ -353,6 +500,10 @@ PearVirtIONet::start(IOService *provider)
 		shutdown(provider);
 		return false;
 	}
+	unsigned recovery = 0;
+	(void)PE_parse_boot_argn("pear_virtio_test_recovery", &recovery,
+	    sizeof(recovery));
+	testRecovery = recovery != 0;
 	thread_t thread;
 	running = true;
 	if (kernel_thread_start(worker, this, &thread) != KERN_SUCCESS) {
