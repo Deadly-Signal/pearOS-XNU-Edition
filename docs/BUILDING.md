@@ -61,9 +61,9 @@ All five apply cleanly in order.
 ```
 
 This builds Apple's pinned `AvailabilityVersions`, stages the TrustCache and
-KDK-shim headers, generates the pthread typedef headers, builds
-`libfirehose_kernel.a` and runs `make installhdrs`. It is idempotent; re-run it
-after changing header lists.
+KDK-shim headers, generates the pthread typedef headers, and runs
+`make installhdrs` to stage Mach headers and MIG definitions. It then builds
+`libfirehose_kernel.a` against those files. Re-run it after changing header lists.
 
 Resulting layout:
 
