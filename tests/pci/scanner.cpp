@@ -197,14 +197,14 @@ int main(int argc, char **argv) {
 	    staged, deny18) && !linkHold.active());
 	assert(linkHold.beginLinks(firmware, &identities[0][0], 4, changes, 2,
 	    staged, allEligible));
-	assert(linkHold.blocks(16) && linkHold.blocks(17) &&
+	assert(linkHold.held() && linkHold.blocks(16) && linkHold.blocks(17) &&
 	    linkHold.blocks(18) && linkHold.blocks(20));
 	unsigned committed = 0;
 	assert(linkHold.finish(PearIrqOutcome::RolledBack,
 	    [&](const PearPciIrqRequest *batch, unsigned n) {
 		    assert(n == 4 && batch[0].gsi == 16 && batch[2].gsi == 16);
 	    }));
-	assert(committed == 0 && !linkHold.active());
+	assert(committed == 0 && !linkHold.active() && !linkHold.held());
 	assert(linkHold.beginLinks(firmware, &identities[0][0], 4, changes, 2,
 	    staged, allEligible));
 	assert(linkHold.finish(PearIrqOutcome::Committed,
@@ -221,7 +221,7 @@ int main(int argc, char **argv) {
 	    staged, allEligible));
 	assert(quarantined.finish(PearIrqOutcome::Quarantine,
 	    [&](const PearPciIrqRequest *, unsigned) { ++committed; }));
-	assert(committed == 1 && quarantined.active() && quarantined.blocks(16) &&
+	assert(committed == 1 && quarantined.active() && !quarantined.held() && quarantined.blocks(16) &&
 	    quarantined.blocks(17) && quarantined.blocks(18) && quarantined.blocks(20));
 	assert(!quarantined.beginLinks(firmware, &identities[0][0], 4, changes, 2,
 	    staged, allEligible));

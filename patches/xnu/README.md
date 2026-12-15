@@ -42,6 +42,8 @@ exercises the real XNU hold with isolated synthetic AML methods.
 The same header stages complete proposed route sets from canonical link
 identities and can hold their old/new union as one operation; it does not
 authorize writes or publish changed routes.
+Quarantined holds continue blocking allocations but do not authorize the
+fixture's chipset callback.
 The same opt-in test lends a thread-bound, pre-publication ICH9 PIRQ
 callback from PearPCIScan to the firmware AML fixture.
 Rebuild the loader, kernel and PCI provider together.
