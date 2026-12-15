@@ -264,6 +264,10 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      its own RCBA owner and a publication adapter.
      A quarantined hold blocks the union but does not authorize further PIRQ
      fixture accesses.
+     The PCI scanner has host-tested helpers for atomic metadata updates and
+     Q35 RCBA identity and selector-bit validation. They do not map the
+     chipset registers or authorize a live update: full source quiescence,
+     verified AML programming and kernel reservation still need connecting.
      The resident SystemIO owner also permits exact 32-bit reads of
      a validated, non-overlapping FADT PM timer. Other AML region and driver
      ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only

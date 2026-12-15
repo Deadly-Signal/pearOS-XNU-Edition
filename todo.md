@@ -284,6 +284,8 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       change to all route users, rejects stale or conflicting batches, and
       holds the staged old/new union. Connect this boundary to the live owner
       and publication path; the helper alone does not program hardware.
+      Scanner-side batch validation and narrow Q35 RCBA register policy are
+      host-tested but are not yet connected to the live transaction.
 - [ ] Extend AML region ownership and PCI drivers.
 - [x] Resolve nested DMAR subtree scopes and select the closest matching
       bridge on the PCI provider's validated requester path.

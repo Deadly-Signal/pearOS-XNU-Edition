@@ -385,6 +385,54 @@ int main(int argc, char **argv) {
 	chosen->properties["pearOS,pci-intx-source"] = sources;
 	pci_load_intx_routes(chosen);
 	assert(gIntxCount == 3 && gIntxProvenanceValid);
+	// The scanner batch update is all-or-nothing and preserves route identity.
+	IntxRoute savedRoutes[3];
+	memcpy(savedRoutes, gIntxRoutes, sizeof(savedRoutes));
+	PciRouteAssignment before[3], after[3];
+	for (unsigned i = 0; i < 3; ++i)
+		before[i] = after[i] = {gIntxRoutes[i].gsi, gIntxRoutes[i].flags};
+	after[0].gsi = 30;
+	after[2].flags = 8;
+	assert(!pci_update_intx_routes(before, after, 3));
+	assert(!memcmp(savedRoutes, gIntxRoutes, sizeof(savedRoutes)));
+	after[2] = before[2];
+	assert(!pci_update_intx_routes(before, after, 2));
+	assert(!pci_update_intx_routes(nullptr, after, 3));
+	auto stale = before[1];
+	before[1].gsi++;
+	assert(!pci_update_intx_routes(before, after, 3));
+	before[1] = stale;
+	after[1] = {after[0].gsi, (uint32_t)(after[0].flags ^ 1)};
+	assert(!pci_update_intx_routes(before, after, 3));
+	assert(!memcmp(savedRoutes, gIntxRoutes, sizeof(savedRoutes)));
+	after[1] = before[1];
+	gIntxProvenanceValid = false;
+	assert(!pci_update_intx_routes(before, after, 3));
+	gIntxProvenanceValid = true;
+	after[0].flags = 0;
+	assert(!pci_update_intx_routes(before, after, 3));
+	after[0].flags = before[0].flags;
+	const char savedLink = gIntxRoutes[0].link[0];
+	gIntxRoutes[0].link[0] = 0;
+	assert(!pci_update_intx_routes(before, after, 3));
+	gIntxRoutes[0].link[0] = savedLink;
+	assert(pci_update_intx_routes(before, after, 3));
+	assert(gIntxRoutes[0].gsi == 30 && gIntxRoutes[0].flags == before[0].flags);
+	assert(!strcmp(gIntxRoutes[0].link, savedRoutes[0].link) &&
+	    gIntxRoutes[0].sourceIndex == savedRoutes[0].sourceIndex);
+	assert(!pci_update_intx_routes(before, after, 3)); // stale snapshot
+	memcpy(gIntxRoutes, savedRoutes, sizeof(savedRoutes));
+	// Two routes sharing one link resource cannot be split.
+	memcpy(gIntxRoutes[1].link, gIntxRoutes[0].link, sizeof(gIntxRoutes[0].link));
+	gIntxRoutes[1].sourceIndex = gIntxRoutes[0].sourceIndex;
+	gIntxRoutes[1].gsi = gIntxRoutes[0].gsi;
+	gIntxRoutes[1].flags = gIntxRoutes[0].flags;
+	before[1] = {gIntxRoutes[1].gsi, gIntxRoutes[1].flags};
+	after[1] = before[1];
+	assert(!pci_update_intx_routes(before, after, 3));
+	after[1] = after[0];
+	assert(pci_update_intx_routes(before, after, 3));
+	memcpy(gIntxRoutes, savedRoutes, sizeof(savedRoutes));
 	gIntxCount = 3;
 	gIntxRoutes[0] = {0,0,1,0xff,1,7,20};
 	gIntxRoutes[1] = {0,1,3,0,1,0xff,21};

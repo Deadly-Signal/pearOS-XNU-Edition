@@ -173,6 +173,46 @@ static unsigned gIntxCount;
 static bool gIntxProvenanceValid;
 static bool gCompleteIrqPreflight;
 
+struct PciRouteAssignment {
+	uint32_t gsi;
+	uint32_t flags;
+};
+
+// Caller must serialize this operation before any nub is published. Validate
+// the entire snapshot and replacement before changing even one route; route
+// identities and provenance remain untouched. This only updates scanner
+// metadata and does not program hardware or reserve interrupts.
+static bool
+pci_update_intx_routes(const PciRouteAssignment *before,
+    const PciRouteAssignment *after, unsigned count)
+{
+	if (!before || !after || !gIntxProvenanceValid || !count || count != gIntxCount ||
+	    count > sizeof(gIntxRoutes) / sizeof(gIntxRoutes[0])) return false;
+	for (unsigned i = 0; i < count; ++i) {
+		if (before[i].gsi != gIntxRoutes[i].gsi ||
+		    before[i].flags != gIntxRoutes[i].flags || after[i].flags > 7 ||
+		    !(after[i].flags & 1) ||
+		    (!gIntxRoutes[i].link[0] && (after[i].gsi != before[i].gsi ||
+		    after[i].flags != before[i].flags)))
+			return false;
+		for (unsigned j = 0; j < i; ++j) {
+			if (after[i].gsi == after[j].gsi &&
+			    (after[i].flags != after[j].flags || !(after[i].flags & 4)))
+				return false;
+			const auto &a = gIntxRoutes[i], &b = gIntxRoutes[j];
+			if (a.link[0] && !strcmp(a.link, b.link) &&
+			    a.sourceIndex == b.sourceIndex &&
+			    (after[i].gsi != after[j].gsi || after[i].flags != after[j].flags))
+				return false;
+		}
+	}
+	for (unsigned i = 0; i < count; ++i) {
+		gIntxRoutes[i].gsi = after[i].gsi;
+		gIntxRoutes[i].flags = (uint8_t)after[i].flags;
+	}
+	return true;
+}
+
 struct BridgeParent {
 	uint8_t bus, device, function;
 	bool valid;
