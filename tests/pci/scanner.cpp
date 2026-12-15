@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -28,6 +29,8 @@ using IOLock = bool;
 static IOLock *IOLockAlloc() { static bool held; return &held; }
 static void IOLockLock(bool *held) { assert(!*held); *held = true; }
 static void IOLockUnlock(bool *held) { assert(*held); *held = false; }
+static void *IOMallocZero(size_t size) { return calloc(1, size); }
+static void IOFree(void *memory, size_t) { free(memory); }
 
 struct OSObject {
 	virtual ~OSObject() = default;
@@ -83,6 +86,7 @@ struct IOMemoryMap : OSObject {
 	unsigned getLength() { return sizeof(words); }
 };
 static IOMemoryMap ecam[2];
+static IOMemoryMap rcbaMap;
 struct IODeviceMemory : OSObject {
 	uint64_t base, size;
 	static IODeviceMemory *withRange(uint64_t base, uint64_t size) {
@@ -92,7 +96,9 @@ struct IODeviceMemory : OSObject {
 		return memory;
 	}
 	IOMemoryMap *map(int flags) {
-		assert(flags == kIOMapInhibitCache && size == 0x200000);
+		assert(flags == kIOMapInhibitCache);
+		if (base == 0xfed1c000 && size == 0x4000) return &rcbaMap;
+		assert(size == 0x200000);
 		// MCFG bases correspond to bus zero, not the first mapped bus.
 		assert(base == 0xe4000000 || base == 0xf4000000);
 		return &ecam[base == 0xf4000000];
@@ -103,12 +109,28 @@ struct OSArray : OSObject {
 	static OSArray *withCapacity(unsigned) { return make<OSArray>(); }
 	bool setObject(IODeviceMemory *m) { entries.push_back(m); return true; }
 };
+static IOReturn q35MockResult = kIOReturnSuccess;
+static unsigned q35MockCalls;
+static bool q35MockCorrupt;
 struct IOService : IORegistryEntry {
 	static inline std::vector<IOService *> published;
 	OSArray *memory = nullptr;
 	static IOService *getServiceRoot() { static IOService root; return &root; }
 	static IOService *getPlatform() { return getServiceRoot(); }
 	virtual IOReturn callPlatformFunction(const char *name, bool, void *arg, void *countArg, void *, void *) {
+		if (!strcmp(name, "PearUpdatePCILinks")) {
+			auto *request = static_cast<PearPciLinkUpdate *>(arg);
+			assert(request && request->completePreflight && request->changeCount == 2 &&
+			    request->rcba && !countArg);
+			++q35MockCalls;
+			if (q35MockResult != kIOReturnSuccess) return q35MockResult;
+			for (unsigned i = 0; i < request->count; ++i) {
+				if (request->routes[i].gsi == 16)
+					request->routes[i].gsi = 17 + i;
+			}
+			if (q35MockCorrupt) request->routes[1].gsi = 19;
+			return kIOReturnSuccess;
+		}
 		if (!strcmp(name, "PearReservePCIRoutes")) {
 			// Both segments must be quiescent before the kernel is asked
 			// to reserve routes; no endpoint may have matched a driver.
@@ -317,6 +339,28 @@ int main(int argc, char **argv) {
 	// reader. The same two-bus fixture now represents root bus 0 and bus 1.
 	gEcamWindows[0].startBus = 0;
 	gEcamWindows[0].endBus = 1;
+	// The live callback accepts only the identified enabled RCBA and
+	// preserves all selector bits not owned by the APIC fixture.
+	auto *lpc = ecam[0].words + (31 << 15) / 4;
+	const uint32_t savedHost = ecam[0].words[0], savedLpc = lpc[0], savedRcba = lpc[0xf0 / 4];
+	ecam[0].words[0] = 0x29c08086;
+	lpc[0] = 0x29188086;
+	lpc[0xf0 / 4] = 0xfed1c001;
+	auto *selector = reinterpret_cast<uint16_t *>(
+	    reinterpret_cast<uint8_t *>(rcbaMap.words) + 0x3144);
+	*selector = 0x3210;
+	uint16_t rcbaValue = 0;
+	assert(pci_q35_rcba(0xfed1f144, false, &rcbaValue) && rcbaValue == 0x3210);
+	rcbaValue = 0x3211;
+	assert(pci_q35_rcba(0xfed1f144, true, &rcbaValue) && *selector == 0x3211);
+	rcbaValue = 0x3221;
+	assert(!pci_q35_rcba(0xfed1f144, true, &rcbaValue) && *selector == 0x3211);
+	assert(!pci_q35_rcba(0xfed1f145, false, &rcbaValue));
+	lpc[0xf0 / 4] = 0xfed1c000;
+	assert(!pci_q35_rcba(0xfed1f144, false, &rcbaValue));
+	ecam[0].words[0] = savedHost;
+	lpc[0] = savedLpc;
+	lpc[0xf0 / 4] = savedRcba;
 	auto *bridge = ecam[0].words + (1 << 15) / 4;
 	auto *device = ecam[0].words + endpoint;
 	bridge[1] |= 1U << 20;
@@ -329,7 +373,8 @@ int main(int argc, char **argv) {
 	parents[1] = {0, 1, 0, true};
 	PciInterruptInfo route = {};
 	pci_requester_path(route, 0, 1, 3, 0, parents);
-	assert(route.exactRequester && route.requesterAncestors[0] == 8 &&
+	assert(route.exactRequester && route.requesterValid && route.sourceType == 1 &&
+	    route.source == 0x118 && route.requesterAncestors[0] == 8 &&
 	    route.requesterAncestors[1] == UINT16_MAX);
 
 	// Add bus 2 behind a second bridge and retain both ancestor identities.
@@ -343,16 +388,29 @@ int main(int argc, char **argv) {
 	device[0x40 / 4] = 0x00610010; // PCIe downstream port
 	parents[2] = {1, 3, 0, true};
 	pci_requester_path(route, 0, 2, 3, 0, parents);
-	assert(route.exactRequester && route.requesterAncestors[0] == 8 &&
+	assert(route.exactRequester && route.requesterValid && route.sourceType == 1 &&
+	    route.source == 0x218 && route.requesterAncestors[0] == 8 &&
 	    route.requesterAncestors[1] == 0x118 && route.requesterAncestors[2] == UINT16_MAX);
 	gEcamWindows[1] = savedWindow;
 	device[0x40 / 4] = 0x00010010;
 	bridge[0x40 / 4] = 0x00710010; // PCIe-to-PCI bridge aliases requester IDs
 	pci_requester_path(route, 0, 1, 3, 0, parents);
-	assert(!route.exactRequester);
+	// A PCIe endpoint cannot sit below a PCIe-to-PCI bridge; fail closed.
+	assert(!route.exactRequester && !route.requesterValid && route.sourceType == 0);
+	device[1] &= ~(1U << 20); // Conventional endpoint on the bridged bus
+	device[0x34 / 4] = 0;
+	pci_requester_path(route, 0, 1, 3, 0, parents);
+	assert(!route.exactRequester && route.requesterValid && route.sourceType == 2 &&
+	    route.source == 0x0101 && route.requesterAncestors[0] == 8);
+	device[1] |= 1U << 20;
+	device[0x34 / 4] = 0x20; // Malformed endpoint capability list must fail closed.
+	pci_requester_path(route, 0, 1, 3, 0, parents);
+	assert(!route.requesterValid && route.sourceType == 0);
+	device[1] &= ~(1U << 20);
+	device[0x34 / 4] = 0;
 	bridge[0x40 / 4] = 0x00414010; // Cyclic capabilities must fail closed.
 	pci_requester_path(route, 0, 1, 3, 0, parents);
-	assert(!route.exactRequester);
+	assert(!route.requesterValid && route.sourceType == 0);
 	uint8_t invalidSource[68] = {};
 	IntxRoute decoded = {};
 	assert(pci_decode_intx_source(decoded, invalidSource));
@@ -409,7 +467,11 @@ int main(int argc, char **argv) {
 	gIntxProvenanceValid = false;
 	assert(!pci_update_intx_routes(before, after, 3));
 	gIntxProvenanceValid = true;
+	// Preflight validates the whole batch without publishing any metadata.
+	assert(pci_update_intx_routes(before, after, 3, false));
+	assert(!memcmp(savedRoutes, gIntxRoutes, sizeof(savedRoutes)));
 	after[0].flags = 0;
+	assert(!pci_update_intx_routes(before, after, 3, false));
 	assert(!pci_update_intx_routes(before, after, 3));
 	after[0].flags = before[0].flags;
 	const char savedLink = gIntxRoutes[0].link[0];
@@ -432,6 +494,25 @@ int main(int argc, char **argv) {
 	assert(!pci_update_intx_routes(before, after, 3));
 	after[1] = after[0];
 	assert(pci_update_intx_routes(before, after, 3));
+	memcpy(gIntxRoutes, savedRoutes, sizeof(savedRoutes));
+	// The opt-in scanner adapter publishes only the exact full batch returned
+	// by the platform; failure leaves the firmware metadata unchanged.
+	gIntxCount = 2;
+	gCompleteIrqPreflight = true;
+	gIntxRoutes[0] = {0,0,29,0xff,1,5,16};
+	gIntxRoutes[1] = {0,0,28,0xff,1,5,16};
+	memcpy(gIntxRoutes[0].link, "\\_SB_.AL29", 11);
+	memcpy(gIntxRoutes[1].link, "\\_SB_.AL28", 11);
+	q35MockResult = kIOReturnUnsupported;
+	assert(!pci_update_q35_fixture(IOService::getPlatform()));
+	assert(gIntxRoutes[0].gsi == 16 && gIntxRoutes[1].gsi == 16);
+	q35MockResult = kIOReturnSuccess;
+	q35MockCorrupt = true;
+	assert(!pci_update_q35_fixture(IOService::getPlatform()));
+	assert(gIntxRoutes[0].gsi == 16 && gIntxRoutes[1].gsi == 16);
+	q35MockCorrupt = false;
+	assert(pci_update_q35_fixture(IOService::getPlatform()));
+	assert(q35MockCalls == 3 && gIntxRoutes[0].gsi == 17 && gIntxRoutes[1].gsi == 18);
 	memcpy(gIntxRoutes, savedRoutes, sizeof(savedRoutes));
 	gIntxCount = 3;
 	gIntxRoutes[0] = {0,0,1,0xff,1,7,20};

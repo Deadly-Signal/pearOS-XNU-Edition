@@ -2,7 +2,7 @@
 //! Run the Q35 fixture in pearOS AML against the halted QEMU chipset.
 extern crate std;
 
-use super::{ReadOnlyHandler, vec};
+use super::{FirmwareReads, ReadOnlyHandler, discover_routes, vec};
 use ::acpi::aml::{AmlError, Interpreter, namespace::AmlName, object::Object,
     op_region::{OpRegion, RegionHandler, RegionSpace},
     pci_routing::{LinkIrqClaim, LinkReservation, LinkTransactionOutcome, PciRoutingTable, Pin,
@@ -56,6 +56,16 @@ impl Chipset {
 
 #[derive(Clone)]
 struct Owner(Arc<Mutex<Chipset>>);
+
+// Exercise pearBoot's actual route extraction with the same live chipset
+// registers used by the transaction test, not only the generic AML parser.
+impl FirmwareReads for Owner {
+    fn memory(&self, address: usize, width: usize) -> Option<u64> {
+        if width != 2 || !matches!(address, 0xfed1f144 | 0xfed1f146) { return None; }
+        Some(self.0.lock().unwrap().request(&std::format!("readw {address:#x}"), None).into())
+    }
+    fn pci(&self, _: ::acpi::PciAddress, _: u16, _: usize) -> Option<u64> { None }
+}
 
 fn register(region: &OpRegion, offset: usize, width: usize) -> Result<u64, AmlError> {
     if region.parent_device_path.as_string() != "\\_SB_" || region.base != 0xfed1f144 ||
@@ -146,6 +156,34 @@ fn q35_apic_link_batch() {
     let mut owner = Owner(Arc::new(Mutex::new(Chipset {
         socket: BufReader::new(socket), held: false, reject_second: true, published: None,
     })));
+    {
+        // Without an explicitly authorized register reader, route discovery
+        // must fail closed rather than fabricating a GSI from zeroed MMIO.
+        let denied = ReadOnlyHandler::new(None);
+        let denied_vm = Interpreter::new_discovery(denied.clone(), 2);
+        let dsdt = fs::read(env::var_os("PEAR_Q35_DSDT").unwrap()).unwrap();
+        let ssdt = fs::read(env::var_os("PEAR_Q35_SSDT").unwrap()).unwrap();
+        denied_vm.load_table(&dsdt[36..]).unwrap();
+        denied_vm.load_table(&ssdt[36..]).unwrap();
+        let root: AmlName = "\\_SB_.PCI0".parse().unwrap();
+        let mut routes = [crate::acpi::PciIntxRoute::EMPTY; 2];
+        assert!(discover_routes(&denied_vm, &denied, &[root.clone()],
+            &[(root, 0, 0)], &mut routes).is_err());
+
+        let handler = ReadOnlyHandler::new(Some(&owner));
+        let discovery = Interpreter::new_discovery(handler.clone(), 2);
+        let dsdt = fs::read(env::var_os("PEAR_Q35_DSDT").unwrap()).unwrap();
+        let ssdt = fs::read(env::var_os("PEAR_Q35_SSDT").unwrap()).unwrap();
+        discovery.load_table(&dsdt[36..]).unwrap();
+        discovery.load_table(&ssdt[36..]).unwrap();
+        let root: AmlName = "\\_SB_.PCI0".parse().unwrap();
+        let mut routes = [crate::acpi::PciIntxRoute::EMPTY; 2];
+        assert_eq!(discover_routes(&discovery, &handler, &[root.clone()],
+            &[(root, 0, 0)], &mut routes), Ok(2));
+        assert!(routes.iter().all(|route| route.gsi == 16));
+        assert!(routes.iter().any(|route| route.device == 28));
+        assert!(routes.iter().any(|route| route.device == 29));
+    }
     let mut vm = Interpreter::new_discovery(ReadOnlyHandler::new(None), 2);
     let dsdt = fs::read(env::var_os("PEAR_Q35_DSDT").unwrap()).unwrap();
     vm.load_table(&dsdt[36..]).unwrap();

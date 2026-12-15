@@ -122,6 +122,9 @@ jobs:
           PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
             --manifest-path src/pearboot/Cargo.toml \
             --target x86_64-unknown-uefi --features force-aml,vtd-remap
+          PEARBOOT_ALLOW_MISSING_KERNEL=1 cargo +nightly check --locked \
+            --manifest-path src/pearboot/Cargo.toml \
+            --target x86_64-unknown-uefi --features q35-apic-link-test
       - name: Package and inspect a UEFI ISO
         run: |
           set -euo pipefail

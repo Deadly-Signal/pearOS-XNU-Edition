@@ -822,3 +822,17 @@ argument wrapper instead of its buffer, and `Store` could not copy a
 buffer field into an operation-region field. The guest verified both
 changes in `_CRS` and in PCI configuration space, restored the original
 PIRQ bytes, and then reserved 128/128 independent APIC routes.
+
+The opt-in Q35 APIC fixture now completes the live pre-publication link
+transaction. Two EDU sources are masked, the kernel holds the complete
+old/new union, the narrow ICH9 RCBA owner programs `D29IR`/`D28IR`, an
+injected second-write failure is rolled back and verified in hardware, and a
+retry commits both revised GSIs. The full guest boot delivered interrupts on
+both committed routes and reached ext4, VirtIO MSI-X, the shell and launched
+services. Interrupt-only VT-d now matches XNU's x2APIC mode with
+`IRTA.EIME` and ECAP EIM (QEMU needs `eim=on`), accepts a one-bus IRTE source
+range only for conventional endpoints directly below validated PCIe-to-PCI
+bridges, and recycles retired IRTE indices only with the PCI provider's
+authenticated source-quiescence proof. The VT-d generic INTx regression
+passed 96 EDU registration lifetimes with live link batch restoration and
+source quiescence, exercising the fixed removal path.

@@ -259,18 +259,20 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      XNU's batch-staging helper maps a planned link change to every route
      sharing its source identity and rejects stale claims or conflicts with
      unchanged routes. Its `beginLinks` operation stages and holds that same
-     complete old/new route union under the caller's route lock. This remains
-     a host-tested boundary and does not publish the staged batch. XNU still needs
-     its own RCBA owner and a publication adapter.
+     complete old/new route union under the caller's route lock.
      A quarantined hold blocks the union but does not authorize further PIRQ
      fixture accesses.
-     The PCI scanner has host-tested helpers for atomic metadata updates and
-     Q35 RCBA identity and selector-bit validation. They do not map the
-     chipset registers or authorize a live update: full source quiescence,
-     verified AML programming and kernel reservation still need connecting.
+     An opt-in Q35 fixture connects these boundaries to a narrowly scoped
+     RCBA owner and pre-publication PCI metadata update. The full guest
+     regression observed failed-second-write rollback, a verified retry,
+     interrupt delivery on both revised GSIs, and a complete boot through
+     ext4, the shell and the launched userspace services. This fixture does
+     not authorize arbitrary chipset routing or post-publication updates.
      The resident SystemIO owner also permits exact 32-bit reads of
-     a validated, non-overlapping FADT PM timer. Other AML region and driver
-     ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only
+     a validated, non-overlapping FADT PM timer. Every other AML hardware
+     region remains denied; only the validated ICH9 PIRQ owner and the opt-in
+     Q35 APIC selector owner may write, and neither grants general chipset
+     routing authority. `vtd-remap` is an opt-in interrupt-only
      VT-d implementation. The versioned DMAR handoff carries up to eight DRHD
      domains across PCI segments, validated endpoint and IOAPIC requester
      paths, and include-all or nested PCI subtree scopes rooted at a validated
@@ -281,12 +283,18 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      kernel checks QI/IR capability, quiescent IOAPICs and inactive firmware
      translation. Remappable IOAPIC entries use directed EOI, and MSI-X entries
      verify exact requester IDs, including endpoints behind validated PCIe
-     ports. Multi-domain encoding and nonzero segments are host-tested; live
-     tests still use a single QEMU unit. Conventional PCI bridge aliases
-     and x2APIC remain unsupported. After IEC drain,
-     a released LAPIC vector is reclaimed only when its target CPU reports
-     neither pending nor in-service state. Each lifetime uses a fresh IRTE
-     index, leaving old handles invalid (256 lifetimes per domain per boot).
+     ports. A conventional endpoint directly below a validated PCIe-to-PCI
+     bridge uses an IRTE bus-range source check limited to its own bus;
+     unsupported topologies fail closed. x2APIC destinations use extended
+     interrupt mode (`IRTA.EIME` and full 32-bit destination IDs), require
+     the unit's ECAP EIM capability, and match the kernel's active APIC mode.
+     Multi-domain encoding, nonzero segments, alias ranges and extended mode
+     are host-tested; live tests use a single QEMU unit. After IEC drain, a
+     released LAPIC vector is reclaimed only when its target CPU reports
+     neither pending nor in-service state. A retired IRTE index is recycled
+     only when the PCI provider attests full source quiescence (clients
+     stopped, bus mastering disabled, MSI/MSI-X/INTx masked with config
+     readback); unproven releases leave the handle permanently invalid.
      QEMU EDU exercised 96 registration lifetimes on one reclaimed vector.
      DMA translation is deliberately disabled; this is not DMA isolation.
      QEMU verifies remapped SCI/GPE hotplug, fixed power-button delivery,

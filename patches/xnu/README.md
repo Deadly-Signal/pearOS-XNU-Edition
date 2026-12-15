@@ -41,11 +41,18 @@ The pre-publication PCI IRQ reservation and link transaction hold are in
 exercises the real XNU hold with isolated synthetic AML methods.
 The same header stages complete proposed route sets from canonical link
 identities and can hold their old/new union as one operation; it does not
-authorize writes or publish changed routes.
+by itself authorize writes or publish changed routes. The opt-in Q35 APIC
+fixture connects the hold to verified AML writes and pre-publication route
+reservation; arbitrary chipsets and post-publication changes are unsupported.
 Quarantined holds continue blocking allocations but do not authorize the
 fixture's chipset callback.
 The same opt-in test lends a thread-bound, pre-publication ICH9 PIRQ
 callback from PearPCIScan to the firmware AML fixture.
+VT-d interrupt remapping verifies exact requester IDs, validated
+PCIe-to-PCI bridge bus-range aliases, and x2APIC extended destinations when
+the unit advertises EIM. Retired IRTE indices are recycled only on the PCI
+provider's authenticated source-quiescence proof; unproven releases stay
+permanently invalid.
 Rebuild the loader, kernel and PCI provider together.
 
 The console mirror and video-console attach helpers are fork additions in

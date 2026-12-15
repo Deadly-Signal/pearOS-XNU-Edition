@@ -30,6 +30,9 @@ intx-routes = ["efi"]
 pci-irq-test = ["intx-routes"]
 # Isolated kernel AML link transaction regression, not live hardware _SRS.
 aml-link-test = ["aml-runtime", "pci-irq-test"]
+# Read the two Q35 test SSDT routing registers during read-only discovery.
+# Never enable this test-only chipset exception for production images.
+q35-apic-link-test = ["force-aml", "aml-runtime", "pci-irq-test"]
 # Opt in to the kernel fixed-event SCI service while GPE support is pending.
 fixed-sci = ["efi"]
 # Hand validated firmware AML to the kernel alongside fixed-event SCI.

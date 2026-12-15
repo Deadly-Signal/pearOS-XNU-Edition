@@ -7,7 +7,7 @@ mod core_ir;
 use alloc::boxed::Box;
 use core::{ffi::c_void, ptr::{read_volatile, write_volatile},
     sync::atomic::{fence, Ordering}};
-use core_ir::{Controller, Hardware};
+use core_ir::{Controller, Hardware, Source};
 
 struct Mmio {
     regs: *mut u8,
@@ -80,15 +80,16 @@ struct Unit { hardware: Mmio, controller: Controller }
 /// addresses. They remain owned for boot lifetime, even on a failed start.
 #[no_mangle]
 pub unsafe extern "C" fn pear_ir_start(regs: *mut u8, table: *mut [u64; 2], table_pa: u64,
-    queue: *mut [u64; 2], queue_pa: u64, status: *mut u32, status_pa: u64, width: u8) -> *mut c_void {
+    queue: *mut [u64; 2], queue_pa: u64, status: *mut u32, status_pa: u64, width: u8,
+    extended: bool) -> *mut c_void {
     if regs.is_null() || table.is_null() || queue.is_null() || status.is_null() {
         return core::ptr::null_mut();
     }
     let mut hardware = Mmio { regs, table, queue, status, cache_line: 0 };
     let version = hardware.read32(0);
     let ecap = hardware.read64(0x10);
-    super::log(&alloc::format!("VT-d VER={version:#x} ECAP={ecap:#x}"));
-    match Controller::start(&mut hardware, table_pa, queue_pa, status_pa, width) {
+    super::log(&alloc::format!("VT-d VER={version:#x} ECAP={ecap:#x} extended={extended}"));
+    match Controller::start(&mut hardware, table_pa, queue_pa, status_pa, width, extended) {
         Ok(controller) => Box::into_raw(Box::new(Unit { hardware, controller })).cast(),
         Err(e) => {
             super::log(&alloc::format!("VT-d initialization: {e:?}"));
@@ -99,10 +100,23 @@ pub unsafe extern "C" fn pear_ir_start(regs: *mut u8, table: *mut [u64; 2], tabl
 
 #[no_mangle]
 pub unsafe extern "C" fn pear_ir_program(unit: *mut c_void, index: u8, vector: u8,
-    apic: u8, sid: u16, present: bool) -> bool {
+    destination: u32, source: u16, source_type: u8, present: bool) -> bool {
     let Some(unit) = unit.cast::<Unit>().as_mut() else { return false; };
+    // Removal carries no source identity; only present entries need a
+    // validated source policy. SVT=01 checks every requester bit; SVT=10
+    // checks an inclusive bus range for a validated PCIe-to-PCI bridge alias.
+    let route = if present {
+        let source = match source_type {
+            1 => Source::Sid(source),
+            2 => Source::Bus { start: (source >> 8) as u8, end: source as u8 },
+            _ => return false,
+        };
+        Some((vector, destination, source))
+    } else {
+        None
+    };
     // No allocation or sleeping while routeLock is held.
-    unit.controller.program(&mut unit.hardware, index, present.then_some((vector, apic, sid))).is_ok()
+    unit.controller.program(&mut unit.hardware, index, route).is_ok()
 }
 
 #[no_mangle]

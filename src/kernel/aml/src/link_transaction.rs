@@ -4,7 +4,7 @@ use super::{Host, OpRegion, RegionHandler, RegionSpace, log, load_namespace, irq
 use acpi::Handler;
 use acpi::aml::{AmlError, Interpreter, namespace::AmlName, object::Object,
     pci_routing::{apply_reserved_link_plan, choose_link, plan_links, program_link,
-        LinkIrqClaim, LinkReservation, LinkTransactionOutcome}};
+        LinkAssignment, LinkIrqClaim, LinkReservation, LinkTransactionOutcome}};
 use alloc::{vec, vec::Vec};
 
 extern "C" {
@@ -12,6 +12,140 @@ extern "C" {
         after: *const LinkIrqClaim, new_count: usize) -> bool;
     fn pear_irq_link_finish(outcome: u32) -> bool;
     fn pear_aml_ich9_pirq(reg: u8, write: bool, value: *mut u8) -> bool;
+    fn pear_aml_q35_rcba(address: u64, write: bool, value: *mut u16) -> bool;
+    fn pear_irq_q35_arm() -> bool;
+}
+
+// Only Q35's two APIC PIRQ selector words are exposed to this handler.
+// XNU and the PCI provider independently gate and validate every access.
+struct Q35Rcba;
+impl Q35Rcba {
+    fn address(region: &OpRegion, offset: usize, width: usize) -> Result<u64, AmlError> {
+        if region.parent_device_path.as_string() != "\\_SB_" ||
+            region.base != 0xfed1f144 || region.length != 4 ||
+            width != 2 || !matches!(offset, 0 | 2) {
+            return Err(AmlError::HostAccessDenied);
+        }
+        Ok(region.base + offset as u64)
+    }
+
+    fn access(address: u64, write: bool, mut value: u16) -> Result<u16, AmlError> {
+        if unsafe { pear_aml_q35_rcba(address, write, &mut value) } { Ok(value) }
+        else { Err(AmlError::HostAccessDenied) }
+    }
+}
+
+impl RegionHandler for Q35Rcba {
+    fn read(&self, region: &OpRegion, offset: usize, width: usize) -> Result<u64, AmlError> {
+        Self::access(Self::address(region, offset, width)?, false, 0).map(u64::from)
+    }
+
+    fn write(&self, region: &OpRegion, offset: usize, width: usize, value: u64) -> Result<(), AmlError> {
+        let value = u16::try_from(value).map_err(|_| AmlError::HostAccessDenied)?;
+        let address = Self::address(region, offset, width)?;
+        let old = Self::access(address, false, 0)?;
+        // Only the INTA selector belongs to this transaction. Other pins in
+        // the same word may belong to unrelated devices.
+        if (old ^ value) & !7 != 0 { return Err(AmlError::HostAccessDenied); }
+        Self::access(address, true, value)?;
+        Ok(())
+    }
+}
+
+#[repr(C)]
+pub(crate) struct LinkChange {
+    source: [u8; 68],
+    before: LinkIrqClaim,
+    after: LinkIrqClaim,
+}
+
+// The platform already owns the full old/new batch, including unchanged
+// sources. This adapter records the interpreter outcome without releasing it.
+struct StagedReservation(Option<LinkTransactionOutcome>);
+impl LinkReservation for StagedReservation {
+    fn begin(&mut self, _: &[LinkIrqClaim], _: &[LinkIrqClaim]) -> Result<(), AmlError> { Ok(()) }
+    fn finish(&mut self, outcome: LinkTransactionOutcome) -> Result<(), AmlError> {
+        self.0 = Some(outcome);
+        Ok(())
+    }
+}
+
+// Return 0 for verified commit, 1 for verified rollback/no writes, and 2
+// when the platform must keep the entire old/new union quarantined.
+#[no_mangle]
+pub unsafe extern "C" fn pear_vm_q35_update(data: *const u8, len: usize,
+    sources: *const u8, count: usize, before: *const LinkIrqClaim,
+    after: *const LinkIrqClaim, changes: *const LinkChange, change_count: usize) -> u32
+{
+    if data.is_null() || sources.is_null() || before.is_null() || after.is_null() ||
+        changes.is_null() || len == 0 || len > 16 * 1024 * 1024 ||
+        count == 0 || count > 256 || change_count == 0 || change_count > 64 { return 1; }
+    let mut outcome = 1;
+    let result = (|| -> Result<(), AmlError> {
+        let host = Host::default();
+        let mut vm = load_namespace(core::slice::from_raw_parts(data, len), &host)?;
+        vm.install_region_handler(RegionSpace::SystemMemory, Q35Rcba);
+        vm.evaluate_if_present("\\_PIC".parse()?, vec![Object::Integer(1).wrap()])?;
+        host.aml_checkpoint()?;
+        let sources = core::slice::from_raw_parts(sources, count * 68);
+        let before = core::slice::from_raw_parts(before, count);
+        let after = core::slice::from_raw_parts(after, count);
+        let changes = core::slice::from_raw_parts(changes, change_count);
+        let mut verified = vec![0; count];
+        verify_claims(&vm, &host, sources, before, &mut verified)?;
+        if verified.iter().any(|v| *v != 1) { return Err(AmlError::PrtInvalidGsi); }
+        let mut plan = Vec::new();
+        for change in changes {
+            let record = &change.source;
+            let end = record[..64].iter().position(|b| *b == 0).ok_or(AmlError::PrtInvalidSource)?;
+            if end == 0 || record[end..64].iter().any(|b| *b != 0) ||
+                record[64..] != [0, 0, 0, 0] { return Err(AmlError::PrtInvalidSource); }
+            let path = core::str::from_utf8(&record[..end]).map_err(|_| AmlError::PrtInvalidSource)?;
+            let link: AmlName = path.parse()?;
+            if !link.is_absolute() || !link.is_normal() || link.as_string() != path {
+                return Err(AmlError::PrtInvalidSource);
+            }
+            let old = choose_link(&vm, &link, |irq|
+                (LinkIrqClaim::from(irq) == change.before).then_some(0))?;
+            let new = choose_link(&vm, &link, |irq|
+                (LinkIrqClaim::from(irq) == change.after).then_some(0))?;
+            plan.push(LinkAssignment { link, before: old, after: new });
+        }
+        host.aml_checkpoint()?;
+        if !pear_irq_q35_arm() { return Err(AmlError::HostAccessDenied); }
+        let mut owner = StagedReservation(None);
+        let applied = apply_reserved_link_plan(&mut vm, &plan, &mut owner);
+        // Once _SRS can have executed, missing or failed verification is
+        // never interpreted as a clean rollback.
+        outcome = match owner.0 {
+            Some(LinkTransactionOutcome::Committed) => 0,
+            Some(LinkTransactionOutcome::RolledBack) => 1,
+            _ => 2,
+        };
+        if outcome == 2 { return Err(AmlError::LinkRestoreFailed); }
+        let expected = if outcome == 0 { after } else { before };
+        verified.fill(0);
+        if verify_claims(&vm, &host, sources, expected, &mut verified).is_err() ||
+            verified.iter().any(|v| *v != 1) || host.aml_checkpoint().is_err() {
+            // A batch-wide mismatch can be discovered only after the final
+            // _SRS. Restore every changed link while the union remains held.
+            let mut restored = outcome == 0;
+            if restored {
+                for item in plan.iter().rev() {
+                    restored &= program_link(&mut vm, &item.link, item.before.irq).as_ref()
+                        .is_ok_and(|irq| *irq == item.before);
+                }
+                verified.fill(0);
+                restored &= verify_claims(&vm, &host, sources, before, &mut verified).is_ok() &&
+                    verified.iter().all(|v| *v == 1) && host.aml_checkpoint().is_ok();
+            }
+            outcome = if restored { 1 } else { 2 };
+            return Err(AmlError::LinkRestoreFailed);
+        }
+        applied
+    })();
+    if let Err(e) = result { log(&alloc::format!("Q35 link update: {e:?}")); }
+    outcome
 }
 
 struct Ich9Pirq(AmlName);

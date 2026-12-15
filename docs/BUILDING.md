@@ -282,11 +282,17 @@ PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd.efi" \
     ./scripts/test-darwin-shell-qemu.sh --vtd --pci-only --root-source aml
 ```
 
-Both runners add QEMU's `intel-iommu,intremap=on,dma-translation=off`.
-The first checks real remapped SCI delivery; the second requires remappable
-MSI-X messages and VirtIO queue completions. To exercise vector retirement
-and reclamation with 96 separate EDU interrupt registrations, build the
-optional test kext and loader:
+Both runners add QEMU's
+`intel-iommu,intremap=on,dma-translation=off,eim=on`; `eim=on` is required
+because XNU enables x2APIC under the emulated VMM, and the IRTE/IRTA mode
+must match. The first checks real remapped SCI delivery; the second requires
+remappable MSI-X messages and VirtIO queue completions. The kernel enables
+extended interrupt mode when its local APIC is x2APIC, requiring ECAP EIM;
+validated PCIe-to-PCI bridge aliases use a one-bus IRTE source range.
+Retired IRTE indices are recycled only after authenticated PCI source
+quiescence; an unproven release keeps the handle permanently invalid. To
+exercise vector retirement and reclamation with 96 separate EDU interrupt
+registrations, build the optional test kext and loader:
 
 ```sh
 ./scripts/build-kexts.sh --only PearPCIIRQTest
@@ -306,6 +312,26 @@ Keep VirtIO on MSI-X for this test so EDU releases its own route. The
 versioned firmware handoff supports multiple domains; QEMU still tests a
 single live unit. This does not enable DMA translation or claim physical
 platform support.
+
+For the separate Q35 APIC link transaction regression, compile the EDU test
+kext and use an EFI built with the guest APIC-link transaction support and
+forced AML discovery:
+
+```sh
+./scripts/build-kexts.sh --only PearPCIIRQTest
+PEARBOOT_FEATURES=q35-apic-link-test ./scripts/build-pearboot.sh \
+    --output build/pearboot/pearboot-apic-link-test.efi
+PEARBOOT_EFI="$PWD/build/pearboot/pearboot-apic-link-test.efi" \
+    ./scripts/test-darwin-shell-qemu.sh --apic-link-fixture --pci-only --root-source aml
+```
+
+This mode requires `iasl`, injects `tests/qemu/q35-apic-links.asl` and adds
+two EDU devices at 00:1c.0 and 00:1d.0. The SSDT replaces the APIC `_PRT`,
+so VirtIO must use MSI-X. The test requires the committed routes to be GSI 18
+and 17 respectively, a verified failed-batch rollback, and both EDU interrupt
+lifetime tests to complete. The dedicated EFI embeds the required
+`pear_q35_apic_link_test=1` and `pear_q35_link_inject=1` boot arguments. It is
+an emulated test topology, not a firmware table for real hardware.
 
 The forced-AML regression can additionally inject self-checking ACPI tables
 with `--aml-fixtures` to exercise the real firmware catalog and definition

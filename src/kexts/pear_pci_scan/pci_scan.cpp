@@ -21,6 +21,13 @@
 #include <stdint.h>
 #endif
 
+#include "ich9_rcba_policy.h"
+#include "../../../xnu/iokit/Kernel/PearPciIrqReservation.h"
+
+#ifndef PEAR_PCI_HOST_TEST
+extern "C" boolean_t PE_parse_boot_argn(const char *, void *, int);
+#endif
+
 #define super IOService
 
 class PearPCIScan : public IOService {
@@ -38,7 +45,10 @@ class PearPCIDevice : public IOService {
 	uint8_t fDevice;
 	uint8_t fFunction;
 	uint16_t fRequesterAncestors[256];
-	bool fExactRequester;
+	uint16_t fSource;
+	uint8_t fSourceType;
+	bool fRequesterValid;
+	uint8_t fMsiCap;
 	uint8_t fMsixCap;
 	uint8_t fTableIndex;
 	uint16_t fVectorCount;
@@ -48,6 +58,7 @@ class PearPCIDevice : public IOService {
 	IOMemoryMap *fTableMap;
 	IOMemoryMap *fIntxMap;
 	IOService *fFilterOwner;
+	bool fSourceQuiesceAttested;
 	IOReturn setINTxFilter(IOService *owner, const void *request, bool enable);
 	IOReturn setMSIX(bool enable);
 	IOReturn setINTx(bool enable, uintptr_t index, uintptr_t offset);
@@ -59,11 +70,15 @@ public:
 	    void *param3, void *param4) override;
 	void setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function);
 	bool quiesce();
-	void setRequester(bool exact, const uint16_t *ancestors)
+	void setRequester(bool valid, uint16_t source, uint8_t sourceType,
+	    const uint16_t *ancestors)
 	{
-		fExactRequester = exact;
+		fRequesterValid = valid;
+		fSource = source;
+		fSourceType = sourceType;
 		memcpy(fRequesterAncestors, ancestors, sizeof(fRequesterAncestors));
 	}
+	void setMSIResource(uint8_t cap) { fMsiCap = cap; }
 	void setMSIXResource(uint8_t cap, uint8_t index, uint32_t offset, uint16_t count)
 	{
 		fMsixCap = cap;
@@ -156,7 +171,10 @@ struct PciInterruptInfo {
 	uint64_t msixTableHostAddress;
 	uint64_t msixPbaHostAddress;
 	uint16_t requesterAncestors[256];
+	uint16_t source;
+	uint8_t sourceType;
 	bool exactRequester;
+	bool requesterValid;
 };
 
 static PciRootResource gRootResources[64];
@@ -184,7 +202,7 @@ struct PciRouteAssignment {
 // metadata and does not program hardware or reserve interrupts.
 static bool
 pci_update_intx_routes(const PciRouteAssignment *before,
-    const PciRouteAssignment *after, unsigned count)
+    const PciRouteAssignment *after, unsigned count, bool apply = true)
 {
 	if (!before || !after || !gIntxProvenanceValid || !count || count != gIntxCount ||
 	    count > sizeof(gIntxRoutes) / sizeof(gIntxRoutes[0])) return false;
@@ -206,6 +224,7 @@ pci_update_intx_routes(const PciRouteAssignment *before,
 				return false;
 		}
 	}
+	if (!apply) return true;
 	for (unsigned i = 0; i < count; ++i) {
 		gIntxRoutes[i].gsi = after[i].gsi;
 		gIntxRoutes[i].flags = (uint8_t)after[i].flags;
@@ -452,11 +471,15 @@ PearPCIDevice::setLocation(uint16_t segment, uint8_t bus, uint8_t device, uint8_
 	fBus = bus;
 	fDevice = device;
 	fFunction = function;
-	fExactRequester = false;
+	fRequesterValid = false;
+	fSource = 0xffff;
+	fSourceType = 0;
+	fMsiCap = 0;
 	fMsixCap = 0;
 	fTableMap = NULL;
 	fIntxMap = NULL;
 	fFilterOwner = NULL;
+	fSourceQuiesceAttested = false;
 }
 
 // The provider owns entry zero for one serialized completion stream per
@@ -476,11 +499,15 @@ PearPCIDevice::setMSIX(bool enable)
 		return kIOReturnBusy;
 	}
 	struct {
-		uint32_t segment, requester, address, data;
+		uint32_t segment, requester;
+		uint16_t source;
+		uint8_t sourceType, reserved;
+		uint32_t address, data;
 		const uint16_t *ancestors;
 	} message = {
-	    fSegment, fExactRequester ? ((uint32_t)fBus << 8) | ((uint32_t)fDevice << 3) | fFunction : UINT32_MAX,
-	    0, 0, fRequesterAncestors};
+	    fSegment,
+	    fRequesterValid ? ((uint32_t)fBus << 8) | ((uint32_t)fDevice << 3) | fFunction : UINT32_MAX,
+	    fSource, fSourceType, 0, 0, 0, fRequesterAncestors};
 	if (enable) {
 		fTableMap = mapDeviceMemoryWithIndex(fTableIndex, kIOMapInhibitCache);
 		if (!fTableMap || !fTableMap->getVirtualAddress() ||
@@ -513,7 +540,8 @@ PearPCIDevice::setMSIX(bool enable)
 	if (!enable || !ok) {
 		table[3] = 1;
 		(void)table[3];
-		platform->callPlatformFunction("PearReleaseMSI", false, this, &fVector, NULL, NULL);
+		platform->callPlatformFunction("PearReleaseMSI", false, this, &fVector,
+		    fSourceQuiesceAttested ? PEAR_PCI_QUIESCE_PROOF : NULL, NULL);
 		fTableMap->release();
 		fTableMap = NULL;
 	} else {
@@ -568,10 +596,18 @@ PearPCIDevice::setINTx(bool enable, uintptr_t index, uintptr_t offset)
 			fIntxMap = NULL;
 		}
 	} else {
-		result = platform->callPlatformFunction("PearReleaseINTx", false, this, &fVector, NULL, NULL);
-		if (result == kIOReturnSuccess) {
-			fIntxMap->release();
-			fIntxMap = NULL;
+		const uint16_t actual = (uint16_t)pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 4);
+		const uint8_t pin = (uint8_t)(pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 0x3c) >> 8);
+		const bool masked = !pin || (pin <= 4 && (actual & (1U << 10)));
+		if (!masked) {
+			result = kIOReturnIOError;
+		} else {
+			result = platform->callPlatformFunction("PearReleaseINTx", false, this, &fVector,
+			    fSourceQuiesceAttested ? PEAR_PCI_QUIESCE_PROOF : NULL, NULL);
+			if (result == kIOReturnSuccess) {
+				fIntxMap->release();
+				fIntxMap = NULL;
+			}
 		}
 	}
 	IOLockUnlock(gPciConfigLock);
@@ -628,8 +664,16 @@ PearPCIDevice::setINTxFilter(IOService *owner, const void *arg, bool enable)
 			} else owner->release();
 		}
 	} else {
-		result = platform->callPlatformFunction("PearReleaseINTx", false, this, &fVector, NULL, NULL);
-		if (result == kIOReturnSuccess) fFilterOwner = NULL;
+		const uint16_t actual = (uint16_t)pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 4);
+		const uint8_t pin = (uint8_t)(pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 0x3c) >> 8);
+		const bool masked = !pin || (pin <= 4 && (actual & (1U << 10)));
+		if (!masked) {
+			result = kIOReturnIOError;
+		} else {
+			result = platform->callPlatformFunction("PearReleaseINTx", false, this, &fVector,
+			    fSourceQuiesceAttested ? PEAR_PCI_QUIESCE_PROOF : NULL, NULL);
+			if (result == kIOReturnSuccess) fFilterOwner = NULL;
+		}
 	}
 	IOLockUnlock(gPciConfigLock);
 	if (!enable && result == kIOReturnSuccess) owner->release();
@@ -751,22 +795,29 @@ pci_bar_contains_msix_region(const PciBarInfo *bars, uint32_t barCount,
 	return true;
 }
 
-// A PCIe endpoint behind only PCIe root/downstream/upstream ports has
-// its own requester ID. A conventional PCI bridge may alias it; reject
-// rather than weakening the remapper source validation.
 static uint8_t
-pci_express_type(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function)
+pci_express_type(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function,
+    bool *valid = nullptr)
 {
+	if (valid) *valid = true;
 	if (!(pci_read(segment, bus, device, function, 4) & (1U << 20))) return 0xff;
 	uint8_t ptr = pci_read(segment, bus, device, function, 0x34);
 	bool seen[64] = {};
 	uint8_t type = 0xff;
 	while (ptr) {
-		if (ptr < 0x40 || (ptr & 3) || seen[ptr >> 2]) return 0xff;
+		// Malformed, cyclic or duplicate PCIe capabilities must not look
+		// like a conventional function with no capability list.
+		if (ptr < 0x40 || (ptr & 3) || seen[ptr >> 2]) {
+			if (valid) *valid = false;
+			return 0xff;
+		}
 		seen[ptr >> 2] = true;
 		uint32_t cap = pci_read(segment, bus, device, function, ptr);
 		if ((cap & 0xff) == 0x10) {
-			if (type != 0xff || !(cap & (0xfU << 16))) return 0xff;
+			if (type != 0xff || !(cap & (0xfU << 16))) {
+				if (valid) *valid = false;
+				return 0xff;
+			}
 			type = (cap >> 20) & 0xf;
 		}
 		ptr = (cap >> 8) & 0xff;
@@ -774,23 +825,69 @@ pci_express_type(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function
 	return type;
 }
 
+// A PCIe endpoint behind only PCIe root/downstream/upstream ports has its
+// own requester ID. A conventional endpoint directly below a PCIe-to-PCI
+// bridge is aliased by that bridge: VT-d can verify only its bus, so accept
+// exactly the endpoint's own bus and nothing wider. Any other topology fails
+// closed rather than weakening source validation.
 static void
 pci_requester_path(PciInterruptInfo &info, uint16_t segment, uint8_t bus,
     uint8_t device, uint8_t function, const BridgeParent *parents, uint8_t firstBus = 0)
 {
 	memset(info.requesterAncestors, 0xff, sizeof(info.requesterAncestors));
-	info.exactRequester = bus == firstBus;
-	if (bus == firstBus) return;
-	if (pci_express_type(segment, bus, device, function) > 1) return;
-	while (bus != firstBus) {
-		const auto &parent = parents[bus];
-		if (!parent.valid || parent.bus >= bus || parent.bus < firstBus) return;
-		const auto type = pci_express_type(segment, parent.bus, parent.device, parent.function);
-		if (parent.bus == firstBus ? type != 4 : (type != 5 && type != 6)) return;
-		info.requesterAncestors[parent.bus] = (parent.bus << 8) | (parent.device << 3) | parent.function;
-		bus = parent.bus;
+	info.source = 0xffff;
+	info.sourceType = 0;
+	info.exactRequester = false;
+	info.requesterValid = false;
+	const uint16_t endpoint = (uint16_t)((uint16_t)bus << 8) |
+	    (uint16_t)((uint16_t)device << 3) | function;
+	if (bus == firstBus) {
+		info.source = endpoint;
+		info.sourceType = 1;
+		info.exactRequester = true;
+		info.requesterValid = true;
+		return;
 	}
-	info.exactRequester = true;
+	bool endpointValid = false;
+	const uint8_t endpointType = pci_express_type(segment, bus, device, function,
+	    &endpointValid);
+	if (!endpointValid) return;
+	bool alias = false;
+	uint8_t cursor = bus;
+	while (cursor != firstBus) {
+		const auto &parent = parents[cursor];
+		if (!parent.valid || parent.bus >= cursor || parent.bus < firstBus) return;
+		bool parentValid = false;
+		const auto type = pci_express_type(segment, parent.bus, parent.device,
+		    parent.function, &parentValid);
+		if (!parentValid) return;
+		if (type == 7 && endpointType == 0xff && cursor == bus) {
+			alias = true;
+		} else if (parent.bus == firstBus ? type != 4 : (type != 5 && type != 6)) {
+			return;
+		}
+		info.requesterAncestors[parent.bus] =
+		    (uint16_t)((uint16_t)parent.bus << 8) |
+		    (uint16_t)((uint16_t)parent.device << 3) | parent.function;
+		cursor = parent.bus;
+	}
+	info.requesterValid = true;
+	if (alias) {
+		// The bridge may alias any function on its secondary bus to that
+		// bus number. Keep the range exactly one bus wide.
+		info.sourceType = 2;
+		info.source = (uint16_t)((uint16_t)bus << 8) | bus;
+	} else if (endpointType == 0 || endpointType == 1) {
+		info.source = endpoint;
+		info.sourceType = 1;
+		info.exactRequester = true;
+	} else {
+		// A conventional endpoint below PCIe ports, or a malformed
+		// endpoint type, has no provable requester identity.
+		info.requesterValid = false;
+		info.source = 0xffff;
+		info.sourceType = 0;
+	}
 }
 
 static PciInterruptInfo
@@ -1189,6 +1286,103 @@ pci_ich9_pirq(uint8_t reg, bool write, uint8_t *value)
 	return owned;
 }
 
+// The platform lends this callback only during a synchronous pre-publication
+// transaction. It independently verifies the chipset and enabled RCBA on
+// every access; the platform remains responsible for the route hold and
+// complete source quiescence before granting write authority.
+static bool
+pci_q35_rcba(uint64_t address, bool write, uint16_t *value)
+{
+	if (!value || !gPciConfigLock) return false;
+	IOLockLock(gPciConfigLock);
+	const uint32_t host = pci_read_unlocked(0, 0, 0, 0, 0);
+	const uint32_t lpc = pci_read_unlocked(0, 0, 31, 0, 0);
+	const uint32_t rcba = pci_read_unlocked(0, 0, 31, 0, 0xf0);
+	uint64_t base = 0;
+	bool ok = PearIch9RcbaPolicy::validBase(host, lpc, rcba, &base) &&
+	    address >= base && address - base <= UINT32_MAX &&
+	    PearIch9RcbaPolicy::registerOffset((uint32_t)(address - base));
+	IODeviceMemory *descriptor = ok ? IODeviceMemory::withRange(base, 0x4000) : nullptr;
+	IOMemoryMap *mapping = descriptor ? descriptor->map(kIOMapInhibitCache) : nullptr;
+	if (!mapping || mapping->getLength() < 0x4000 || !mapping->getVirtualAddress()) ok = false;
+	if (ok) {
+		// Refuse a mapping if configuration changed while it was established.
+		ok = pci_read_unlocked(0, 0, 0, 0, 0) == host &&
+		    pci_read_unlocked(0, 0, 31, 0, 0) == lpc &&
+		    pci_read_unlocked(0, 0, 31, 0, 0xf0) == rcba;
+	}
+	if (ok) {
+		const auto offset = (uint32_t)(address - base);
+		auto *reg = reinterpret_cast<volatile uint16_t *>(mapping->getVirtualAddress() + offset);
+		const uint16_t old = *reg;
+		if (!write) *value = old;
+		else if (!PearIch9RcbaPolicy::writeAllowed(offset, old, *value, true)) ok = false;
+		else {
+			*reg = *value;
+			ok = *reg == *value;
+		}
+	}
+	if (mapping) mapping->release();
+	if (descriptor) descriptor->release();
+	IOLockUnlock(gPciConfigLock);
+	return ok;
+}
+
+// This test-only SSDT names exactly two writable APIC links. Never infer
+// writable routing from an arbitrary firmware path or enable it implicitly.
+static bool
+pci_update_q35_fixture(IOService *platform)
+{
+	if (!platform || !gCompleteIrqPreflight || !gIntxProvenanceValid || !gIntxCount)
+		return false;
+	// The scanner calls into the AML interpreter synchronously. Keep the
+	// complete route snapshots off the small kernel thread stack.
+	struct Workspace {
+		PearPciLinkChange changes[2];
+		PearPciIrqRequest routes[256];
+		PciRouteAssignment before[256], after[256];
+	};
+	struct OwnedWorkspace {
+		Workspace *p;
+		~OwnedWorkspace() { if (p) IOFree(p, sizeof(*p)); }
+	} workspace = {static_cast<Workspace *>(IOMallocZero(sizeof(Workspace)))};
+	if (!workspace.p) return false;
+	const char *names[2] = {"\\_SB_.AL29", "\\_SB_.AL28"};
+	auto *changes = workspace.p->changes;
+	auto *routes = workspace.p->routes;
+	auto *before = workspace.p->before;
+	auto *after = workspace.p->after;
+	bool found[2] = {};
+	for (unsigned i = 0; i < gIntxCount; ++i) {
+		const auto &route = gIntxRoutes[i];
+		before[i] = after[i] = {route.gsi, route.flags};
+		routes[i] = {route.gsi, route.flags};
+		for (unsigned j = 0; j < 2; ++j) {
+			if (strcmp(route.link, names[j])) continue;
+			if (route.sourceIndex != 0 || route.gsi != 16 || route.flags > 7 ||
+			    !(route.flags & 1)) return false;
+			if (!found[j]) {
+				memcpy(changes[j].source, route.link, sizeof(route.link));
+				changes[j].before = routes[i];
+				changes[j].after = {17 + j, route.flags};
+				found[j] = true;
+			} else if (changes[j].before.flags != route.flags) return false;
+			after[i] = {17 + j, route.flags};
+		}
+	}
+	if (!found[0] || !found[1] || !pci_update_intx_routes(before, after, gIntxCount, false))
+		return false;
+	PearPciLinkUpdate request = {routes, gIntxCount, changes, 2, true, pci_q35_rcba};
+	if (platform->callPlatformFunction("PearUpdatePCILinks", false, &request,
+	    nullptr, nullptr, nullptr) != kIOReturnSuccess) return false;
+	for (unsigned i = 0; i < gIntxCount; ++i)
+		if (routes[i].gsi != after[i].gsi || routes[i].flags != after[i].flags)
+			return false;
+	// No nubs or other scanner readers exist yet. The dry run above makes
+	// this non-failing unless the platform violated its synchronous contract.
+	return pci_update_intx_routes(before, after, gIntxCount);
+}
+
 // Publish only routes accepted by the shared kernel IRQ allocator. Keep
 // rejected entries in the table: a denied exact match must never swizzle
 // into a different route. The synchronous batch completes before matching.
@@ -1344,7 +1538,8 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 		return false;
 	}
 	nub->setLocation(segment, bus, device, function);
-	nub->setRequester(interruptInfo->exactRequester, interruptInfo->requesterAncestors);
+	nub->setRequester(interruptInfo->requesterValid, interruptInfo->source,
+	    interruptInfo->sourceType, interruptInfo->requesterAncestors);
 
 	const uint16_t vendor = (uint16_t)id;
 	const uint16_t product = (uint16_t)(id >> 16);
@@ -1385,6 +1580,7 @@ pci_publish_device(uint16_t segment, uint8_t bus, uint8_t device, uint8_t functi
 		    (unsigned)interruptInfo->pin, (unsigned)route->gsi, (unsigned)route->flags);
 	}
 	if (interruptInfo->msiOffset != 0) {
+		nub->setMSIResource(interruptInfo->msiOffset);
 		propertiesSet = propertiesSet &&
 		    nub->setProperty("pci-msi-capability-offset",
 		        interruptInfo->msiOffset, 8);
@@ -1688,7 +1884,19 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 		return KERN_RESOURCE_SHORTAGE;
 	}
 	pci_map_ecam();
-	if (gIntxCount) pci_reserve_intx_routes(pci_scan_roots(true));
+	unsigned q35Fixture = 0;
+#ifndef PEAR_PCI_HOST_TEST
+	PE_parse_boot_argn("pear_q35_apic_link_test", &q35Fixture, sizeof(q35Fixture));
+#endif
+	if (gIntxCount) {
+		bool quiescent = pci_scan_roots(true);
+		if (q35Fixture) {
+			if (!quiescent || !pci_update_q35_fixture(IOService::getPlatform())) {
+				printf("pearos-pci: Q35 link transaction failed; PCI sources remain masked\n");
+				return KERN_FAILURE;
+			}
+		} else pci_reserve_intx_routes(quiescent);
+	} else if (q35Fixture) return KERN_FAILURE;
 	(void)pci_scan_roots(false);
 #ifndef PEAR_PCI_HOST_TEST
 	IOService *platform = IOService::getPlatform();

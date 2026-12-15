@@ -133,6 +133,15 @@ jobs:
               ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml --timeout 240
           fi
 
+      - name: Exercise live Q35 APIC link transaction
+        if: steps.userland.outputs.available == 'true'
+        run: |
+          ./scripts/build-kexts.sh --only PearPCIIRQTest
+          PEARBOOT_FEATURES=q35-apic-link-test ./scripts/build-pearboot.sh \
+            --output build/pearboot/pearboot-apic-link-test.efi
+          PEARBOOT_EFI="$PWD/build/pearboot/pearboot-apic-link-test.efi" \
+            ./scripts/test-darwin-shell-qemu.sh --apic-link-fixture --pci-only --root-source aml --timeout 240
+
       - name: Upload bootable ISO
         uses: actions/upload-artifact@v4
         with:

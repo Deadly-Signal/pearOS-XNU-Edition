@@ -44,7 +44,13 @@ const FSB_FREQUENCY: u64 = 100_000_000;
 /// framebuffer; with no such framebuffer, serial and the VirtIO GPU remain.
 /// pear_ps2_keyboard=1 enables the independent PC console keyboard when
 /// firmware ACPI advertises an i8042 controller.
-const CMDLINE: &[u8] = if cfg!(feature = "aml-link-test") {
+const CMDLINE: &[u8] = if cfg!(feature = "q35-apic-link-test") {
+    if PEARBOOT_RAMDISK.is_empty() {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_q35_apic_link_test=1 pear_q35_link_inject=1"
+    } else {
+        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_q35_apic_link_test=1 pear_q35_link_inject=1 pear_root_ext4=1 rd=md0"
+    }
+} else if cfg!(feature = "aml-link-test") {
     if PEARBOOT_RAMDISK.is_empty() {
         b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_aml_link_test=1"
     } else {
@@ -228,20 +234,33 @@ fn rdtsc() -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
-/// Read the local APIC timer current count from its MMIO page.
+/// How the boot loader can reach the local APIC timer registers.
+#[derive(Clone, Copy)]
+enum ApicAccess {
+    /// Legacy xAPIC MMIO page.
+    Mmio(u64),
+    /// xAPIC already transitioned to x2APIC MSRs.
+    X2Apic,
+}
+
+/// Read the local APIC timer current count.
 ///
 /// QEMU (and most hypervisors) run the APIC timer off the local APIC bus clock,
 /// which for QEMU counts nanoseconds, not the 100 MHz `FSBFrequency` the
 /// firmware reports. Measuring LAPIC ticks the same way the TSC is measured
 /// keeps XNU's `rtc_lapic_set_timer()` deadlines honest when no time-stamp
-/// deadline timer is available. The page is mapped by the `AllocateAddress`
-/// call in `try_load()` before `measure_apic_stall()` runs; `apic_base` is the
-/// `IA32_APIC_BASE` address.
-fn apic_timer_count(apic_base: u64) -> u32 {
-    let ptr = (apic_base & !0xfff) as *const u32;
-    // LAPIC timer current count lives at offset 0x390 and counts down.
-    // SAFETY: the caller mapped the APIC page read/write before calling.
-    unsafe { core::ptr::read_volatile(ptr.byte_add(0x390)) }
+/// deadline timer is available.
+fn apic_timer_count(access: ApicAccess) -> u32 {
+    match access {
+        // LAPIC timer current count lives at offset 0x390 and counts down.
+        ApicAccess::Mmio(base) => {
+            let ptr = (base & !0xfff) as *const u32;
+            // SAFETY: the caller mapped the APIC page read/write before calling.
+            unsafe { core::ptr::read_volatile(ptr.byte_add(0x390)) }
+        }
+        // x2APIC timer current count is MSR 0x839.
+        ApicAccess::X2Apic => rdmsr(0x800 + 0x39) as u32,
+    }
 }
 
 fn rdmsr(msr: u32) -> u64 {
@@ -266,18 +285,19 @@ fn wrmsr(msr: u32, value: u64) {
 }
 
 /// Enable the local APIC MMIO page (in case the firmware left it remapped or
-/// disabled) and return its base address.
-fn enable_apic() -> Option<u64> {
+/// disabled) and return how its timer can be reached. Preserve an x2APIC mode
+/// already selected by firmware instead of rejecting the platform; the kernel
+/// uses its MSR path for every subsequent APIC access in that mode.
+fn enable_apic() -> Option<ApicAccess> {
     const IA32_APIC_BASE: u32 = 0x1b;
     let mut base = rdmsr(IA32_APIC_BASE);
-    // Bit 11 = global enable, bit 10 = x2APIC. Prefer xAPIC MMIO: the timer
-    // registers are the same numbers but reachable by pointer.
+    // Bit 11 = global enable, bit 10 = x2APIC.
     base |= 1 << 11;
-    if base & (1 << 10) != 0 {
-        return None;
-    }
     wrmsr(IA32_APIC_BASE, base);
-    Some(base & 0x0000_0000_ffff_f000)
+    if base & (1 << 10) != 0 {
+        return Some(ApicAccess::X2Apic);
+    }
+    Some(ApicAccess::Mmio(base & 0x0000_0000_ffff_f000))
 }
 
 /// Measure the elevated APIC bus clock in Hz over `stall_us`.
@@ -286,27 +306,40 @@ fn enable_apic() -> Option<u64> {
 /// sampling it against a firmware stall gives its wall-clock rate without
 /// needing an interrupt. Returns `None` if the timer does not move, which is
 /// the case when the firmware already programmed and masked it.
-fn measure_apic_stall(bs: &mut efi::BootServices, apic_base: u64, stall_us: usize) -> Option<u64> {
-    let ptr = (apic_base & !0xfff) as *mut u32;
-    // SAFETY: the APIC page is mapped and writable; offsets are the
-    // architectural LAPIC timer register addresses.
-    unsafe {
-        // Divide configuration = divide by 1 (0xb) so counts are bus counts.
-        core::ptr::write_volatile(ptr.byte_add(0x3e0), 0xb);
-        // One-shot, masked: no interrupt, we only poll the count.
-        core::ptr::write_volatile(ptr.byte_add(0x320), (1 << 16) | (1 << 17));
-        // Largest possible start count (0 means "no timer").
-        core::ptr::write_volatile(ptr.byte_add(0x380), 0xffff_ffff);
+fn measure_apic_stall(bs: &mut efi::BootServices, access: ApicAccess, stall_us: usize) -> Option<u64> {
+    match access {
+        ApicAccess::Mmio(base) => {
+            let ptr = (base & !0xfff) as *mut u32;
+            // SAFETY: the APIC page is mapped and writable; offsets are the
+            // architectural LAPIC timer register addresses.
+            unsafe {
+                // Divide configuration = divide by 1 (0xb) so counts are bus counts.
+                core::ptr::write_volatile(ptr.byte_add(0x3e0), 0xb);
+                // One-shot, masked: no interrupt, we only poll the count.
+                core::ptr::write_volatile(ptr.byte_add(0x320), (1 << 16) | (1 << 17));
+                // Largest possible start count (0 means "no timer").
+                core::ptr::write_volatile(ptr.byte_add(0x380), 0xffff_ffff);
+            }
+        }
+        ApicAccess::X2Apic => {
+            // MSR 0x83e divide configuration, 0x832 LVT timer, 0x838 initial.
+            wrmsr(0x800 + 0x3e, 0xb);
+            wrmsr(0x800 + 0x32, (1 << 16) | (1 << 17));
+            wrmsr(0x800 + 0x38, 0xffff_ffff);
+        }
     }
-    let first = apic_timer_count(apic_base);
+    let first = apic_timer_count(access);
     if is_error((bs.stall)(stall_us)) {
         return None;
     }
-    let last = apic_timer_count(apic_base);
+    let last = apic_timer_count(access);
     // Stop the timer so it does not expire later.
-    // SAFETY: as above.
-    unsafe {
-        core::ptr::write_volatile(ptr.byte_add(0x380), 0);
+    match access {
+        // SAFETY: as above.
+        ApicAccess::Mmio(base) => unsafe {
+            core::ptr::write_volatile(((base & !0xfff) as *mut u32).byte_add(0x380), 0);
+        },
+        ApicAccess::X2Apic => wrmsr(0x800 + 0x38, 0),
     }
     let ticks = first.wrapping_sub(last) as u64;
     if ticks == 0 {
@@ -794,10 +827,10 @@ fn measure_tsc(console: &Console, bs: &mut efi::BootServices) -> Option<u64> {
 /// necessarily report a value that matches the emulated APIC clock.
 fn measure_bus(console: &Console, bs: &mut efi::BootServices) -> Option<u64> {
     use pearboot_core::clock::{consensus, CLOCK_SAMPLE_US};
-    let apic_base = enable_apic()?;
+    let apic = enable_apic()?;
     let mut samples = [None; CLOCK_SAMPLES];
     for sample in samples.iter_mut() {
-        *sample = measure_apic_stall(bs, apic_base, CLOCK_SAMPLE_US);
+        *sample = measure_apic_stall(bs, apic, CLOCK_SAMPLE_US);
     }
     let estimate = consensus(&samples);
     if estimate.is_none() {

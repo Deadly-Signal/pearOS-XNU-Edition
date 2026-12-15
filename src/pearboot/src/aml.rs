@@ -144,6 +144,21 @@ impl FirmwareReads for Access<'_> {
     fn memory(&self, address: usize, width: usize) -> Option<u64> {
         if address == 0 || !matches!(width, 1 | 2 | 4 | 8) { return None; }
         let end = (address as u64).checked_add(width as u64)?;
+        if cfg!(feature = "q35-apic-link-test") && width == 2 &&
+            matches!(address, 0xfed1f144 | 0xfed1f146) {
+            // The dedicated Q35 SSDT reads only D29IR/D28IR. Do not turn
+            // AML discovery into a general MMIO reader: prove the chipset,
+            // enabled fixed RCBA and non-RAM mapping before each access.
+            let host = PciAddress::new(0, 0, 0, 0);
+            let lpc = PciAddress::new(0, 0, 31, 0);
+            if self.pci(host, 0, 4)? != 0x29c08086 ||
+                self.pci(lpc, 0, 4)? != 0x29188086 ||
+                self.pci(lpc, 0xf0, 4)? != 0xfed1c001 ||
+                self.overlaps_ram(address as u64, 2) {
+                return None;
+            }
+            return Some(unsafe { ptr::read_volatile(address as *const u16) } as u64);
+        }
         if width == 4 && self.pm_timer == Some(acpi::PmTimer { memory: true, address: address as u64 }) {
             // Fixed FADT register, not arbitrary device MMIO. Require a
             // dedicated firmware MMIO descriptor before a native access.

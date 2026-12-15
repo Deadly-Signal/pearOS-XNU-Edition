@@ -114,7 +114,7 @@ def main():
             "-qmp", f"unix:{qmp},server=on,wait=off",
         ]
         if args.vtd:
-            command.extend(["-device", "intel-iommu,intremap=on,dma-translation=off"])
+            command.extend(["-device", "intel-iommu,intremap=on,dma-translation=off,eim=on"])
         with args.log.open("wb") as log, (work / "qemu.log").open("wb") as stderr:
             process = subprocess.Popen(command, stdout=stderr, stderr=subprocess.STDOUT)
             try:

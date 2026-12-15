@@ -270,28 +270,36 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Independently re-evaluate firmware _CRS link assignments in a
       read-only kernel AML namespace before reservation. Verify matching
       GSI/flags, reject stale claims, and check all 128 Q35 linked routes.
-- [ ] Finish live link batch programming: integrate chipset-specific writable
+- [x] Finish live link batch programming: integrate chipset-specific writable
       region owners and publish revised routes only after verified _SRS and
       full affected-source quiescence.
       Q35's writable ICH9 PIRQ links only control legacy PIC routing; the
       opt-in test exercises them with readback and restoration before the
       independently verified, fixed APIC routes are reserved.
-      The Q35 APIC SSDT and host-side qtest owner now verify writable
+      The Q35 APIC SSDT and host-side qtest owner verify writable
       `D29IR`/`D28IR` links, both-source quiescence, failed-batch rollback
-      without publication, and delivery on the committed inputs. Wire
-      the same scenario through the XNU reservation and PCI nub path.
+      without publication, and delivery on the committed inputs.
       The kernel has a host-tested staging helper which expands each link
       change to all route users, rejects stale or conflicting batches, and
-      holds the staged old/new union. Connect this boundary to the live owner
-      and publication path; the helper alone does not program hardware.
-      Scanner-side batch validation and narrow Q35 RCBA register policy are
-      host-tested but are not yet connected to the live transaction.
-- [ ] Extend AML region ownership and PCI drivers.
+      holds the staged old/new union.
+      The opt-in Q35 guest fixture connects the RCBA owner, staged hold and
+      pre-publication metadata; the full boot regression observed rollback,
+      the verified retry, delivery on both revised GSIs, and userspace
+      services. It is emulated test hardware, not a general firmware owner.
+- [x] Extend AML region ownership and PCI drivers with the bounded ICH9
+      PIRQ and Q35 APIC-selector policies, authenticated PCI source
+      quiescence across MSI, MSI-X and INTx teardown, and validated requester
+      identities. Arbitrary AML hardware regions and unsupported chipsets
+      remain denied.
 - [x] Resolve nested DMAR subtree scopes and select the closest matching
       bridge on the PCI provider's validated requester path.
-- [ ] Support conventional PCI bridge requester aliases, x2APIC and safe
-      reuse of retired remapping handles (currently
-      limited to 256 lifetimes per domain per boot). DMA translation remains
+- [x] Support conventional PCI bridge requester aliases, x2APIC and safe
+      reuse of retired remapping handles. Conventional endpoints directly
+      below validated PCIe-to-PCI bridges use a one-bus IRTE source range;
+      unsupported topologies fail closed. x2APIC uses EIME with full 32-bit
+      destinations and requires ECAP EIM. Retired IRTE indices are recycled
+      only on the PCI provider's authenticated source-quiescence proof; an
+      unproven release remains permanently invalid. DMA translation remains
       separate; see `docs/VIRTUAL-DEVICES.md`.
 - [x] Reproduce intermittent launchd EIO with the full VirtIO device set and
       use the added diagnostics to identify and fix its root cause. The hold

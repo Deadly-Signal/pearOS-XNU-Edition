@@ -53,11 +53,49 @@ PearPCIDevice::quiesce()
 	ok = ok && clients->isValid();
 	clients->release();
 	if (!ok) return false;
-	pci_disable_bus_master(fSegment, fBus, fDevice, fFunction);
-	if (fTableMap && setMSIX(false) != kIOReturnSuccess) return false;
-	if (fIntxMap && setINTx(false, 0, 0) != kIOReturnSuccess) return false;
-	if (fFilterOwner && setINTxFilter(fFilterOwner, NULL, false) != kIOReturnSuccess) return false;
-	return terminate(kIOServiceSynchronous);
+	// Stop every interrupt source and verify the configuration state before
+	// attesting quiescence. The kernel recycles retired VT-d IRTE indices
+	// only on this proof; an ordinary driver teardown keeps them dead.
+	IOLockLock(gPciConfigLock);
+	const uint16_t command =
+	    (uint16_t)pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 0x04);
+	pci_write_command_unlocked(fSegment, fBus, fDevice, fFunction,
+	    (command & ~4U) | (1U << 10));
+	const uint16_t actual =
+	    (uint16_t)pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 0x04);
+	const uint8_t pin =
+	    (uint8_t)(pci_read_unlocked(fSegment, fBus, fDevice, fFunction, 0x3c) >> 8);
+	ok = !(actual & 4U) && (!pin || (pin <= 4 && (actual & (1U << 10))));
+	if (ok && fMsiCap) {
+		const uint32_t msi =
+		    pci_read_unlocked(fSegment, fBus, fDevice, fFunction, fMsiCap);
+		if ((msi & 0xff) != 0x05) ok = false;
+		else {
+			pci_write_unlocked(fSegment, fBus, fDevice, fFunction, fMsiCap,
+			    msi & ~(1U << 16));
+			ok = (pci_read_unlocked(fSegment, fBus, fDevice, fFunction, fMsiCap) &
+			    (1U << 16)) == 0;
+		}
+	}
+	if (ok && fMsixCap) {
+		const uint32_t msix =
+		    pci_read_unlocked(fSegment, fBus, fDevice, fFunction, fMsixCap);
+		if ((msix & 0xff) != 0x11) ok = false;
+		else {
+			pci_write_unlocked(fSegment, fBus, fDevice, fFunction, fMsixCap,
+			    (msix & ~(1U << 31)) | (1U << 30));
+			ok = (pci_read_unlocked(fSegment, fBus, fDevice, fFunction, fMsixCap) &
+			    ((1U << 31) | (1U << 30))) == (1U << 30);
+		}
+	}
+	IOLockUnlock(gPciConfigLock);
+	if (!ok) return false;
+	fSourceQuiesceAttested = true;
+	if (fTableMap && setMSIX(false) != kIOReturnSuccess) ok = false;
+	else if (fIntxMap && setINTx(false, 0, 0) != kIOReturnSuccess) ok = false;
+	else if (fFilterOwner && setINTxFilter(fFilterOwner, NULL, false) != kIOReturnSuccess) ok = false;
+	fSourceQuiesceAttested = false;
+	return ok && terminate(kIOServiceSynchronous);
 }
 
 // Disable decode only after stop() has finished releasing mappings. Keep

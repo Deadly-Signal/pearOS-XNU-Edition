@@ -26,7 +26,7 @@
 # Usage:
 #   scripts/test-darwin-shell-qemu.sh [--timeout SECONDS] [--smp COUNT]
 #                                    [--toybox] [--services] [--pci-only] [--root-source aml|uefi]
-#                                    [--multi-root] [--intx] [--generic-intx] [--aml-fixtures] [--link-fixture] [--vtd]
+#                                    [--multi-root] [--intx] [--generic-intx] [--aml-fixtures] [--link-fixture] [--apic-link-fixture] [--vtd]
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
@@ -47,6 +47,7 @@ VTD=0
 GENERIC_INTX=0
 AML_FIXTURES=0
 LINK_FIXTURE=0
+APIC_LINK_FIXTURE=0
 ROOT_SOURCE=
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
 
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
         --generic-intx) GENERIC_INTX=1; shift ;;
         --aml-fixtures) AML_FIXTURES=1; shift ;;
         --link-fixture) LINK_FIXTURE=1; shift ;;
+        --apic-link-fixture) APIC_LINK_FIXTURE=1; shift ;;
         --root-source)
             case "$2" in aml|uefi) ROOT_SOURCE=$2 ;; *) echo "invalid --root-source" >&2; exit 2 ;; esac
             shift 2 ;;
@@ -71,9 +73,24 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$APIC_LINK_FIXTURE" = 1 ] &&
+   { [ "$ROOT_SOURCE" != aml ] || [ "$INTX" = 1 ] || [ "$GENERIC_INTX" = 1 ] ||
+     [ "$MULTI_ROOT" = 1 ] || [ "$AML_FIXTURES" = 1 ] || [ "$LINK_FIXTURE" = 1 ]; }; then
+    echo "--apic-link-fixture requires --root-source aml and cannot be combined with other routing fixtures or --intx" >&2
+    exit 2
+fi
+
 if [ ! -f "$EFI" ]; then
     echo "test-darwin-shell-qemu.sh: $EFI missing; run scripts/build-pearboot.sh" >&2
     exit 1
+fi
+if [ "$APIC_LINK_FIXTURE" = 1 ]; then
+    for arg in pear_q35_apic_link_test=1 pear_q35_link_inject=1; do
+        if ! grep -aFq "$arg" "$EFI"; then
+            echo "--apic-link-fixture requires an EFI built with PEARBOOT_FEATURES=q35-apic-link-test (missing $arg)" >&2
+            exit 1
+        fi
+    done
 fi
 
 find_ovmf() {
@@ -178,7 +195,7 @@ echo "==> log: $LOG"
 
 PCI_EXTRA=()
 if [ "$VTD" = 1 ]; then
-    PCI_EXTRA+=(-device intel-iommu,intremap=on,dma-translation=off)
+    PCI_EXTRA+=(-device intel-iommu,intremap=on,dma-translation=off,eim=on)
 fi
 VIRTIO_VECTORS=
 ROOT_PORT=0x4
@@ -203,6 +220,21 @@ if [ "$AML_FIXTURES" = 1 ]; then
     fi
     python3 "$ROOT/tests/qemu/acpi-fixtures.py" "$WORK"
     PCI_EXTRA+=(-acpitable "file=$WORK/pear-oem.aml" -acpitable "file=$WORK/pear-ssdt.aml")
+fi
+if [ "$APIC_LINK_FIXTURE" = 1 ]; then
+    if ! command -v iasl >/dev/null 2>&1; then
+        echo "--apic-link-fixture requires iasl" >&2
+        exit 1
+    fi
+    # This SSDT replaces the APIC _PRT with routes for these two devices only.
+    # Keep VirtIO on MSI-X and do not use this test topology on real hardware.
+    iasl -p "$WORK/q35-apic-links" "$ROOT/tests/qemu/q35-apic-links.asl" >"$WORK/iasl.log" 2>&1 || {
+        cat "$WORK/iasl.log" >&2
+        exit 1
+    }
+    PCI_EXTRA+=(-acpitable "file=$WORK/q35-apic-links.aml"
+        -device edu,bus=pcie.0,addr=0x1c
+        -device edu,bus=pcie.0,addr=0x1d)
 fi
 
 qemu-system-x86_64 \
@@ -247,6 +279,7 @@ export PEARBOOT_DARWIN_VTD=$VTD
 export PEARBOOT_DARWIN_GENERIC_INTX=$GENERIC_INTX
 export PEARBOOT_DARWIN_AML_FIXTURES=$AML_FIXTURES
 export PEARBOOT_DARWIN_LINK_FIXTURE=$LINK_FIXTURE
+export PEARBOOT_DARWIN_APIC_LINK_FIXTURE=$APIC_LINK_FIXTURE
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -276,9 +309,13 @@ proc wait_for_text {text message {start 0}} {
             -re {.+} {
                 append serial_data $expect_out(buffer)
                 if {[string first {panic(cpu } $serial_data] >= 0} {
-                    # The panic text arrives in pieces; let the log capture the
-                    # registers and backtrace before stopping the VM.
-                    after 5000
+                    # Continue reading, not just sleeping: Expect only copies
+                    # the serial stream to the log while an expect is active.
+                    expect -timeout 5 {
+                        -re {(?s).*Debugger message: panic.*} {}
+                        timeout {}
+                        eof {}
+                    }
                     fail "XNU panicked; see the serial log"
                 }
             }
@@ -439,6 +476,29 @@ if {$env(PEARBOOT_DARWIN_GENERIC_INTX) == 1} {
     wait_for_text {PearPCIIRQTest: 96 interrupt registration lifetimes completed} \
         "EDU interrupt vector reuse regression failed"
     puts "PASS: EDU non-VirtIO generic interrupt filter, 96 registration lifetimes"
+}
+if {$env(PEARBOOT_DARWIN_APIC_LINK_FIXTURE) == 1} {
+    set preflight_end [wait_for_text {pre-publication IRQ source preflight passed} \
+        "PCI sources were not quiesced before the APIC link transaction"]
+    set hold_end [wait_for_text {Q35 fixture: staged hold acquired} \
+        "Q35 staged hold was not acquired" $preflight_end]
+    set suppressed_end [wait_for_text {Q35 fixture: suppressed second forward write} \
+        "Q35 second forward write was not suppressed" $hold_end]
+    set rollback_end [wait_for_text {Q35 fixture: rollback verified} \
+        "failed APIC link batch was not verified rolled back" $suppressed_end]
+    set commit_end [wait_for_text {Q35 fixture: retry committed} \
+        "Q35 APIC link retry was not committed" $rollback_end]
+    # The fixture routes start at GSI 16. Requiring both changed GSIs and
+    # two independent EDU completion markers proves actual post-commit
+    # delivery, rather than accepting a successful _SRS readback alone.
+    foreach {bdf gsi} {00:1d.0 17 00:1c.0 18} {
+        wait_for_text "INTx enabled $bdf GSI=$gsi " \
+            "committed APIC route missing for $bdf" $commit_end
+    }
+    set marker {PearPCIIRQTest: 96 interrupt registration lifetimes completed}
+    set first [wait_for_text $marker "first EDU interrupt regression did not complete"]
+    wait_for_text $marker "second EDU interrupt regression did not complete" $first
+    puts "PASS: both APIC-linked EDU devices delivered interrupts on their committed routes"
 }
 wait_for_text {BAR4 64-bit MMIO base} \
     "PearPCIScan did not decode the VirtIO 64-bit BAR"
