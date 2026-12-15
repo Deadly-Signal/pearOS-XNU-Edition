@@ -196,6 +196,50 @@ def test(vm, require_irq=False, fixed_sci=False):
     vm.result(b"SERIAL_STILL_OK", pos)
     print("PASS: GUI keyboard and serial input share the BSD console", flush=True)
 
+    vm.execute("input-send-event", {"events": [
+        {"type": "btn", "data": {"down": True, "button": "left"}},
+        {"type": "rel", "data": {"axis": "x", "value": 12}},
+        {"type": "rel", "data": {"axis": "y", "value": -7}},
+        {"type": "btn", "data": {"down": False, "button": "left"}},
+    ]})
+    vm.wait(rb"pearOS: PS/2 HID mouse event delivered")
+    print("PASS: PS/2 mouse packets reach the shared HID event path", flush=True)
+
+
+def test_virtio_input(vm):
+    vm.execute("cont")
+    vm.wait(rb"PearVirtIOInput: event queue ready")
+    vm.wait(rb"pear-console-session: controlling tty ready")
+    pos = vm.wait(PROMPT)
+    print("PASS: VirtIO input queues and Darwin shell are ready", flush=True)
+    # A non-character modifier proves the device before command echo begins.
+    vm.key("shift")
+    vm.wait(rb"PearVirtIOInput: first input event delivered")
+    vm.type("echo VIRTIOKEYOK\n")
+    pos = vm.result(b"VIRTIOKEYOK", pos)
+    vm.execute("input-send-event", {"events": [
+        {"type": "btn", "data": {"down": True, "button": "left"}},
+        {"type": "rel", "data": {"axis": "x", "value": 12}},
+        {"type": "rel", "data": {"axis": "y", "value": -7}},
+        {"type": "btn", "data": {"down": False, "button": "left"}},
+    ]})
+    vm.wait(rb"PearVirtIOInput: first pointer event delivered")
+    tablets = [device for device in vm.execute("query-mice")
+               if device.get("absolute")]
+    if not tablets:
+        raise RuntimeError("QEMU did not expose an absolute pointer device")
+    vm.execute("human-monitor-command", {
+        "command-line": f"mouse_set {tablets[0]['index']}"})
+    if not any(device.get("index") == tablets[0]["index"] and
+               device.get("current") for device in vm.execute("query-mice")):
+        raise RuntimeError("QEMU could not select the absolute pointer device")
+    vm.execute("input-send-event", {"events": [
+        {"type": "abs", "data": {"axis": "x", "value": 20000}},
+        {"type": "abs", "data": {"axis": "y", "value": 12000}},
+    ]})
+    vm.wait(rb"PearVirtIOInput: absolute pointer event delivered")
+    print("PASS: VirtIO keyboard and pointer events reach the shared HID path",
+          flush=True)
 
 def test_serial_only(vm):
     vm.execute("cont")
@@ -218,6 +262,8 @@ def main():
                         help="test QMP power-button events with the fixed-sci image")
     parser.add_argument("--serial-only", action="store_true",
                         help="boot without i8042 and verify UART fallback")
+    parser.add_argument("--virtio-input", action="store_true",
+                        help="boot without i8042 and test VirtIO keyboard/pointer")
     parser.add_argument("--log", type=Path, default=Path(os.environ.get(
         "PEARBOOT_KEYBOARD_LOG", "/tmp/pearboot-keyboard.log")))
     args = parser.parse_args()
@@ -239,9 +285,13 @@ def main():
         with (work / "qemu.log").open("wb") as qlog, args.log.open("wb") as log:
             process = subprocess.Popen([
                 "qemu-system-x86_64", "-M",
-                "q35,i8042=off" if args.serial_only else "q35",
+                "q35,i8042=off" if args.serial_only or args.virtio_input else "q35",
                 "-cpu", "Haswell",
                 "-m", "2G", "-smp", "2", "-vga", "std", "-nic", "none",
+                *(["-device", "virtio-keyboard-pci,id=virtio_keyboard",
+                   "-device", "virtio-mouse-pci,id=virtio_mouse",
+                   "-device", "virtio-tablet-pci,id=virtio_tablet"]
+                  if args.virtio_input else []),
                 "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
                 "-drive", f"if=pflash,format=raw,unit=1,file={work / 'vars.fd'}",
                 "-drive", f"format=raw,file=fat:rw:{work / 'esp'}",
@@ -253,7 +303,9 @@ def main():
             try:
                 with connect(serial, process) as uart, connect(qmp, process) as monitor:
                     vm = VM(process, uart, monitor, log, args.timeout)
-                    if args.serial_only:
+                    if args.virtio_input:
+                        test_virtio_input(vm)
+                    elif args.serial_only:
                         test_serial_only(vm)
                     else:
                         test(vm, args.require_irq, args.fixed_sci)

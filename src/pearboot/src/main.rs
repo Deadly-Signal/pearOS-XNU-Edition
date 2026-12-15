@@ -1392,6 +1392,10 @@ fn try_load(
     };
     #[cfg(not(feature = "vtd-remap"))]
     let vtd_size = 0;
+    if vtd_size != 0 {
+        console.hex("pearboot: validated VT-d interrupt-remapping handoff bytes ",
+            vtd_size as u64);
+    }
     let dt = devtree::build_with_platform(
         // SAFETY: the page range was allocated as part of the image run and is
         // `devtree_capacity` bytes long.

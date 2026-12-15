@@ -346,8 +346,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       a controlling tty for Bash, and inputrc maps PC editing keys.
 - [x] Route PC keyboard IRQ1 through IOAPIC and buffer scan codes for the
       console thread; retain bounded polling and UART fallback.
-- [ ] Add PC mouse and the general HID input path.
-- [ ] Write virtio keyboard/pointer input support.
+- [x] Add PS/2 mouse packets, buttons and wheel negotiation; publish normalized
+      events through the bounded kernel HID stream and read-only IOUserClient.
+- [x] Add VirtIO input event-queue support for keyboards, relative mice and
+      absolute pointers; route keyboard events through the console poll thread.
+      QEMU verifies shell input with i8042 disabled, relative mouse events and
+      absolute tablet event delivery.
 - [ ] Port the pearOS desktop shell: Dock, menu bar, Control Center, Spotlight,
       Finder, Terminal, TextEdit.
 - [ ] pearOS theming and Liquid Glass (`Solarium`) on XNU.

@@ -353,7 +353,7 @@ bool
 Transport::allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size)
 {
 	constexpr uint32_t kPageSize = 4096;
-	if (!queue || index >= 16 || size == 0 || size > 8 ||
+	if (!queue || index >= 16 || size == 0 || size > 128 ||
 	    !allocatePage(&queue->ring)) {
 		return false;
 	}

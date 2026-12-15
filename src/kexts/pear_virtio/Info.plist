@@ -69,6 +69,22 @@
 				<integer>4161</integer>
 			</dict>
 		</dict>
+		<key>PearVirtIOInput</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.driver.VirtIO</string>
+			<key>IOClass</key>
+			<string>PearVirtIOInput</string>
+			<key>IOProviderClass</key>
+			<string>PearPCIDevice</string>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>vendor-id</key>
+				<integer>6900</integer>
+				<key>device-id</key>
+				<integer>4178</integer>
+			</dict>
+		</dict>
 	</dict>
 </dict>
 </plist>

@@ -129,6 +129,8 @@ jobs:
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
             ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
             ./scripts/test-virtio-gpu-qemu.sh --timeout 240
+            python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
+            python3 scripts/test-ps2-keyboard-qemu.py --virtio-input --timeout 240
           else
             ./scripts/test-shell-qemu.sh --timeout 240
           fi
@@ -198,6 +200,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pearos-qemu-serial
-          path: /tmp/pearboot-darwin-shell.log
+          path: |
+            /tmp/pearboot-darwin-shell.log
+            ${{ runner.temp }}/pearboot-aml-runtime.log
           if-no-files-found: ignore
           retention-days: 14

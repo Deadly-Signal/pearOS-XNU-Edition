@@ -21,6 +21,11 @@ VM = support["VM"]
 def exercise(vm, vtd=False):
     vm.execute("cont")
     if vtd:
+        # Confirm pearBoot accepted and copied the DMAR topology before
+        # waiting for XNU to activate it; this separates handoff failures from
+        # kernel activation failures in the CI serial tail.
+        vm.wait(rb"pearboot: validated VT-d interrupt-remapping handoff bytes")
+        print("PASS: pearBoot validated and handed off VT-d topology", flush=True)
         vm.wait(rb"PearVTd: interrupt remapping enabled")
         print("PASS: VT-d remapping enabled", flush=True)
     vm.wait(rb"PearAML: runtime ready")
@@ -107,7 +112,10 @@ def main():
         command = [
             "qemu-system-x86_64",
             *(["-accel", "kvm,kernel-irqchip=split"] if args.vtd else []),
-            "-M", "q35", "-cpu", "Haswell",
+            "-M", "q35",
+            # QEMU only exposes EIM-backed VT-d interrupt remapping when the
+            # guest CPU advertises x2APIC as well as using split irqchip.
+            "-cpu", "Haswell,+x2apic" if args.vtd else "Haswell",
             "-m", "2G", "-smp", "2", "-nic", "none", "-vga", "std",
             # A conventional bridge avoids native PCIe slot interrupts.
             "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=on",
@@ -127,7 +135,13 @@ def main():
                 with connect(serial, process) as uart, connect(qmp, process) as monitor:
                     exercise(VM(process, uart, monitor, log, args.timeout), args.vtd)
             except (RuntimeError, OSError, ValueError) as error:
-                print(f"FAIL: {error}; serial log: {args.log}")
+                print(f"FAIL: {error}; serial log: {args.log}", flush=True)
+                if args.log.is_file():
+                    lines = args.log.read_text(errors="replace").splitlines()
+                    print("--- guest serial tail ---", flush=True)
+                    print("\n".join(lines[-120:]), flush=True)
+                    print("--- end guest serial tail ---", flush=True)
+                print("--- QEMU diagnostic tail ---", flush=True)
                 print((work / "qemu.log").read_text(errors="replace")[-2000:])
                 return 1
             finally:

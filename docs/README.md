@@ -13,6 +13,7 @@
 | [USERSPACE.md](USERSPACE.md) | The bootstrap userspace: pearinit, pearsh, the syscall ABI, why `serial=3`, and the shell QEMU test. |
 | [DARWIN-USERLAND.md](DARWIN-USERLAND.md) | The real Darwin userland: where dyld/libSystem/shells/toybox come from, pearOS's launchd, and the verified boot to an interactive bash. |
 | [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: firmware, `pstart`, `boot_args` v2, and the platform kexts. |
+| [INPUT.md](INPUT.md) | PS/2 and VirtIO keyboard/pointer drivers, the normalized HID event API, and QEMU regressions. |
 | [PEARBOOT.md](PEARBOOT.md) | The project's Rust UEFI loader: image planning, `boot_args`, device tree and hand-off. |
 | [CLOCKS.md](CLOCKS.md) | How the TSC and local APIC bus clocks are measured in the loader and used by `tsc_init()`. |
 | [LICENSING.md](LICENSING.md) | MIT/APSL 2.0 split, third-party licenses, DCO sign-off and the "no Apple binaries" rule. |

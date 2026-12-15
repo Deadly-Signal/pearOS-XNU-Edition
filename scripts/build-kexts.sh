@@ -230,6 +230,7 @@ if want PearVirtIO; then
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.cpp" "$VIRTIO_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_pci.cpp" "$VIRTIO_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_blk.cpp" "$VIRTIO_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_virtio/virtio_input.cpp" "$VIRTIO_SRC/srcs/"
     # The block device subclasses IOBlockStorageDevice, whose headers ship with
     # IOStorageFamily rather than the kernel SDK; put them where the angle-bracket
     # include finds them, matching IOStorageFamily's own installed layout.

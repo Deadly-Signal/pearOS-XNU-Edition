@@ -12,6 +12,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - All risky implementations are accepted.
 - GitHub CLI is available.
 - There are no time constraints.
+- When debugging issues, your logs must be as detailed and helpful as possible.
 - **Always aim for the best long-term fix; You should never implement quick hacks/workarounds; this is very important for the final pearOS**
 - Always add helpful comments in the code.
 - You may not need very long command timeouts, use mark detection whenever possible.
