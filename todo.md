@@ -276,6 +276,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       Q35's writable ICH9 PIRQ links only control legacy PIC routing; the
       opt-in test exercises them with readback and restoration before the
       independently verified, fixed APIC routes are reserved.
+      QEMU qtest verifies that ICH9 `D29IR` and `D28IR` can independently
+      move devices between IOAPIC inputs. Use them for the writable APIC
+      link and route-publication fixture.
 - [ ] Extend AML region ownership and PCI drivers.
 - [x] Resolve nested DMAR subtree scopes and select the closest matching
       bridge on the PCI provider's validated requester path.

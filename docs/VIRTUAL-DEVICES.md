@@ -244,9 +244,14 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      corresponding IOAPIC inputs held and both old and new PIC inputs
      masked, verifies the entire batch in `_CRS` and PCI config space, then
      restores the original bytes before APIC route reservation. Q35's
-     writable links select legacy PIC IRQs; the APIC `_PRT` uses fixed
-     links. Publishing changed APIC routes needs a chipset with writable
-     APIC routing and a matching owner.
+     firmware `LNK*` methods select legacy PIC IRQs; the stock APIC `_PRT`
+     uses fixed `GSI*` links. The same chipset has writable per-device
+     routing in its Root Complex Register Block. Run
+     `python3 tests/qemu/q35-apic-routing.py` to verify that `D29IR` and
+     `D28IR` move two EDU interrupts from IOAPIC input 16 to 17/18 and back.
+     This tests hardware delivery independently of AML readback. The guest fixture
+     still needs an active `_PRT` link backed by that register and a
+     publication adapter for verified changes.
      The resident SystemIO owner also permits exact 32-bit reads of
      a validated, non-overlapping FADT PM timer. Other AML region and driver
      ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only

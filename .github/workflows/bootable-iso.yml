@@ -40,6 +40,9 @@ jobs:
           ./scripts/install-deps-debian.sh
           sudo apt-get install -y e2fsprogs expect netcat-openbsd ovmf qemu-system-x86 xorriso
 
+      - name: Verify Q35 IOAPIC routing hardware
+        run: python3 tests/qemu/q35-apic-routing.py
+
       - name: Install stable Rust for Darwin
         uses: dtolnay/rust-toolchain@stable
         with:
