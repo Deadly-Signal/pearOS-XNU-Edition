@@ -30,6 +30,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always redirect logs to a log file in `/tmp` for long running commands.
 - `/var/tmp` and any other temp files should be cleaned up when done.
 - Always prefer things to be auto-growable over fixed values whenever possible.
+- Prefer `rg` tool over `grep`.
 - Default filesystem: `ext4`.
 - Most things (e.g, drivers) might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.
 - git commit must always use `-s` argument. Git commit style:
@@ -65,4 +66,4 @@ LICENSE
 ...
 ```
 - Research sources: https://github.com/pearOS-bsd and https://pearos-bsd.github.io/codemap/ (these have everything we'll need, so always peek pearOS-bsd), https://github.com/PureDarwin/PureDarwin
-
+At any time, you may take a look at the repositories at https://github.com/pearOS-bsd, as there is already a substantial infrastructure there—developed or rebuilt for the BSD version—which could be useful to us and make our work easier.
