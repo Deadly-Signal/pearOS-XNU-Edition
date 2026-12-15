@@ -1,11 +1,12 @@
 # pearOS XNU Edition — TODO
 
-Status: **Phase 0 (bootstrap)**. `[x]` = done and present in this repository,
+Status: **Phase 4 (platform, display and input bring-up; desktop shell pending)**.
+`[x]` = done and present in this repository,
 `[ ]` = not done. Keep this file honest: only tick an item when the result is
 committed and reproducible.
 
-Target for **v0.1**: XNU boots in QEMU (x86_64, `-M q35`) far enough to start
-a pearOS/Darwin `init` and print a shell prompt over serial.
+The **v0.1 boot target is met**: XNU boots in QEMU (x86_64, `-M q35`), starts
+pearOS/Darwin userspace, and reaches an interactive serial shell.
 
 ---
 
@@ -23,14 +24,15 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Set up the light QEMU smoke test (`tests/qemu`, separate meson project).
 - [x] Add GitHub Actions CI for userspace, QEMU smoke and cross-compile checks.
 - [x] Document architecture, QEMU plan, licensing and docs index.
-- [ ] Fork `apple-oss-distributions/xnu` under the pearOS organisation and
-      point the submodule at the fork.
-- [ ] Create the `pearos/xnu-12377` branch in the fork; commit project
-      modifications there instead of only carrying patches out of tree.
+- [ ] Transfer the existing XNU fork into the pearOS organisation and update
+      the submodule URL to the organisation-owned repository.
+- [x] Maintain the project XNU branch (`pearos`), based on `xnu-12377.121.6`,
+      and commit/push kernel changes there before updating the parent submodule.
 - [ ] Add `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and a DCO/sign-off check in
       CI (all commits must be made with `git commit -s`).
 - [ ] Add `SECURITY.md` and a vulnerability-reporting address.
-- [ ] Pin the external toolchain repository by commit SHA and record it in
+- [x] Pin the external toolchain repository by commit SHA in
+      `scripts/bootstrap-xnu-toolchain.sh` and document it in
       `docs/KERNEL-TOOLCHAIN.md`.
 - [ ] Decide the canonical build-entry command for kernel + userspace (a single
       `./build.sh` wrapper around meson and the kernel makefiles).
@@ -59,7 +61,8 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       `0xffffff8000200000` (`_pstart` in `__HIB`, `BUILD_LTO=0`).
 - [ ] Build a `RELEASE` x86_64 kernel and the required kexts.
 - [ ] Confirm the build is deterministic (two clean builds, same SHA-256).
-- [ ] Add a GitHub Actions job that builds the kernel on `ubuntu-latest`.
+- [x] Build XNU in GitHub Actions on `ubuntu-latest` as part of the bootable
+      ISO workflow.
 - [x] Decide 4K vs 16K page size: x86_64 is 4K (`PAGE_SIZE_FIXED`); recorded
       in `docs/DECISIONS.md` (ADR-0008).
 
@@ -100,14 +103,16 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Build a bootable UEFI El Torito ISO containing `pearboot.efi` and its
       embedded kernel/kexts/root image (`scripts/build-pearos-iso.py`); booted
       the image in QEMU from `-cdrom` through the launchd prompt.
-- [ ] Add the minimal platform stack: `AppleI386GenericPlatform`,
-      `IOACPIFamily`, `AppleAPIC`, plus an `AppleACPIPlatform` replacement or
-      the historical public source.
-- [ ] Add virtio-blk, virtio-net and a framebuffer (std VGA/ramfb first).
-- [ ] Keep the arm64 smoke payload as an environment check; add an automated
-      x86_64 XNU boot test to CI (timeout + serial markers; the local runner
-      supports SMP counts with `--smp COUNT`).
-- [ ] Collect panic and fault logs from the QEMU serial console in CI.
+- [ ] Complete the platform-service stack for supported hardware. The current
+      boot path uses PearPlatformExpert, resident ACPI AML and project PCI/APIC
+      code rather than depending on the legacy Apple kext set.
+- [x] Add VirtIO block, network and framebuffer support, plus standard VGA and
+      RAMFB paths; QEMU tests cover their boot-time and userspace interfaces.
+- [x] Keep the arm64 smoke payload as an environment check and run automated
+      x86_64 XNU boot tests in the bootable ISO workflow, with timeouts and
+      serial markers (the local runner supports `--smp COUNT`).
+- [x] Upload QEMU serial logs as CI artifacts on success or failure; failing
+      boot checks also print the guest serial tail.
 - [ ] Link a bootable kernel collection once the bare kernel reaches
       `bsd_init`.
 
@@ -239,9 +244,10 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Integrate EC-hosted SMBus transactions into the resident AML interpreter
       and mediate PCIConfig reads through the PCI provider; exercise BufferAcc,
       Store results, resource ownership and exact EC cycles on the host.
-- [x] Wire a validated single-segment DMAR handoff to XNU, activate opt-in
-      interrupt-only VT-d, and verify remapped IOAPIC SCI/GPE delivery and
-      VirtIO MSI-X GPU, network and persistent disk I/O in QEMU.
+- [ ] Wire the validated DMAR handoff and opt-in interrupt-only VT-d path
+      through XNU activation; the current hosted KVM regression stops in
+      `Idle_PTs_init()` before the remapper starts. Re-verify remapped SCI/GPE
+      and VirtIO MSI-X delivery after fixing the early boot failure.
 - [x] Implement bounded, conflict-aware AML link batch planning and verified
       _SRS programming with rollback; exercise exclusive/shared IRQ constraints,
       occupied GSIs, stale plans and failed programming in host fixtures.
@@ -361,9 +367,13 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 
 - [x] Configure a full XNU/Darwin bootable ISO build on main and manual
       dispatch, with QEMU payload testing and Actions artifact upload only.
-      First hosted full-build run still needs validation.
+      Hosted builds and non-VT-d boot/input/AML tests pass; the opt-in VT-d
+      boot currently stalls in XNU `Idle_PTs_init()` before interrupt-remapper
+      activation.
 
-- [ ] Pipeline: userspace build → kernel build → QEMU boot → desktop smoke test.
+- [ ] Add a desktop-shell smoke test to the existing userspace → kernel → QEMU
+      pipeline; CI currently verifies the serial shell, input, and display
+      paths, but not the pearOS desktop shell.
 - [ ] Reproducible-build verification in CI.
 - [ ] Publish versioned QEMU images and a kernel/kext kit.
 - [ ] Document a hardware bring-up guide (Apple Silicon and non-Apple arm64).
@@ -404,9 +414,9 @@ Offline firmware replay does not establish live hardware correctness.
   `scripts/build-libfirehose.sh`. `-lcc_kext` is still resolved from the
   compiler's own runtime (profile instrumentation); it links only when LTO is
   enabled.
-- **QEMU on x86_64:** TCG emulation only (no KVM for arm64 guests). Fine for
-  boot smoke tests, not for a usable desktop; desktop tests need an arm64 host
-  or Apple Silicon.
+- **QEMU acceleration:** use KVM for x86_64 guests where the host and runner
+  expose it; TCG remains the portable fallback. Desktop-test performance has
+  not yet been measured.
 - **GUI is the hard part:** XNU is open; AppKit/WindowServer are not. The
   project depends on the pearOS BSD open userland being portable to the Darwin
   ABI, or on building replacements.

@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      debug_with_upterm:
+        description: Open an actor-restricted SSH session if a test fails (requires a GitHub SSH key)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -205,3 +211,13 @@ jobs:
             ${{ runner.temp }}/pearboot-aml-runtime.log
           if-no-files-found: ignore
           retention-days: 14
+
+      # Keep this opt-in: full runner access is powerful, and the actor must
+      # have a public SSH key registered with GitHub for Upterm authorization.
+      - name: Debug failed run with Upterm
+        if: ${{ failure() && github.event_name == 'workflow_dispatch' && inputs.debug_with_upterm }}
+        uses: owenthereal/action-upterm@v2
+        with:
+          limit-access-to-actor: true
+          full-access: true
+          wait-timeout-minutes: 30
