@@ -759,7 +759,7 @@ PearPCIDevice::callPlatformFunction(const char *functionName,
 	    strcmp(functionName, "PearHIDSubmitEvent") == 0) {
 		IOService *platform = getPlatform();
 		return platform ? platform->callPlatformFunction(functionName, false,
-		    param1, param2, param3, param4) : kIOReturnNotReady;
+		    param1, param2, param3, param4) : kIOReturnNotOpen;
 	}
 	return super::callPlatformFunction(functionName, waitForFunction,
 	    param1, param2, param3, param4);
