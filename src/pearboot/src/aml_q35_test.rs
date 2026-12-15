@@ -75,6 +75,12 @@ impl RegionHandler for Owner {
         let address = register(region, offset, width)?;
         let mut chipset = self.0.lock().unwrap();
         if !chipset.held { return Err(AmlError::HostAccessDenied); }
+        let old = chipset.request(&std::format!("readw {address:#x}"), None);
+        // The owner grants only the three INTA selector bits. The other
+        // pins in this shared register must never change through AML.
+        if value > u64::from(u16::MAX) || (value as u32 ^ old) & !7 != 0 {
+            return Err(AmlError::HostAccessDenied);
+        }
         if chipset.reject_second && offset == 2 && value & 7 == 2 {
             // Simulate a chipset ignoring the second write. _SRS returns
             // normally; only subsequent readback reveals the failure.
@@ -82,6 +88,9 @@ impl RegionHandler for Owner {
             return Ok(());
         }
         chipset.request(&std::format!("writew {address:#x} {value:#x}"), None);
+        if chipset.request(&std::format!("readw {address:#x}"), None) != value as u32 {
+            return Err(AmlError::HostAccessDenied);
+        }
         Ok(())
     }
 }
@@ -144,6 +153,8 @@ fn q35_apic_link_batch() {
     vm.load_table(&ssdt[36..]).unwrap();
     vm.install_region_handler(RegionSpace::SystemMemory, owner.clone());
     let prt = || "\\_SB_.PCI0._PRT".parse().unwrap();
+    let pic = PciRoutingTable::from_prt_path(prt(), &vm).unwrap();
+    assert!(std::format!("{pic:?}").contains("LNK"));
     vm.evaluate("\\_PIC".parse().unwrap(), vec![Object::Integer(1).wrap()]).unwrap();
     let table = PciRoutingTable::from_prt_path(prt(), &vm).unwrap();
     let active = |vm: &Interpreter<_>| [29, 28].map(|slot| table.route(slot, 0, Pin::IntA, vm).unwrap().irq);
