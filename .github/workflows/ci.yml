@@ -79,6 +79,9 @@ jobs:
       PEARBOOT_KERNEL: /nonexistent/kernel.development
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The PCI scanner test compiles the pinned kernel's IRQ hold policy.
+          submodules: true
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
