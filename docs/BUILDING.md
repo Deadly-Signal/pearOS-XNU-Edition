@@ -205,6 +205,22 @@ python3 scripts/test-ps2-keyboard-qemu.py
 python3 scripts/test-ps2-keyboard-qemu.py --serial-only
 ```
 
+Build the Darwin framebuffer client after the XNU cross-toolchain and fakeroot
+are available. This generates the narrow client MIG stubs from the pinned XNU
+`device.defs`, then builds a static client library and Mach-O QEMU regression
+executable. When the PureDarwin runtime is staged, the VirtIO-only QEMU test
+launches the executable from the shell and verifies its visible scanout marker:
+
+```sh
+./scripts/build-pearframebuffer-client.sh --force
+./scripts/test-virtio-gpu-qemu.sh --timeout 240
+```
+
+The QEMU VT-d interrupt-remapping tests use `eim=on`, which QEMU requires to
+run with KVM and `kernel-irqchip=split`. They are skipped by CI runners that do
+not expose an accessible `/dev/kvm`; the scripts report this prerequisite
+directly when `--vtd` is requested.
+
 Test the direct AML resource fallback with a staged Darwin image, including
 PCI bridge traversal, BAR mapping, MSI-X, VirtIO network/block/GPU and VGA:
 

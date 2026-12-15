@@ -24,7 +24,7 @@
 
 #include <IOKit/IOLocks.h>
 #include <stdint.h>
-#include "pear_framebuffer.h"
+#include <pearos/pear_framebuffer.h>
 
 /*
  * The console talks to its scanout through this small table, so it has no

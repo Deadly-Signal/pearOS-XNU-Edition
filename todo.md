@@ -324,9 +324,12 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [x] Mirror the kernel console (kernel log, panics and the BSD console tty, so
       the shell) onto the VirtIO GPU scanout through the kernel video console;
       QEMU verifies text before and after the shell prompt.
-- [ ] Port Apple's IOGraphicsFamily (`IOFramebuffer`) so WindowServer/SkyLight
-      can use the display, or add a userspace `PearFramebuffer` IOUserClient
-      for the pearOS display server.
+- [x] Add a userspace `PearFramebuffer` IOUserClient and C client API for the
+      pearOS display server: mode queries/changes, generation-safe writable
+      mapping and rectangle presentation. Keep it distinct from Apple's
+      IOGraphicsFamily ABI.
+- [x] Complete the userspace client QEMU regression on a staged Darwin
+      userland; verify mode switching, mapping and the presented scanout marker.
 - [x] Verify the default standard VGA GOP text console end to end in QEMU:
       buffered kernel messages, subsequent console output, and shell prompt
       visible in QMP screendumps, with serial input still working. The shell

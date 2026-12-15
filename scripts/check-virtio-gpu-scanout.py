@@ -69,13 +69,18 @@ def pixel(pixels, width, x, y):
 
 def main():
     minimum = MIN_LIT
+    pearfb_marker = False
     args = sys.argv[1:]
     if "--min-lit" in args:
         index = args.index("--min-lit")
         minimum = int(args[index + 1])
         del args[index:index + 2]
+    if "--pearfb-marker" in args:
+        pearfb_marker = True
+        args.remove("--pearfb-marker")
     if len(args) != 2:
-        sys.exit("usage: check-virtio-gpu-scanout.py [--min-lit N] QMP-PORT SCREENSHOT")
+        sys.exit("usage: check-virtio-gpu-scanout.py [--min-lit N] "
+                 "[--pearfb-marker] QMP-PORT SCREENSHOT")
     port, path = int(args[0]), args[1]
     qmp_dump(port, path)
     width, height, pixels = parse_ppm(path)
@@ -93,8 +98,14 @@ def main():
                 lit += 1
     if lit < minimum:
         sys.exit(f"expected console text on the scanout, found {lit} lit pixels")
+    if pearfb_marker:
+        marker = pixel(pixels, width, width - 12, height - 12)
+        if marker != (0, 255, 0):
+            sys.exit("userspace marker at bottom-right: expected green, "
+                     f"got {marker}")
     print(f"PASS: VirtIO GPU console {width}x{height} shows {lit} text pixels "
-          "and its refresh marker")
+          "and its refresh marker" +
+          (" plus the userspace marker" if pearfb_marker else ""))
 
 
 if __name__ == "__main__":

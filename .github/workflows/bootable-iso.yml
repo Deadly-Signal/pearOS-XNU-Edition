@@ -108,6 +108,7 @@ jobs:
           ./scripts/build-rootfs.sh --force
           ./scripts/build-launchd.sh --force
           ./scripts/build-pearos-daemons.sh --force
+          ./scripts/build-pearframebuffer-client.sh --force
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
             ./scripts/stage-darwin-userland.sh
           else
@@ -127,6 +128,7 @@ jobs:
         run: |
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
             ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+            ./scripts/test-virtio-gpu-qemu.sh --timeout 240
           else
             ./scripts/test-shell-qemu.sh --timeout 240
           fi
@@ -156,15 +158,19 @@ jobs:
 
       - name: Exercise interrupt-only VT-d SCI/GPE delivery
         run: |
-          PEARBOOT_FEATURES=force-aml,vtd-remap ./scripts/build-pearboot.sh \
-            --output build/pearboot/pearboot-vtd.efi
-          ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-vtd.efi --vtd --timeout 240
-          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            ./scripts/build-kexts.sh --only PearPCIIRQTest
-            PEARBOOT_FEATURES=force-aml,vtd-remap,aml-link-test ./scripts/build-pearboot.sh \
-              --output build/pearboot/pearboot-vtd-reuse.efi
-            PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
-              ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml --timeout 240
+          if [ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            PEARBOOT_FEATURES=force-aml,vtd-remap ./scripts/build-pearboot.sh \
+              --output build/pearboot/pearboot-vtd.efi
+            ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-vtd.efi --vtd --timeout 240
+            if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
+              ./scripts/build-kexts.sh --only PearPCIIRQTest
+              PEARBOOT_FEATURES=force-aml,vtd-remap,aml-link-test ./scripts/build-pearboot.sh \
+                --output build/pearboot/pearboot-vtd-reuse.efi
+              PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
+                ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml --timeout 240
+            fi
+          else
+            echo "::notice title=VT-d QEMU test skipped::QEMU's eIM interrupt-remapping device requires /dev/kvm and kernel-irqchip=split; this runner has no accessible KVM device."
           fi
 
       - name: Exercise live Q35 APIC link transaction

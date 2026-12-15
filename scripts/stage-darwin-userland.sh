@@ -90,6 +90,7 @@ LAUNCHD=${PEAROS_LAUNCHD:-$ROOT/build/darwin/launchd}
 # image can be built from launchd alone, but both are built together normally.
 NOTIFYD=${PEAROS_NOTIFYD:-$ROOT/build/darwin/notifyd}
 CONSOLE_SESSION=${PEAROS_CONSOLE_SESSION:-$ROOT/build/darwin/pear-console-session}
+FRAMEBUFFER_TEST=${PEAROS_FRAMEBUFFER_TEST:-$ROOT/build/darwin/pear-framebuffer-test}
 # The other daemons of pearOS's d and their job plists come from
 # scripts/build-pearos-daemons.sh; the source tree supplies the plists.
 DAEMONS_OUT=${PEAROS_DAEMONS_OUT:-$ROOT/build/darwin}
@@ -338,6 +339,10 @@ if [ -f "$NOTIFYD" ]; then
         /usr/libexec/pearos/jobs/com.apple.notifyd.plist 0100644
 fi
 install_file "$CONSOLE_SESSION" /usr/libexec/pearos/pear-console-session 0100755
+if [ -f "$FRAMEBUFFER_TEST" ]; then
+    install_file "$FRAMEBUFFER_TEST" \
+        /usr/libexec/pearos/pear-framebuffer-test 0100755
+fi
 install_file "$ROOT/scripts/lib/pearos-console-inputrc" /etc/inputrc 0100644
 install_file "$ROOT/scripts/lib/pearos-console-shell.plist" \
     /usr/libexec/pearos/jobs/com.apple.console-shell.plist 0100644
@@ -385,6 +390,9 @@ if [ -n "${TOYBOX_BIN:-}" ]; then
 fi
 echo "  /sbin/launchd (pearOS d)"
 echo "  /usr/libexec/pearos/pear-console-session (+ console job and inputrc)"
+if [ -f "$FRAMEBUFFER_TEST" ]; then
+    echo "  /usr/libexec/pearos/pear-framebuffer-test"
+fi
 if [ -f "$NOTIFYD" ]; then
     echo "  /usr/sbin/notifyd"
 fi

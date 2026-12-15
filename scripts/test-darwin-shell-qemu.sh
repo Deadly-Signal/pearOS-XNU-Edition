@@ -89,6 +89,11 @@ if [ "$APIC_LINK_FIXTURE" = 1 ] &&
     echo "--apic-link-fixture requires --root-source aml and cannot be combined with other routing fixtures or --intx" >&2
     exit 2
 fi
+if [ "$VTD" = 1 ] &&
+    { [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; }; then
+    echo "--vtd requires an accessible /dev/kvm; QEMU EIM requires KVM with kernel-irqchip=split" >&2
+    exit 2
+fi
 
 if [ ! -f "$EFI" ]; then
     echo "test-darwin-shell-qemu.sh: $EFI missing; run scripts/build-pearboot.sh" >&2
@@ -237,7 +242,9 @@ echo "==> log: $LOG"
 : >"$LOG"
 
 PCI_EXTRA=()
+ACCEL_ARGS=()
 if [ "$VTD" = 1 ]; then
+    ACCEL_ARGS=(-accel kvm,kernel-irqchip=split)
     PCI_EXTRA+=(-device intel-iommu,intremap=on,dma-translation=off,eim=on)
 fi
 VIRTIO_VECTORS=
@@ -291,6 +298,7 @@ if [ "$APIC_LINK_FIXTURE" = 1 ]; then
 fi
 
 qemu-system-x86_64 \
+    "${ACCEL_ARGS[@]}" \
     -M q35 -m 2G -cpu Haswell -smp "$SMP" \
     -device pcie-root-port,id=rp1,bus=pcie.0,addr="$ROOT_PORT" \
     "${NETDEV_ARGS[@]}" \

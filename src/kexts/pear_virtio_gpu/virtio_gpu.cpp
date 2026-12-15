@@ -11,11 +11,13 @@
  */
 #include <libkern/libkern.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
 #include <stdint.h>
 #include <string.h>
-#include "pear_framebuffer.h"
+#include <pearos/pear_framebuffer.h>
 #include "gpu_console.h"
 #include "virtio_common.h"
 
@@ -139,6 +141,7 @@ static constexpr PearFBMode kModes[] = {
 };
 
 class PearFramebuffer;
+class PearFramebufferUserClient;
 
 class PearVirtIOGpu : public IOService {
 	OSDeclareDefaultStructors(PearVirtIOGpu);
@@ -199,6 +202,7 @@ public:
 	bool mode(uint32_t index, PearFBMode *out) const;
 	bool setMode(uint32_t width, uint32_t height);
 	uint8_t *pixels(uint32_t *length, uint32_t *stride) const;
+	IOMemoryDescriptor *copyFramebufferMemory() const;
 	bool present(const PearFBRect &rect);
 	void publishDisplay();
 	void detachDisplay() { fDisplay = NULL; }
@@ -215,15 +219,54 @@ class PearFramebuffer : public IOService {
 
 	PearVirtIOGpu *fDevice;
 	uint32_t fModeGeneration;
+	IOLock *fClientLock;
+	IOReturn callPlatformFunctionLocked(const char *name, void *param1,
+	    void *param2, void *param3, void *param4);
 
 public:
 	bool initForDevice(PearVirtIOGpu *device);
 	/* Drop the device pointer when the scanout owner stops. */
 	void invalidate();
+	virtual void free(void) override;
 	virtual IOReturn callPlatformFunction(const char *functionName,
 	    bool waitForFunction, void *param1, void *param2,
 	    void *param3, void *param4) override;
 	virtual void stop(IOService *provider) override;
+	IOReturn userPlatformFunction(const char *name, void *param1, void *param2,
+	    void *param3, void *param4, uint32_t *modeGeneration = NULL);
+	IOReturn userPresent(const PearFBRect *rect, uint32_t modeGeneration);
+	IOMemoryDescriptor *copyFramebufferMemory(uint32_t *modeGeneration);
+};
+
+/*
+ * Userspace display-server connection. The mapped scanout is the live DMA
+ * buffer, not the GPU's MMIO or PCI BARs; all control calls are checked and
+ * serialized by IOUserClient's default locking properties.
+ */
+class PearFramebufferUserClient : public IOUserClient {
+	OSDeclareDefaultStructors(PearFramebufferUserClient);
+
+	PearFramebuffer *fService;
+	uint32_t fMappedGeneration;
+
+public:
+	virtual bool initWithTask(task_t owningTask, void *securityID, UInt32 type,
+	    OSDictionary *properties) override;
+	virtual bool start(IOService *provider) override;
+	virtual void stop(IOService *provider) override;
+	virtual IOReturn clientClose(void) override;
+	virtual IOReturn externalMethod(uint32_t selector,
+	    IOExternalMethodArguments *arguments,
+	    IOExternalMethodDispatch *dispatch = NULL,
+	    OSObject *target = NULL, void *reference = NULL) override;
+	virtual IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options,
+	    IOMemoryDescriptor **memory) override;
+
+	IOReturn getInfo(IOExternalMethodArguments *arguments);
+	IOReturn getModeCount(IOExternalMethodArguments *arguments);
+	IOReturn getMode(IOExternalMethodArguments *arguments);
+	IOReturn setMode(IOExternalMethodArguments *arguments);
+	IOReturn present(IOExternalMethodArguments *arguments);
 };
 
 /*
@@ -241,6 +284,7 @@ public:
 
 OSDefineMetaClassAndStructors(PearVirtIOGpu, IOService);
 OSDefineMetaClassAndStructors(PearFramebuffer, IOService);
+OSDefineMetaClassAndStructors(PearFramebufferUserClient, IOUserClient);
 OSDefineMetaClassAndStructors(PearFBTest, IOService);
 
 bool
@@ -557,7 +601,12 @@ PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
 	if (buffer.memory) {
 		fTransport.releaseBuffer(&buffer);
 	}
-	if (!fTransport.allocateBuffer(framebufferLength, &buffer)) {
+	/*
+	 * The scanout must be visible in both kernel and display-server address
+	 * spaces. Other VirtIO buffers remain kernel-only.
+	 */
+	if (!fTransport.allocateBuffer(framebufferLength, &buffer,
+	    kIOMemoryKernelUserShared)) {
 		IOLog("PearVirtIOGpu: framebuffer allocation failed\n");
 		return false;
 	}
@@ -749,6 +798,17 @@ PearVirtIOGpu::pixels(uint32_t *length, uint32_t *stride) const
 	return scanout().bytes;
 }
 
+IOMemoryDescriptor *
+PearVirtIOGpu::copyFramebufferMemory() const
+{
+	IOBufferMemoryDescriptor *memory = scanout().memory;
+	if (!memory) {
+		return NULL;
+	}
+	memory->retain();
+	return memory;
+}
+
 /*
  * Push a rectangle to the host. The guest writes the DMA backing, so a
  * TRANSFER_TO_HOST_2D must precede the FLUSH; without it the host may show
@@ -854,9 +914,14 @@ PearFramebuffer::initForDevice(PearVirtIOGpu *device)
 		return false;
 	}
 	fDevice = device;
-	fModeGeneration = 0;
+	fModeGeneration = 1;
+	fClientLock = IOLockAlloc();
+	if (!fClientLock) {
+		return false;
+	}
 	/* Registry metadata lets a display client filter without a probe. */
 	setProperty("pearos,framebuffer", "virtio-gpu-2d");
+	setProperty("IOUserClientClass", "PearFramebufferUserClient");
 	PearFBInfo info = {};
 	if (device->info(&info)) {
 		setProperty("width", info.width, 32);
@@ -864,8 +929,8 @@ PearFramebuffer::initForDevice(PearVirtIOGpu *device)
 		setProperty("stride", info.stride, 32);
 		setProperty("depth", info.depth, 32);
 		setProperty("format", info.format, 32);
-		setProperty("framebuffer-base", info.base, 64);
 		setProperty("framebuffer-length", info.length, 32);
+		setProperty("mode-generation", fModeGeneration, 32);
 	}
 	return true;
 }
@@ -873,13 +938,27 @@ PearFramebuffer::initForDevice(PearVirtIOGpu *device)
 void
 PearFramebuffer::invalidate()
 {
-	fDevice = NULL;
+	if (fClientLock) {
+		IOLockLock(fClientLock);
+		fDevice = NULL;
+		IOLockUnlock(fClientLock);
+	}
 }
 
 void
 PearFramebuffer::stop(IOService *)
 {
-	fDevice = NULL;
+	invalidate();
+}
+
+void
+PearFramebuffer::free(void)
+{
+	if (fClientLock) {
+		IOLockFree(fClientLock);
+		fClientLock = NULL;
+	}
+	super::free();
 }
 
 IOReturn
@@ -888,10 +967,6 @@ PearFramebuffer::callPlatformFunction(const char *name, bool wait,
 {
 	if (!name) {
 		return kIOReturnBadArgument;
-	}
-	PearVirtIOGpu *device = fDevice;
-	if (!device) {
-		return kIOReturnOffline;
 	}
 	const bool getInfo = !strcmp(name, kPearFBGetInfoFunction);
 	const bool getModes = !strcmp(name, kPearFBGetModesFunction);
@@ -902,6 +977,28 @@ PearFramebuffer::callPlatformFunction(const char *name, bool wait,
 		return super::callPlatformFunction(name, wait, a, b, c, d);
 	}
 
+	if (!fClientLock) {
+		return kIOReturnOffline;
+	}
+	IOLockLock(fClientLock);
+	IOReturn result = callPlatformFunctionLocked(name, a, b, c, d);
+	IOLockUnlock(fClientLock);
+	return result;
+}
+
+IOReturn
+PearFramebuffer::callPlatformFunctionLocked(const char *name, void *a,
+    void *b, void *c, void *d)
+{
+	const bool getInfo = !strcmp(name, kPearFBGetInfoFunction);
+	const bool getModes = !strcmp(name, kPearFBGetModesFunction);
+	const bool setMode = !strcmp(name, kPearFBSetModeFunction);
+	const bool mapPixels = !strcmp(name, kPearFBMapPixelsFunction);
+	const bool present = !strcmp(name, kPearFBPresentFunction);
+	PearVirtIOGpu *device = fDevice;
+	if (!device) {
+		return kIOReturnOffline;
+	}
 	if (getInfo) {
 		return device->info((PearFBInfo *)a) ? kIOReturnSuccess
 		                                     : kIOReturnNotReady;
@@ -922,17 +1019,27 @@ PearFramebuffer::callPlatformFunction(const char *name, bool wait,
 	if (setMode) {
 		uint32_t width = (uint32_t)(uintptr_t)a;
 		uint32_t height = (uint32_t)(uintptr_t)b;
+		PearFBInfo previous = {};
+		const bool hadPrevious = device->info(&previous);
 		if (!device->setMode(width, height)) {
 			return kIOReturnUnsupported;
 		}
 		/* Keep the registry description in step with the new mode. */
 		PearFBInfo info = {};
-		if (device->info(&info)) {
-			setProperty("width", info.width, 32);
-			setProperty("height", info.height, 32);
-			setProperty("stride", info.stride, 32);
-			setProperty("framebuffer-length", info.length, 32);
-			setProperty("mode-generation", ++fModeGeneration, 32);
+		if (!device->info(&info)) {
+			return kIOReturnNotReady;
+		}
+		setProperty("width", info.width, 32);
+		setProperty("height", info.height, 32);
+		setProperty("stride", info.stride, 32);
+		setProperty("framebuffer-length", info.length, 32);
+		if (!hadPrevious || previous.width != info.width ||
+		    previous.height != info.height) {
+			if (++fModeGeneration == 0) {
+				/* Zero is reserved to mean that a client has no live map. */
+				++fModeGeneration;
+			}
+			setProperty("mode-generation", fModeGeneration, 32);
 		}
 		return kIOReturnSuccess;
 	}
@@ -969,6 +1076,324 @@ PearFramebuffer::callPlatformFunction(const char *name, bool wait,
 	return kIOReturnSuccess;
 }
 
+IOReturn
+PearFramebuffer::userPlatformFunction(const char *name, void *a, void *b,
+    void *c, void *d, uint32_t *generation)
+{
+	if (!fClientLock) {
+		return kIOReturnOffline;
+	}
+	IOLockLock(fClientLock);
+	IOReturn result = callPlatformFunctionLocked(name, a, b, c, d);
+	if (result == kIOReturnSuccess && generation) {
+		*generation = fModeGeneration;
+	}
+	IOLockUnlock(fClientLock);
+	return result;
+}
+
+IOReturn
+PearFramebuffer::userPresent(const PearFBRect *rect, uint32_t generation)
+{
+	if (!fClientLock) {
+		return kIOReturnOffline;
+	}
+	IOLockLock(fClientLock);
+	IOReturn result = generation == fModeGeneration
+	    ? callPlatformFunctionLocked(kPearFBPresentFunction,
+	        (void *)rect, NULL, NULL, NULL)
+	    : kIOReturnNotReady;
+	IOLockUnlock(fClientLock);
+	return result;
+}
+
+IOMemoryDescriptor *
+PearFramebuffer::copyFramebufferMemory(uint32_t *generation)
+{
+	if (!fClientLock) {
+		return NULL;
+	}
+	IOLockLock(fClientLock);
+	PearVirtIOGpu *device = fDevice;
+	IOMemoryDescriptor *memory = device
+	    ? device->copyFramebufferMemory() : NULL;
+	if (memory && generation) {
+		*generation = fModeGeneration;
+	}
+	IOLockUnlock(fClientLock);
+	return memory;
+}
+
+bool
+PearFramebufferUserClient::initWithTask(task_t owningTask, void *securityID,
+    UInt32 type, OSDictionary *properties)
+{
+	/*
+	 * A writable scanout is a display-server resource. Keep it unavailable to
+	 * ordinary processes; the kernel's in-bundle contract test is trusted.
+	 */
+	if (owningTask != kernel_task &&
+	    clientHasPrivilege(securityID, kIOClientPrivilegeAdministrator) !=
+	        kIOReturnSuccess) {
+		return false;
+	}
+	return IOUserClient::initWithTask(owningTask, securityID, type,
+	    properties);
+}
+
+bool
+PearFramebufferUserClient::start(IOService *provider)
+{
+	if (!IOService::start(provider)) {
+		return false;
+	}
+	fService = OSDynamicCast(PearFramebuffer, provider);
+	fMappedGeneration = 0;
+	if (!fService) {
+		return false;
+	}
+
+	/* Serialize control and mapping requests for one display connection. */
+	setProperty(kIOUserClientDefaultLockingKey, kOSBooleanTrue);
+	setProperty(kIOUserClientDefaultLockingSetPropertiesKey, kOSBooleanTrue);
+	setProperty(kIOUserClientDefaultLockingSingleThreadExternalMethodKey,
+	    kOSBooleanTrue);
+	return true;
+}
+
+void
+PearFramebufferUserClient::stop(IOService *provider)
+{
+	fService = NULL;
+	fMappedGeneration = 0;
+	IOService::stop(provider);
+}
+
+IOReturn
+PearFramebufferUserClient::clientClose(void)
+{
+	if (!isInactive()) {
+		terminate();
+	}
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearFramebufferUserClient::clientMemoryForType(UInt32 type,
+    IOOptionBits *options, IOMemoryDescriptor **memory)
+{
+	if (!options || !memory) {
+		return kIOReturnBadArgument;
+	}
+	*options = 0;
+	*memory = NULL;
+	if (type != kPearFBUserClientMemoryScanout || !fService) {
+		return kIOReturnBadArgument;
+	}
+	*memory = fService->copyFramebufferMemory(&fMappedGeneration);
+	if (!*memory) {
+		return kIOReturnNotReady;
+	}
+	/* Leave the linear scanout normally cached and writable by its compositor. */
+	*options = kIOMapDefaultCache;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearFramebufferUserClient::getInfo(IOExternalMethodArguments *arguments)
+{
+	if (!fService || !arguments || !arguments->structureOutput) {
+		return kIOReturnNotReady;
+	}
+	PearFBInfo info = {};
+	uint32_t generation = 0;
+	if (fService->userPlatformFunction(kPearFBGetInfoFunction, &info,
+	    NULL, NULL, NULL, &generation) != kIOReturnSuccess) {
+		return kIOReturnNotReady;
+	}
+	PearFBClientInfo *out =
+	    (PearFBClientInfo *)arguments->structureOutput;
+	out->width = info.width;
+	out->height = info.height;
+	out->stride = info.stride;
+	out->depth = info.depth;
+	out->format = info.format;
+	out->modeCount = info.modeCount;
+	out->length = info.length;
+	out->modeGeneration = generation;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearFramebufferUserClient::getModeCount(IOExternalMethodArguments *arguments)
+{
+	if (!fService || !arguments || !arguments->scalarOutput) {
+		return kIOReturnNotReady;
+	}
+	PearFBMode modes[kPearFBMaxModes] = {};
+	uint32_t count = 0;
+	IOReturn result = fService->userPlatformFunction(kPearFBGetModesFunction,
+	    modes, &count, (void *)(uintptr_t)kPearFBMaxModes, NULL);
+	if (result != kIOReturnSuccess || count > kPearFBMaxModes) {
+		return result == kIOReturnSuccess ? kIOReturnError : result;
+	}
+	arguments->scalarOutput[0] = count;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearFramebufferUserClient::getMode(IOExternalMethodArguments *arguments)
+{
+	if (!fService || !arguments || !arguments->scalarInput ||
+	    !arguments->structureOutput) {
+		return kIOReturnBadArgument;
+	}
+	const uint64_t index = arguments->scalarInput[0];
+	if (index >= kPearFBMaxModes) {
+		return kIOReturnBadArgument;
+	}
+	PearFBMode modes[kPearFBMaxModes] = {};
+	uint32_t count = 0;
+	IOReturn result = fService->userPlatformFunction(kPearFBGetModesFunction,
+	    modes, &count, (void *)(uintptr_t)kPearFBMaxModes, NULL);
+	if (result != kIOReturnSuccess) {
+		return result;
+	}
+	if (index >= count || count > kPearFBMaxModes) {
+		return kIOReturnBadArgument;
+	}
+	*(PearFBMode *)arguments->structureOutput = modes[index];
+	return kIOReturnSuccess;
+}
+
+IOReturn
+PearFramebufferUserClient::setMode(IOExternalMethodArguments *arguments)
+{
+	if (!fService || !arguments || !arguments->scalarInput) {
+		return kIOReturnBadArgument;
+	}
+	if (arguments->scalarInput[0] > UINT32_MAX ||
+	    arguments->scalarInput[1] > UINT32_MAX) {
+		return kIOReturnBadArgument;
+	}
+	IOReturn result = fService->userPlatformFunction(kPearFBSetModeFunction,
+	    (void *)(uintptr_t)arguments->scalarInput[0],
+	    (void *)(uintptr_t)arguments->scalarInput[1], NULL, NULL);
+	if (result == kIOReturnSuccess) {
+		/* Force an explicit remap before drawing or presenting after a mode set. */
+		fMappedGeneration = 0;
+	}
+	return result;
+}
+
+IOReturn
+PearFramebufferUserClient::present(IOExternalMethodArguments *arguments)
+{
+	if (!fService || !arguments || !arguments->structureInput) {
+		return kIOReturnBadArgument;
+	}
+	if (fMappedGeneration == 0) {
+		return kIOReturnNotReady;
+	}
+	const PearFBRect *rect =
+	    (const PearFBRect *)arguments->structureInput;
+	return fService->userPresent(rect, fMappedGeneration);
+}
+
+static IOReturn
+pearFBUserClientGetInfo(OSObject *target, void *,
+    IOExternalMethodArguments *arguments)
+{
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, target);
+	return client ? client->getInfo(arguments) : kIOReturnBadArgument;
+}
+
+static IOReturn
+pearFBUserClientGetModeCount(OSObject *target, void *,
+    IOExternalMethodArguments *arguments)
+{
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, target);
+	return client ? client->getModeCount(arguments) : kIOReturnBadArgument;
+}
+
+static IOReturn
+pearFBUserClientGetMode(OSObject *target, void *,
+    IOExternalMethodArguments *arguments)
+{
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, target);
+	return client ? client->getMode(arguments) : kIOReturnBadArgument;
+}
+
+static IOReturn
+pearFBUserClientSetMode(OSObject *target, void *,
+    IOExternalMethodArguments *arguments)
+{
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, target);
+	return client ? client->setMode(arguments) : kIOReturnBadArgument;
+}
+
+static IOReturn
+pearFBUserClientPresent(OSObject *target, void *,
+    IOExternalMethodArguments *arguments)
+{
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, target);
+	return client ? client->present(arguments) : kIOReturnBadArgument;
+}
+
+IOReturn
+PearFramebufferUserClient::externalMethod(uint32_t selector,
+    IOExternalMethodArguments *arguments, IOExternalMethodDispatch *,
+    OSObject *, void *)
+{
+	static IOExternalMethodDispatch dispatch[] = {
+		{
+			.function = pearFBUserClientGetInfo,
+			.checkScalarInputCount = 0,
+			.checkStructureInputSize = 0,
+			.checkScalarOutputCount = 0,
+			.checkStructureOutputSize = sizeof(PearFBClientInfo),
+		},
+		{
+			.function = pearFBUserClientGetModeCount,
+			.checkScalarInputCount = 0,
+			.checkStructureInputSize = 0,
+			.checkScalarOutputCount = 1,
+			.checkStructureOutputSize = 0,
+		},
+		{
+			.function = pearFBUserClientGetMode,
+			.checkScalarInputCount = 1,
+			.checkStructureInputSize = 0,
+			.checkScalarOutputCount = 0,
+			.checkStructureOutputSize = sizeof(PearFBMode),
+		},
+		{
+			.function = pearFBUserClientSetMode,
+			.checkScalarInputCount = 2,
+			.checkStructureInputSize = 0,
+			.checkScalarOutputCount = 0,
+			.checkStructureOutputSize = 0,
+		},
+		{
+			.function = pearFBUserClientPresent,
+			.checkScalarInputCount = 0,
+			.checkStructureInputSize = sizeof(PearFBRect),
+			.checkScalarOutputCount = 0,
+			.checkStructureOutputSize = 0,
+		},
+	};
+	if (!arguments || selector >= sizeof(dispatch) / sizeof(dispatch[0])) {
+		return kIOReturnBadArgument;
+	}
+	return IOUserClient::externalMethod(selector, arguments,
+	    &dispatch[selector], this, NULL);
+}
+
 /* FNV-1a over a strided sample of the scanout: cheap but sensitive to layout. */
 static uint32_t
 framebufferChecksum(const uint8_t *bytes, uint32_t length, uint32_t stride)
@@ -983,6 +1408,95 @@ framebufferChecksum(const uint8_t *bytes, uint32_t length, uint32_t stride)
 		}
 	}
 	return sum;
+}
+
+/*
+ * Exercise the same IOUserClient entry points used by IOKitLib. The boot-time
+ * client runs in kernel_task here, while the userspace library has a separate
+ * host-side contract test for Mach-port and mapping lifecycle behavior.
+ */
+static bool
+verifyPearFBUserClient(IOService *service, uint32_t width, uint32_t height)
+{
+	IOUserClient *baseClient = NULL;
+	IOReturn result = service->newUserClient(kernel_task, kernel_task, 0,
+	    NULL, &baseClient);
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, baseClient);
+	if (result != kIOReturnSuccess || !client) {
+		IOLog("PearFBTest: IOUserClient creation failed 0x%x\n", result);
+		if (baseClient) {
+			baseClient->release();
+		}
+		return false;
+	}
+
+	PearFBClientInfo info = {};
+	IOExternalMethodArguments args = {};
+	args.structureOutput = &info;
+	args.structureOutputSize = sizeof(info);
+	bool ok = client->getInfo(&args) == kIOReturnSuccess &&
+	    info.width == width && info.height == height &&
+	    info.format == kPearFBPixelBGRX && info.modeGeneration != 0;
+
+	uint64_t modeCount = 0;
+	args = {};
+	args.scalarOutput = &modeCount;
+	args.scalarOutputCount = 1;
+	ok = ok && client->getModeCount(&args) == kIOReturnSuccess &&
+	    modeCount > 0 && modeCount <= kPearFBMaxModes;
+
+	uint64_t modeIndex = 1;
+	PearFBMode mode = {};
+	args = {};
+	args.scalarInput = &modeIndex;
+	args.scalarInputCount = 1;
+	args.structureOutput = &mode;
+	args.structureOutputSize = sizeof(mode);
+	ok = ok && client->getMode(&args) == kIOReturnSuccess &&
+	    mode.width != 0 && mode.height != 0;
+
+	const uint64_t requestedMode[2] = {width, height};
+	args = {};
+	args.scalarInput = requestedMode;
+	args.scalarInputCount = 2;
+	ok = ok && client->setMode(&args) == kIOReturnSuccess;
+
+	IOOptionBits mapOptions = 0;
+	IOMemoryDescriptor *memory = NULL;
+	result = ok ? client->clientMemoryForType(
+	    kPearFBUserClientMemoryScanout, &mapOptions, &memory)
+	           : kIOReturnError;
+	IOMemoryMap *mapping = NULL;
+	if (result == kIOReturnSuccess && memory) {
+		mapping = memory->createMappingInTask(kernel_task, 0,
+		    kIOMapAnywhere | mapOptions);
+	}
+	if (!mapping || mapping->getSize() < info.length) {
+		ok = false;
+	} else {
+		PearFBRect rect = {width - 1, height - 1, 1, 1};
+		args = {};
+		args.structureInput = &rect;
+		args.structureInputSize = sizeof(rect);
+		volatile uint32_t *pixels =
+		    (volatile uint32_t *)mapping->getVirtualAddress();
+		pixels[(uint64_t)(height - 1) * info.stride / 4 + width - 1] =
+		    0x0000FF00U;
+		ok = client->present(&args) == kIOReturnSuccess;
+	}
+	if (mapping) {
+		mapping->release();
+	}
+	if (memory) {
+		memory->release();
+	}
+	(void)client->clientClose();
+	client->release();
+	if (ok) {
+		IOLog("PearFBTest: IOUserClient selectors and mapped scanout verified\n");
+	}
+	return ok;
 }
 
 bool
@@ -1055,6 +1569,11 @@ PearFBTest::start(IOService *provider)
 	}
 	IOLog("PearFBTest: mode %ux%u current, %u bytes mapped\n",
 	    active.width, active.height, view.length);
+	if (!verifyPearFBUserClient(provider, active.width, active.height)) {
+		IOLog("PearFBTest: IOUserClient contract failed\n");
+		provider->close(this);
+		return false;
+	}
 
 	/*
 	 * On a secondary display, the mode and mapped-pixel contract above

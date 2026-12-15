@@ -1,4 +1,5 @@
 subdir('libpearos')
+subdir('display')
 subdir('apps')
 subdir('tests')
 subdir('pearboot')

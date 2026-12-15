@@ -250,7 +250,9 @@ if want PearVirtIOGpu; then
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.h" "$VIRTIO_GPU_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio/virtio_common.cpp" "$VIRTIO_GPU_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio_gpu/virtio_gpu.cpp" "$VIRTIO_GPU_SRC/srcs/"
-    cp "$ROOT/src/kexts/pear_virtio_gpu/pear_framebuffer.h" "$VIRTIO_GPU_SRC/srcs/"
+    mkdir -p "$VIRTIO_GPU_SRC/include/pearos"
+    cp "$ROOT/src/include/pearos/pear_framebuffer.h" \
+        "$VIRTIO_GPU_SRC/include/pearos/"
     cp "$ROOT/src/kexts/pear_virtio_gpu/gpu_console.h" "$VIRTIO_GPU_SRC/srcs/"
     cp "$ROOT/src/kexts/pear_virtio_gpu/gpu_console.cpp" "$VIRTIO_GPU_SRC/srcs/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVirtIOGpu.kext/Contents/MacOS/PearVirtIOGpu" ]; then
@@ -266,7 +268,9 @@ if want PearVGA; then
     rm -rf "$VGA_SRC"
     mkdir -p "$VGA_SRC/srcs"
     cp "$ROOT/src/kexts/pear_vga/vga.cpp" "$VGA_SRC/srcs/"
-    cp "$ROOT/src/kexts/pear_virtio_gpu/pear_framebuffer.h" "$VGA_SRC/srcs/"
+    mkdir -p "$VGA_SRC/include/pearos"
+    cp "$ROOT/src/include/pearos/pear_framebuffer.h" \
+        "$VGA_SRC/include/pearos/"
     if [ "$FORCE" = 1 ] || [ ! -f "$OUT/PearVGA.kext/Contents/MacOS/PearVGA" ]; then
         build_one PearVGA "$VGA_SRC" "$ROOT/src/kexts/pear_vga/Info.plist"
     else

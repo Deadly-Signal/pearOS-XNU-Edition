@@ -87,6 +87,10 @@ def main():
     parser.add_argument("--log", type=Path, default=Path(tempfile.gettempdir())
                         / "pearboot-aml-runtime.log")
     args = parser.parse_args()
+    if args.vtd and not (Path("/dev/kvm").is_char_device() and
+                         os.access("/dev/kvm", os.R_OK | os.W_OK)):
+        parser.error("--vtd requires an accessible /dev/kvm; QEMU EIM requires "
+                     "KVM with kernel-irqchip=split")
     code = os.environ.get("OVMF_CODE") or next(
         (p for p in support["FIRMWARE"] if Path(p).is_file()), "")
     variables = Path(os.environ.get("OVMF_VARS") or code.replace("CODE", "VARS"))
@@ -101,7 +105,9 @@ def main():
         shutil.copyfile(variables, work / "vars.fd")
         serial, qmp = work / "serial", work / "qmp"
         command = [
-            "qemu-system-x86_64", "-M", "q35", "-cpu", "Haswell",
+            "qemu-system-x86_64",
+            *(["-accel", "kvm,kernel-irqchip=split"] if args.vtd else []),
+            "-M", "q35", "-cpu", "Haswell",
             "-m", "2G", "-smp", "2", "-nic", "none", "-vga", "std",
             # A conventional bridge avoids native PCIe slot interrupts.
             "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=on",

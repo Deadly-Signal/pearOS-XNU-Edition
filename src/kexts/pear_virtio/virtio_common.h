@@ -147,7 +147,8 @@ public:
 	}
 
 	bool allocatePage(DmaPage *page);
-	bool allocateBuffer(uint32_t length, DmaBuffer *buffer);
+	bool allocateBuffer(uint32_t length, DmaBuffer *buffer,
+	    IOOptionBits memoryOptions = 0);
 	bool allocateQueue(uint16_t index, SplitQueue *queue, uint16_t size);
 	bool configureQueue(uint16_t index, SplitQueue *queue, IOService *interruptProvider = NULL);
 	bool waitForInterrupt();

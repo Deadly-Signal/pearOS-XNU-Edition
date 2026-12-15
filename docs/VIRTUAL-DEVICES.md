@@ -118,17 +118,35 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      operations, but does not alias the VirtIO GPU's `PearFramebuffer` class
      or take ownership of XNU's GOP console. Its in-bundle contract client
      verifies the service during boot.
-     `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
-     requires text pixels and the refresh marker at 1024x768, then waits for the
-     shell prompt and requires the text area to grow.
-     The Darwin shell regression exercises the default `-vga std` path over
+      `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
+      requires text pixels and the refresh marker at 1024x768, then waits for the
+      shell prompt and requires the text area to grow. The display-server path
+      is also exposed through `PearFramebufferUserClient`: the C API in
+      `src/display/pear_framebuffer_client.h` discovers the service, queries
+      mode information, maps the writable scanout, changes modes with
+      generation-safe remapping, and presents bounded rectangles. Its narrow
+      IOKit bridge is built from XNU's `device.defs` MIG interface, avoiding a
+      dependency on the unstaged IOKit.framework:
+
+      ```sh
+      ./scripts/build-pearframebuffer-client.sh
+      ```
+
+      This produces `build/darwin/libpearframebuffer.a` and the Darwin
+      `pear-framebuffer-test` integration client. When a real Darwin userland
+      is staged, `scripts/test-virtio-gpu-qemu.sh` runs that client and checks
+      its presented green marker in QMP screendumps. The service restricts
+      writable connections to administrators; the in-kernel contract test
+      remains available for boot-time validation.
+      The Darwin shell regression exercises the default `-vga std` path over
      both QEMU's framed-socket peer and TAP. The TAP multiqueue run checks two
      negotiated queue pairs, injected block/network reset recovery, QMP link
      down/up notifications, serial shell input and 24 UDP echoes; the framed
      socket run independently checks serial shell interaction and 24 UDP
      round trips.
-     A userspace IOUserClient and the
-     IOGraphicsFamily port (`WindowServer`/`SkyLight` ABI) remain.
+      This is a pearOS display-server interface, not Apple's
+      `IOFramebuffer`/IOGraphicsFamily ABI; it does not by itself make Apple's
+      `WindowServer` or `SkyLight` compatible.
      When UEFI root-bridge Configuration() is unavailable or incomplete,
      pearBoot now loads the checksummed DSDT and SSDTs through the pinned
      Rust `acpi` 6.1.1 interpreter (MIT/Apache-2.0). It checks table pointers

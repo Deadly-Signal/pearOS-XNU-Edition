@@ -15,7 +15,7 @@
 #include <IOKit/IOService.h>
 #include <stdint.h>
 #include <string.h>
-#include "pear_framebuffer.h"
+#include <pearos/pear_framebuffer.h>
 
 #define super IOService
 

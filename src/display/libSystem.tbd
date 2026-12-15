@@ -1,0 +1,29 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [
+      ___bzero,
+      _NDR_record,
+      _host_get_special_port,
+      _mach_host_self,
+      _mach_msg,
+      _mach_msg_destroy,
+      _mach_port_deallocate,
+      _mach_task_self_,
+      _memcpy,
+      _memcmp,
+      _memset,
+      _mig_dealloc_reply_port,
+      _mig_get_reply_port,
+      _mig_put_reply_port,
+      _mig_strncpy,
+      _mig_strncpy_zerofill,
+      _strcmp,
+      _strlen,
+      _write,
+      dyld_stub_binder
+    ]
+...

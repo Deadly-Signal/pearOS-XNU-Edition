@@ -154,3 +154,33 @@ fi
 sleep 1
 python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" \
     --min-lit $((first_lit + 300)) "$GPU_QMP_PORT" "$WORK/shell.ppm"
+
+# Drive the actual Mach-O client through Bash after the kernel console is
+# visible. This exercises service discovery, selectors, a userspace map,
+# mode changes, present, and the guest's visible scanout.
+python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" \
+    /usr/libexec/pearos/pear-framebuffer-test
+for _ in $(seq 1 $((TIMEOUT * 10))); do
+    if grep -q "PearFBClientTest: PASS open/query/map/mode/present" "$LOG"; then
+        break
+    fi
+    if grep -q "PearFBClientTest: FAIL" "$LOG"; then
+        echo "FAIL: the userspace framebuffer client rejected its IOUserClient path" >&2
+        tail -40 "$LOG" >&2
+        exit 1
+    fi
+    if grep -q "panic(cpu" "$LOG"; then
+        echo "FAIL: XNU panicked during the userspace framebuffer-client test" >&2
+        tail -40 "$LOG" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+if ! grep -q "PearFBClientTest: PASS open/query/map/mode/present" "$LOG"; then
+    echo "FAIL: userspace did not complete the framebuffer-client regression" >&2
+    tail -40 "$LOG" >&2
+    exit 1
+fi
+python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --pearfb-marker \
+    "$GPU_QMP_PORT" "$WORK/pearfb-client.ppm"
+echo "PASS: userspace PearFramebuffer IOUserClient mapped and presented visible pixels"

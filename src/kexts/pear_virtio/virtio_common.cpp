@@ -272,7 +272,8 @@ Transport::allocatePage(DmaPage *page)
 }
 
 bool
-Transport::allocateBuffer(uint32_t length, DmaBuffer *buffer)
+Transport::allocateBuffer(uint32_t length, DmaBuffer *buffer,
+    IOOptionBits memoryOptions)
 {
 	if (!buffer || length == 0) {
 		return false;
@@ -288,7 +289,7 @@ Transport::allocateBuffer(uint32_t length, DmaBuffer *buffer)
 	buffer->length = 0;
 	buffer->segmentCount = 0;
 	buffer->memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
-	    kIODirectionInOut, length, 4096);
+	    kIODirectionInOut | memoryOptions, length, 4096);
 	buffer->command = IODMACommand::withSpecification(
 	    kIODMACommandOutputHost64, 64, 0,
 	    IODMACommand::kMapped, 0, 1);
