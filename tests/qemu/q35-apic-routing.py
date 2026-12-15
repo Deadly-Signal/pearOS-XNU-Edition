@@ -2,10 +2,56 @@
 # SPDX-License-Identifier: MIT
 """Verify that writable ICH9 device routing actually moves an APIC interrupt."""
 
+import argparse
+import os
 import pathlib
 import socket
+import struct
 import subprocess
 import tempfile
+
+
+def read_firmware_tables(stream):
+    # fw_cfg DMA copies the ACPI blob into unused guest RAM while CPUs are
+    # stopped. The numeric fields on this interface are big-endian.
+    def command(text):
+        stream.write(text + "\n")
+        stream.flush()
+        reply = stream.readline().strip()
+        if not (reply == "OK" or reply.startswith("OK ")):
+            raise RuntimeError(f"{text}: {reply}")
+        return reply[3:]
+
+    def read_file(selector, size):
+        control = (selector << 16) | 8 | 2  # select and read
+        descriptor = struct.pack(">IIQ", control, size, 0x110000)
+        command(f"write 0x100000 16 0x{descriptor.hex()}")
+        command("outl 0x514 0")
+        command("outl 0x518 0x1000")  # big-endian encoding of 0x00100000
+        if int(command("readl 0x100000"), 16) != 0:
+            raise RuntimeError(f"fw_cfg DMA failed for selector {selector:#x}")
+        return b"".join(bytes.fromhex(command(f"read {0x110000 + offset:#x} {min(size - offset, 4096)}")[2:])
+                        for offset in range(0, size, 4096))
+
+    count, = struct.unpack(">I", read_file(0x19, 4))
+    if not 0 < count <= 256:
+        raise RuntimeError(f"invalid fw_cfg file count: {count}")
+    directory = read_file(0x19, 4 + count * 64)
+    for size, selector, _, name in struct.iter_unpack(">IHH56s", directory[4:]):
+        if name.rstrip(b"\0") != b"etc/acpi/tables":
+            continue
+        if not 36 <= size <= 1024 * 1024:
+            raise RuntimeError(f"invalid fw_cfg ACPI blob size: {size}")
+        tables = read_file(selector, size)
+        def slice_table(offset, signature):
+            length, = struct.unpack_from("<I", tables, offset + 4)
+            if offset < 0 or tables[offset:offset + 4] != signature or not 36 <= length <= size - offset:
+                raise RuntimeError(f"invalid Q35 {signature!r} table")
+            return tables[offset:offset + length]
+
+        return (slice_table(tables.index(b"DSDT"), b"DSDT"),
+                slice_table(tables.index(b"APICLINK") - 16, b"SSDT"))
+    raise RuntimeError("fw_cfg did not expose etc/acpi/tables")
 
 
 def exercise(stream):
@@ -58,9 +104,21 @@ def exercise(stream):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--aml", action="store_true", help="also exercise the compiled SSDT in pearOS AML")
+    args = parser.parse_args()
     # QEMU connects back to the listener. Keep the CPU halted: only qtest
     # drives configuration, the chipset and the test PCI function.
     with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+        work = pathlib.Path(directory)
+        source = pathlib.Path(__file__).resolve()
+        fixture = work / "q35-apic-links"
+        dsdt = work / "q35-dsdt.aml"
+        ssdt = work / "q35-ssdt.aml"
+        extra = []
+        if args.aml:
+            subprocess.run(["iasl", "-p", fixture, source.with_name("q35-apic-links.asl")], check=True)
+            extra = ["-acpitable", f"file={fixture.with_suffix('.aml')}"]
         endpoint = pathlib.Path(directory) / "qtest"
         listener.bind(str(endpoint))
         listener.listen()
@@ -70,12 +128,30 @@ def main():
             "-monitor", "none", "-serial", "none",
             "-device", "edu,addr=1d", "-device", "edu,addr=1c",
             "-qtest", f"unix:{endpoint}", "-qtest-log", "none",
+            *extra,
         ]) as qemu:
             try:
                 connection, _ = listener.accept()
                 with connection, connection.makefile("rw", encoding="ascii") as stream:
                     connection.settimeout(10)
+                    if args.aml:
+                        base, fixture_table = read_firmware_tables(stream)
+                        dsdt.write_bytes(base)
+                        ssdt.write_bytes(fixture_table)
                     exercise(stream)
+                    if args.aml:
+                        # Rust owns qtest while evaluating the actual AML.
+                        # Socket timeouts are set separately in the child.
+                        connection.setblocking(True)
+                        fd = connection.fileno()
+                        subprocess.run([
+                            "cargo", "+nightly", "test", "--locked",
+                            "--manifest-path", source.parents[2] / "src/pearboot/Cargo.toml",
+                            "--target", "x86_64-unknown-linux-gnu", "--features", "aml",
+                            "q35_apic_link_batch", "--", "--ignored", "--nocapture",
+                        ], env={**os.environ, "PEAR_QTEST_FD": str(fd), "PEAR_Q35_DSDT": str(dsdt),
+                                "PEAR_Q35_SSDT": str(ssdt)},
+                           pass_fds=(fd,), check=True, timeout=180)
             finally:
                 qemu.terminate()
     print("PASS: Q35 D29IR/D28IR moved two EDU inputs from GSI 16 to 17/18 and back")

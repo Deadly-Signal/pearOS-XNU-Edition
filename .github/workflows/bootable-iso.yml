@@ -38,10 +38,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           ./scripts/install-deps-debian.sh
-          sudo apt-get install -y e2fsprogs expect netcat-openbsd ovmf qemu-system-x86 xorriso
-
-      - name: Verify Q35 IOAPIC routing hardware
-        run: python3 tests/qemu/q35-apic-routing.py
+          sudo apt-get install -y acpica-tools e2fsprogs expect netcat-openbsd ovmf qemu-system-x86 xorriso
 
       - name: Install stable Rust for Darwin
         uses: dtolnay/rust-toolchain@stable
@@ -50,6 +47,9 @@ jobs:
 
       - name: Install nightly Rust for pearBoot and kernel AML
         run: rustup toolchain install nightly --profile minimal --component rust-src --target x86_64-unknown-uefi
+
+      - name: Verify live Q35 AML link programming and IOAPIC delivery
+        run: python3 tests/qemu/q35-apic-routing.py --aml
 
       - name: Install Nix for the open-source Darwin runtime
         uses: cachix/install-nix-action@v31

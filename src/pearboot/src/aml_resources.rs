@@ -403,6 +403,10 @@ fn discover_routes(interpreter: &Interpreter<ReadOnlyHandler<'_>>, handler: &Rea
     Ok(count)
 }
 
+#[cfg(all(test, unix))]
+#[path = "aml_q35_test.rs"]
+mod q35_test;
+
 #[cfg(test)]
 mod tests {
     extern crate std;

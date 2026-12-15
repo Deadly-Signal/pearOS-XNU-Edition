@@ -249,9 +249,14 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      routing in its Root Complex Register Block. Run
      `python3 tests/qemu/q35-apic-routing.py` to verify that `D29IR` and
      `D28IR` move two EDU interrupts from IOAPIC input 16 to 17/18 and back.
-     This tests hardware delivery independently of AML readback. The guest fixture
-     still needs an active `_PRT` link backed by that register and a
-     publication adapter for verified changes.
+     Add `--aml` (requires `iasl` and nightly Rust) to inject the two-link
+     SSDT and run QEMU's DSDT and SSDT together in the pearOS interpreter.
+     The test masks both PCI sources, checks IOAPIC quiescence and verifies
+     `_CRS` against real register readback. It suppresses the second write
+     once, then checks that both sources still deliver on GSI 16 and that
+     no route was published by the test owner. The successful retry
+     publishes to the test owner and verifies delivery on 17 and 18.
+     XNU still needs its own RCBA owner and a publication adapter.
      The resident SystemIO owner also permits exact 32-bit reads of
      a validated, non-overlapping FADT PM timer. Other AML region and driver
      ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only
