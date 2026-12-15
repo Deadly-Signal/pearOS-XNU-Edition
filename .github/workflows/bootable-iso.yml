@@ -81,7 +81,24 @@ jobs:
           ./scripts/bootstrap-xnu-toolchain.sh --jobs 2 >/tmp/pear-toolchain.log 2>&1 || { tail -100 /tmp/pear-toolchain.log; exit 1; }
           ./scripts/apply-xnu-patches.sh
           ./scripts/stage-xnu-fakeroot.sh --jobs 2 >/tmp/pear-fakeroot.log 2>&1 || { tail -100 /tmp/pear-fakeroot.log; exit 1; }
-          ./scripts/build-xnu.sh --jobs 2 >/tmp/pear-xnu.log 2>&1 || { tail -100 /tmp/pear-xnu.log; exit 1; }
+          ./scripts/build-xnu.sh --jobs 2 >/tmp/pear-xnu.log 2>&1 || {
+            # The warning-heavy XNU build can push the actual errors out of the tail.
+            grep -n -m 50 -E '(^|[[:space:]])(fatal )?error:' /tmp/pear-xnu.log || true
+            tail -100 /tmp/pear-xnu.log
+            exit 1
+          }
+
+      - name: Upload XNU build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xnu-build-logs
+          path: |
+            /tmp/pear-toolchain.log
+            /tmp/pear-fakeroot.log
+            /tmp/pear-xnu.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Build kexts and stage the Darwin root filesystem
         run: |
