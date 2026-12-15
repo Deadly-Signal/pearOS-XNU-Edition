@@ -281,7 +281,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
       without publication, and delivery on the committed inputs. Wire
       the same scenario through the XNU reservation and PCI nub path.
       The kernel has a host-tested staging helper which expands each link
-      change to all route users and rejects stale or conflicting batches.
+      change to all route users, rejects stale or conflicting batches, and
+      holds the staged old/new union. Connect this boundary to the live owner
+      and publication path; the helper alone does not program hardware.
 - [ ] Extend AML region ownership and PCI drivers.
 - [x] Resolve nested DMAR subtree scopes and select the closest matching
       bridge on the PCI provider's validated requester path.

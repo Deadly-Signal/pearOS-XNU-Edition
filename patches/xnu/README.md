@@ -40,7 +40,8 @@ The pre-publication PCI IRQ reservation and link transaction hold are in
 `PearPciIrqReservation.h`; `src/kernel/aml/src/link_transaction.rs`
 exercises the real XNU hold with isolated synthetic AML methods.
 The same header stages complete proposed route sets from canonical link
-identities; it does not authorize writes or publish changed routes.
+identities and can hold their old/new union as one operation; it does not
+authorize writes or publish changed routes.
 The same opt-in test lends a thread-bound, pre-publication ICH9 PIRQ
 callback from PearPCIScan to the firmware AML fixture.
 Rebuild the loader, kernel and PCI provider together.

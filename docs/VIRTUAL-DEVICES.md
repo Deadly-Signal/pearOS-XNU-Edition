@@ -258,7 +258,9 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      publishes to the test owner and verifies delivery on 17 and 18.
      XNU's batch-staging helper maps a planned link change to every route
      sharing its source identity and rejects stale claims or conflicts with
-     unchanged routes. It does not publish the staged batch. XNU still needs
+     unchanged routes. Its `beginLinks` operation stages and holds that same
+     complete old/new route union under the caller's route lock. This remains
+     a host-tested boundary and does not publish the staged batch. XNU still needs
      its own RCBA owner and a publication adapter.
      The resident SystemIO owner also permits exact 32-bit reads of
      a validated, non-overlapping FADT PM timer. Other AML region and driver

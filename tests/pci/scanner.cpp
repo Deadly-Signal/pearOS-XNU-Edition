@@ -184,6 +184,50 @@ int main(int argc, char **argv) {
 	assert(!stage());
 	identities[2][64] = 0;
 	assert(stage());
+	// The same staged batch must be the one held until readback decides
+	// whether to publish it. Failed acquisition must not create a hold.
+	PearPciIrqHold linkHold;
+	auto allEligible = [](uint32_t gsi) { return gsi >= 16 && gsi <= 23; };
+	firmware[1].gsi = 19;
+	assert(!linkHold.beginLinks(firmware, &identities[0][0], 4, changes, 2,
+	    staged, allEligible) && !linkHold.active());
+	firmware[1].gsi = 16;
+	auto deny18 = [](uint32_t gsi) { return gsi != 18; };
+	assert(!linkHold.beginLinks(firmware, &identities[0][0], 4, changes, 2,
+	    staged, deny18) && !linkHold.active());
+	assert(linkHold.beginLinks(firmware, &identities[0][0], 4, changes, 2,
+	    staged, allEligible));
+	assert(linkHold.blocks(16) && linkHold.blocks(17) &&
+	    linkHold.blocks(18) && linkHold.blocks(20));
+	unsigned committed = 0;
+	assert(linkHold.finish(PearIrqOutcome::RolledBack,
+	    [&](const PearPciIrqRequest *batch, unsigned n) {
+		    assert(n == 4 && batch[0].gsi == 16 && batch[2].gsi == 16);
+	    }));
+	assert(committed == 0 && !linkHold.active());
+	assert(linkHold.beginLinks(firmware, &identities[0][0], 4, changes, 2,
+	    staged, allEligible));
+	assert(linkHold.finish(PearIrqOutcome::Committed,
+	    [&](const PearPciIrqRequest *batch, unsigned n) {
+		    assert(n == 4 && batch[0].gsi == 17 && batch[1].gsi == 17 &&
+		        batch[2].gsi == 18 && batch[3].gsi == 20);
+		    ++committed;
+	    }));
+	assert(committed == 1 && firmware[0].gsi == 16);
+	// An uncertain hardware restore must retain the entire union and must
+	// never call the publication callback or allow a subsequent batch.
+	PearPciIrqHold quarantined;
+	assert(quarantined.beginLinks(firmware, &identities[0][0], 4, changes, 2,
+	    staged, allEligible));
+	assert(quarantined.finish(PearIrqOutcome::Quarantine,
+	    [&](const PearPciIrqRequest *, unsigned) { ++committed; }));
+	assert(committed == 1 && quarantined.active() && quarantined.blocks(16) &&
+	    quarantined.blocks(17) && quarantined.blocks(18) && quarantined.blocks(20));
+	assert(!quarantined.beginLinks(firmware, &identities[0][0], 4, changes, 2,
+	    staged, allEligible));
+	assert(!quarantined.finish(PearIrqOutcome::Committed,
+	    [&](const PearPciIrqRequest *, unsigned) { ++committed; }));
+	assert(committed == 1);
 	PearPciIrqHold hold;
 	PearPciIrqRequest oldRoutes[] = {{20,7},{22,3}}, newRoutes[] = {{20,3},{23,7}};
 	auto eligible = [](uint32_t gsi) { return gsi >= 16 && gsi < 24; };
