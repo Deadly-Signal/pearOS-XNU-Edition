@@ -237,11 +237,16 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      present, XNU reloads it into an isolated discovery namespace, selects
      APIC routing, independently evaluates link _CRS descriptors, and checks
      the same decoder's GSI and electrical flags before IRQ reservation.
-     No writable operation-region owner is installed; denied access or an
-     exhausted execution budget cannot authorize a route. QEMU q35 verified
-     all 128 linked routes. Legacy handoffs retain fixed routing without
-     authority to reprogram links. Publishing revised real _PRT assignments
-     and granting a chipset-specific writable region owner remain pending.
+     That namespace has no writable operation-region owner; denied access
+     or an exhausted execution budget cannot authorize a route. The opt-in
+     Q35 test uses a separate namespace with a byte-only ICH9 owner for
+     PIRQ E/F. It runs firmware `_SRS` with the PCI functions quiesced, the
+     corresponding IOAPIC inputs held and both old and new PIC inputs
+     masked, verifies the entire batch in `_CRS` and PCI config space, then
+     restores the original bytes before APIC route reservation. Q35's
+     writable links select legacy PIC IRQs; the APIC `_PRT` uses fixed
+     links. Publishing changed APIC routes needs a chipset with writable
+     APIC routing and a matching owner.
      The resident SystemIO owner also permits exact 32-bit reads of
      a validated, non-overlapping FADT PM timer. Other AML region and driver
      ownership remains to be expanded. `vtd-remap` is an opt-in interrupt-only

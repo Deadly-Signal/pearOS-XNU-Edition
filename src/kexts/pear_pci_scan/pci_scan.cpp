@@ -1130,6 +1130,25 @@ pci_load_intx_routes(IORegistryEntry *chosen)
 	printf("pearos-pci: validated %u linked INTx source identities\n", linked);
 }
 
+// The boot preflight lends the AML fixture access to PIRQ E/F only.
+static bool
+pci_ich9_pirq(uint8_t reg, bool write, uint8_t *value)
+{
+	if (!value || (reg != 0x68 && reg != 0x69)) return false;
+	IOLockLock(gPciConfigLock);
+	auto *ecam = pci_ecam_address(0, 0, 31, 0, reg);
+	const bool owned = ecam && pci_read_unlocked(0, 0, 31, 0, 0) == 0x29188086 &&
+	    pci_read_unlocked(0, 0, 0, 0, 0) == 0x29c08086;
+	if (owned) {
+		// Exact byte access: adjacent PIRQ routes are independent.
+		auto *byte = ecam + (reg & 3);
+		if (write) *byte = *value;
+		else *value = *byte;
+	}
+	IOLockUnlock(gPciConfigLock);
+	return owned;
+}
+
 // Publish only routes accepted by the shared kernel IRQ allocator. Keep
 // rejected entries in the table: a denied exact match must never swizzle
 // into a different route. The synchronous batch completes before matching.
@@ -1142,7 +1161,8 @@ pci_reserve_intx_routes(bool quiescent)
 		batch[i] = {gIntxRoutes[i].gsi, gIntxRoutes[i].flags};
 	IOService *platform = IOService::getPlatform();
 	bool ok = quiescent && platform && platform->callPlatformFunction("PearReservePCIRoutes", false,
-	    batch, (void *)(uintptr_t)gIntxCount, (void *)(uintptr_t)gCompleteIrqPreflight, NULL) == kIOReturnSuccess;
+	    batch, (void *)(uintptr_t)gIntxCount, (void *)(uintptr_t)gCompleteIrqPreflight,
+	    (void *)pci_ich9_pirq) == kIOReturnSuccess;
 	unsigned accepted = 0;
 	for (unsigned i = 0; i < gIntxCount; ++i) {
 		auto &r = gIntxRoutes[i];

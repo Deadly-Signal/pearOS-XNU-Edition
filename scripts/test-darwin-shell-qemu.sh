@@ -420,8 +420,15 @@ if {$env(PEARBOOT_DARWIN_LINK_FIXTURE) == 1} {
     wait_for_text {PearPlatformExpert: link fixture hold rolled back} "kernel AML link rollback missing"
     wait_for_text {PearPlatformExpert: link fixture hold committed} "kernel AML link commit missing"
     wait_for_text {PearAML: reserved link fixture: rollback and commit verified} "kernel AML link readback missing"
+    set preflight_end [wait_for_text {pre-publication IRQ source preflight passed} \
+        "PCI sources were not quiesced before the live _SRS batch"]
+    set ich9_end [wait_for_text {PearAML: ICH9 PIRQ _SRS batch verified by _CRS and PCI readback; original bytes restored} \
+        "live Q35 legacy routing batch did not verify and restore" $preflight_end]
+    wait_for_text {firmware PCI INTx routes before publication} \
+        "APIC routes were not reserved after the verified live _SRS batch" $ich9_end
     wait_for_text {PearAML: firmware link readback verified 128/128 linked routes} "real firmware link readback did not match all Q35 routes"
     puts "PASS: isolated AML link _SRS rollback and commit under real XNU IRQ holds"
+    puts "PASS: real Q35 ICH9 legacy _SRS batch, register readback and restoration before APIC route publication"
     puts "PASS: real Q35 firmware link readback verified 128/128 routes"
 }
 if {$env(PEARBOOT_DARWIN_GENERIC_INTX) == 1} {

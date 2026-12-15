@@ -39,6 +39,8 @@ diagnostics.
 The pre-publication PCI IRQ reservation and link transaction hold are in
 `PearPciIrqReservation.h`; `src/kernel/aml/src/link_transaction.rs`
 exercises the real XNU hold with isolated synthetic AML methods.
+The same opt-in test lends a thread-bound, pre-publication ICH9 PIRQ
+callback from PearPCIScan to the firmware AML fixture.
 Rebuild the loader, kernel and PCI provider together.
 
 The console mirror and video-console attach helpers are fork additions in

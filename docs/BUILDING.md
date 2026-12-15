@@ -298,7 +298,10 @@ PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
 
 The link fixture additionally requires verified pre-publication PCI source
 masking and tests isolated AML link methods through the real kernel IRQ
-hold/rollback boundary. It does not write physical link registers.
+hold/rollback boundary. It also runs the real Q35 `LNKE`/`LNKF` methods
+against ICH9 PIRQ E/F, checks both AML `_CRS` and PCI byte readback, and
+requires exact restoration before APIC route reservation. Rebuild XNU
+and `PearPCIScan` together before building the EFI image.
 Keep VirtIO on MSI-X for this test so EDU releases its own route. The
 versioned firmware handoff supports multiple domains; QEMU still tests a
 single live unit. This does not enable DMA translation or claim physical

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Opt-in kernel regression for the real IRQ reservation boundary.
-//! The interpreter owns an isolated namespace containing only synthetic
-//! link methods. No physical region handler is installed.
-use super::{Host, log, load_namespace, irq_resource::link_irq};
+use super::{Host, OpRegion, RegionHandler, RegionSpace, log, load_namespace, irq_resource::link_irq};
 use acpi::Handler;
 use acpi::aml::{AmlError, Interpreter, namespace::AmlName, object::Object,
-    pci_routing::{apply_reserved_link_plan, choose_link, plan_links,
+    pci_routing::{apply_reserved_link_plan, choose_link, plan_links, program_link,
         LinkIrqClaim, LinkReservation, LinkTransactionOutcome}};
 use alloc::{vec, vec::Vec};
 
@@ -13,6 +11,89 @@ extern "C" {
     fn pear_irq_link_begin(before: *const LinkIrqClaim, old_count: usize,
         after: *const LinkIrqClaim, new_count: usize) -> bool;
     fn pear_irq_link_finish(outcome: u32) -> bool;
+    fn pear_aml_ich9_pirq(reg: u8, write: bool, value: *mut u8) -> bool;
+}
+
+struct Ich9Pirq(AmlName);
+impl Ich9Pirq {
+    fn register(&self, region: &OpRegion, offset: usize, width: usize) -> Result<u8, AmlError> {
+        if region.parent_device_path != self.0 || region.base != 0x60 ||
+            region.length != 12 || width != 1 || !matches!(offset, 8 | 9) {
+            log(&alloc::format!("ICH9 PIRQ region denied: {region:?} offset={offset} width={width}"));
+            return Err(AmlError::HostAccessDenied);
+        }
+        Ok(0x60 + offset as u8)
+    }
+
+    fn access(reg: u8, write: bool, mut value: u8) -> Result<u8, AmlError> {
+        if unsafe { pear_aml_ich9_pirq(reg, write, &mut value) } { Ok(value) }
+        else { Err(AmlError::HostAccessDenied) }
+    }
+}
+
+impl RegionHandler for Ich9Pirq {
+    fn read(&self, region: &OpRegion, offset: usize, width: usize) -> Result<u64, AmlError> {
+        Self::access(self.register(region, offset, width)?, false, 0).map(u64::from)
+    }
+
+    fn write(&self, region: &OpRegion, offset: usize, width: usize, value: u64) -> Result<(), AmlError> {
+        if !matches!(value, 5 | 10 | 11) { return Err(AmlError::HostAccessDenied); }
+        Self::access(self.register(region, offset, width)?, true, value as u8)?;
+        Ok(())
+    }
+}
+
+fn exercise_ich9(data: &[u8]) -> Result<(), AmlError> {
+    let host = Host::default();
+    let mut vm = load_namespace(data, &host)?;
+    vm.install_region_handler(RegionSpace::PciConfig, Ich9Pirq("\\_SB_.PCI0.SF8_".parse()?));
+    let links = ["\\_SB_.LNKE".parse::<AmlName>()?, "\\_SB_.LNKF".parse()?];
+    // Q35's fixed APIC inputs for PIRQ E/F are 20/21. These are
+    // held throughout, but the writable links only program PIC routing.
+    let claims = [LinkIrqClaim { gsi: 20, flags: 7 }, LinkIrqClaim { gsi: 21, flags: 7 }];
+    let mut reservation = KernelReservation;
+    reservation.begin(&claims, &claims)?;
+    let mut restored = true;
+    let result = (|| {
+        let regs = [0x68, 0x69];
+        let original = [Ich9Pirq::access(regs[0], false, 0)?, Ich9Pirq::access(regs[1], false, 0)?];
+        let targets = original.map(|byte| if byte & 0xf == 10 { 11 } else { 10 });
+        let programmed = (|| {
+            for (link, target) in links.iter().zip(targets) {
+                program_link(&mut vm, link, target.into())?;
+            }
+            // Check the entire batch again after the final _SRS, through
+            // both firmware _CRS and independent config-space readback.
+            for ((link, reg), target) in links.iter().zip(regs).zip(targets) {
+                let crs = "_CRS".parse::<AmlName>()?.resolve(link)?;
+                if link_irq(&vm.evaluate(crs, vec![])?.as_buffer()?, 0).map(|r| r.0) != Some(target.into())
+                    || Ich9Pirq::access(reg, false, 0)? != target {
+                    return Err(AmlError::PrtInvalidGsi);
+                }
+            }
+            host.aml_checkpoint()
+        })();
+        // Save the complete bytes, including the PIC disable bit that _CRS
+        // does not describe. Restore even if a firmware method failed.
+        for (reg, byte) in regs.into_iter().zip(original).rev() {
+            restored &= Ich9Pirq::access(reg, true, byte).is_ok() &&
+                Ich9Pirq::access(reg, false, 0) == Ok(byte);
+        }
+        programmed
+    })();
+    reservation.finish(if restored { LinkTransactionOutcome::RolledBack }
+        else { LinkTransactionOutcome::Quarantine })?;
+    if !restored { return Err(AmlError::LinkRestoreFailed); }
+    result
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pear_vm_ich9_link_fixture(data: *const u8, len: usize) -> bool {
+    if data.is_null() || len == 0 || len > 16 * 1024 * 1024 { return false; }
+    match exercise_ich9(core::slice::from_raw_parts(data, len)) {
+        Ok(()) => { log("ICH9 PIRQ _SRS batch verified by _CRS and PCI readback; original bytes restored"); true }
+        Err(e) => { log(&alloc::format!("ICH9 PIRQ _SRS batch failed: {e:?}")); false }
+    }
 }
 
 struct KernelReservation;

@@ -273,6 +273,9 @@ a pearOS/Darwin `init` and print a shell prompt over serial.
 - [ ] Finish live link batch programming: integrate chipset-specific writable
       region owners and publish revised routes only after verified _SRS and
       full affected-source quiescence.
+      Q35's writable ICH9 PIRQ links only control legacy PIC routing; the
+      opt-in test exercises them with readback and restoration before the
+      independently verified, fixed APIC routes are reserved.
 - [ ] Extend AML region ownership and PCI drivers.
 - [x] Resolve nested DMAR subtree scopes and select the closest matching
       bridge on the PCI provider's validated requester path.

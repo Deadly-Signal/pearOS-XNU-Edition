@@ -907,7 +907,11 @@ where
                         };
                         self.namespace.lock().insert(
                             name.resolve(&context.current_scope)?,
-                            Object::BufferField { buffer: buffer.clone(), offset: offset as usize, length }.wrap(),
+                            Object::BufferField {
+                                buffer: buffer.clone().unwrap_transparent_reference(),
+                                offset: offset as usize,
+                                length,
+                            }.wrap(),
                         )?;
                         context.retire_op(op);
                     }
@@ -924,7 +928,7 @@ where
                         self.namespace.lock().insert(
                             name.resolve(&context.current_scope)?,
                             Object::BufferField {
-                                buffer: buffer.clone(),
+                                buffer: buffer.clone().unwrap_transparent_reference(),
                                 offset: bit_index as usize,
                                 length: num_bits as usize,
                             }
@@ -2874,9 +2878,20 @@ where
         if field.bit_length == 0 { return Ok(()); }
         trace!("AML field write. Field = {:?}. Value = {}", field, value);
 
+        let buffer_field;
         let value_bytes = match &*value {
             Object::Integer(value) => &value.to_le_bytes() as &[u8],
             Object::Buffer(bytes) => bytes,
+            Object::BufferField { length, .. } => {
+                // Firmware _SRS commonly copies a resource BufferField
+                // directly into a chipset field. Read its value, not the
+                // Buffer object to which the field refers.
+                if *length > 8 * 1024 * 1024 { return Err(AmlError::ExecutionLimit); }
+                let mut bytes = vec![0; length.div_ceil(8)];
+                value.read_buffer_field(&mut bytes)?;
+                buffer_field = bytes;
+                &buffer_field
+            }
             _ => Err(AmlError::ObjectNotOfExpectedType { expected: ObjectType::Integer, got: value.typ() })?,
         };
         let access_width_bits = field.flags.access_type_bytes()? * 8;

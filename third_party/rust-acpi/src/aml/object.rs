@@ -234,7 +234,9 @@ impl Object {
             let buffer = match **buffer {
                 Object::Buffer(ref buffer) => buffer.as_slice(),
                 Object::String(ref string) => string.as_bytes(),
-                _ => panic!(),
+                _ => return Err(AmlError::InvalidOperationOnObject {
+                    op: Operation::ReadBufferField, typ: buffer.typ(),
+                }),
             };
             if offset.checked_add(*length).is_none_or(|end| end > buffer.len().saturating_mul(8)) ||
                 *length > dst.len().saturating_mul(8) {

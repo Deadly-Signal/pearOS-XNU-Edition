@@ -815,3 +815,10 @@ can overwrite. `scripts/build-kexts.sh` now disables the red zone for all
 kexts. The rebuilt decoder reserves stack space, and the full Q35
 VirtIO/VT-d/link-fixture regression reached the shell and verified disk
 writeback.
+
+The Q35 link fixture now executes the firmware `_SRS` for `LNKE` and
+`LNKF`. This exposed two AML issues: `CreateDWordField` kept the `_SRS`
+argument wrapper instead of its buffer, and `Store` could not copy a
+buffer field into an operation-region field. The guest verified both
+changes in `_CRS` and in PCI configuration space, restored the original
+PIRQ bytes, and then reserved 128/128 independent APIC routes.
