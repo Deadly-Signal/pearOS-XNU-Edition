@@ -20,6 +20,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
 - README should be short and concise.
+- Always commit both `xnu` and this local repo and keep them in sync.
 - Prefer early return for failure/success on test scripts whenever possible.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
 - Always keep `docs/`, GitHub Workflows and `todo.md` updated.
