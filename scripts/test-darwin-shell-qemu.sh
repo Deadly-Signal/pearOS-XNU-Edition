@@ -237,16 +237,20 @@ export ROOT VGA_QMP_PORT VGA_SCREENSHOT
 
 echo "==> Darwin shell test: $EFI"
 echo "==> OVMF: $OVMF_CODE"
-echo "==> qemu: q35, 2G, -cpu Haswell, -smp $SMP, VirtIO net UDP peer + block + GPU"
 echo "==> log: $LOG"
 : >"$LOG"
 
 PCI_EXTRA=()
 ACCEL_ARGS=()
+CPU_MODEL=Haswell
 if [ "$VTD" = 1 ]; then
     ACCEL_ARGS=(-accel kvm,kernel-irqchip=split)
+    # Advertise the requested Intel model consistently on AMD-backed KVM
+    # hosts; XNU intentionally rejects non-Intel CPU vendors.
+    CPU_MODEL=Haswell,+x2apic,vendor=GenuineIntel
     PCI_EXTRA+=(-device intel-iommu,intremap=on,dma-translation=off,eim=on)
 fi
+echo "==> qemu: q35, 2G, -cpu $CPU_MODEL, -smp $SMP, VirtIO net UDP peer + block + GPU"
 VIRTIO_VECTORS=
 ROOT_PORT=0x4
 if [ "$MULTI_ROOT" = 1 ]; then
@@ -299,7 +303,7 @@ fi
 
 qemu-system-x86_64 \
     "${ACCEL_ARGS[@]}" \
-    -M q35 -m 2G -cpu Haswell -smp "$SMP" \
+    -M q35 -m 2G -cpu "$CPU_MODEL" -smp "$SMP" \
     -device pcie-root-port,id=rp1,bus=pcie.0,addr="$ROOT_PORT" \
     "${NETDEV_ARGS[@]}" \
     -device "virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0$NET_VECTORS" \
@@ -664,11 +668,11 @@ wait_for_text {PearVGA: preserving firmware text console} \
     "the VGA driver did not preserve the GOP console"
 wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
-wait_for_text {launchd: started the job com.apple.console-shell} \
-    "launchd did not spawn the console shell"
-
-# 2. The real shell runs: bash prints an interactive prompt.
-wait_for_prompt "bash never printed an interactive root prompt"
+wait_for_text {launchd: job com.apple.console-shell} \
+    "launchd did not load the console shell job"
+# The job-start log can interleave with dyld's comm-page output on serial;
+# Bash's interactive prompt is the reliable proof that launchd spawned it.
+wait_for_prompt "launchd did not spawn the console shell"
 
 # Three full turns of both eight-entry rings, including ARP resolution.
 run_shell {/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777} \

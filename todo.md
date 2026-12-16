@@ -367,9 +367,14 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 
 - [x] Configure a full XNU/Darwin bootable ISO build on main and manual
       dispatch, with QEMU payload testing and Actions artifact upload only.
-      Hosted builds and non-VT-d boot/input/AML tests pass; the opt-in VT-d
-      boot currently stalls in XNU `Idle_PTs_init()` before interrupt-remapper
-      activation.
+      Hosted builds and non-VT-d boot/input/AML tests pass. KVM VT-d exposed a
+      CPUID vendor mismatch: the AMD-backed runner reports `AuthenticAMD` for
+      QEMU's Haswell guest, which XNU rejects. Explicitly advertising the
+      requested Intel vendor makes the SCI/GPE VT-d regression pass; the
+      follow-up VirtIO MSI-X boot still fails for block/network routes, and its
+      EDU generic-INTx fixture fails. A separate retry reaches a remapped
+      VirtIO MSI-X route before panicking; investigate the route/test-fixture
+      failure before marking VT-d end-to-end coverage complete.
 
 - [ ] Add a desktop-shell smoke test to the existing userspace → kernel → QEMU
       pipeline; CI currently verifies the serial shell, input, and display
@@ -394,6 +399,19 @@ Offline firmware replay does not establish live hardware correctness.
       physical hardware, including interrupt/query delivery and arbitration.
 - [ ] Verify physical interrupt remapping, source identities and vector
       reclamation on supported hardware.
+
+## Deferred — AMD x86_64 CPU support
+
+- [ ] Audit XNU's Intel-only CPU checks and vendor-specific x86 initialization;
+      define the AMD families and CPU features supported by pearOS before
+      changing the current fail-fast behavior.
+- [ ] Implement AMD CPUID family/model identification and safe feature,
+      cache/topology, and MSR initialization for the selected AMD CPUs.
+- [ ] Add QEMU/KVM regressions for AMD CPUID identities and boot paths without
+      spoofing the guest vendor as Intel.
+- [ ] Validate boot, interrupt routing, power management, and device operation
+      on physical AMD hardware; QEMU coverage alone does not establish hardware
+      compatibility.
 
 ## Current blockers / notes
 

@@ -510,15 +510,18 @@ PearPCIDevice::setMSIX(bool enable)
 	    fSource, fSourceType, 0, 0, 0, fRequesterAncestors};
 	if (enable) {
 		fTableMap = mapDeviceMemoryWithIndex(fTableIndex, kIOMapInhibitCache);
-		if (!fTableMap || !fTableMap->getVirtualAddress() ||
-		    platform->callPlatformFunction("PearAllocateMSIMessageV2", false, this,
-		        &fVector, &message, &fSequence) != kIOReturnSuccess) {
+		IOReturn routeResult = kIOReturnNoResources;
+		if (fTableMap && fTableMap->getVirtualAddress()) {
+			routeResult = platform->callPlatformFunction("PearAllocateMSIMessageV2", false,
+			    this, &fVector, &message, &fSequence);
+		}
+		if (routeResult != kIOReturnSuccess) {
 			if (fTableMap) {
 				fTableMap->release();
 				fTableMap = NULL;
 			}
 			IOLockUnlock(gPciConfigLock);
-			return kIOReturnNoResources;
+			return routeResult;
 		}
 	}
 	auto *table = (volatile uint32_t *)(fTableMap->getVirtualAddress() + fTableOffset);

@@ -115,7 +115,10 @@ def main():
             "-M", "q35",
             # QEMU only exposes EIM-backed VT-d interrupt remapping when the
             # guest CPU advertises x2APIC as well as using split irqchip.
-            "-cpu", "Haswell,+x2apic" if args.vtd else "Haswell",
+            # KVM may expose the AMD host vendor even when QEMU requests its
+            # Intel Haswell model. XNU rejects that vendor, so make the model's
+            # advertised vendor explicit for the Intel-only VT-d regression.
+            "-cpu", "Haswell,+x2apic,vendor=GenuineIntel" if args.vtd else "Haswell",
             "-m", "2G", "-smp", "2", "-nic", "none", "-vga", "std",
             # A conventional bridge avoids native PCIe slot interrupts.
             "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=on",

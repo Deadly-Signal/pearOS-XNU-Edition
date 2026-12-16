@@ -39,17 +39,25 @@ PearPCIIRQTest::start(IOService *provider)
     fRegisters = NULL;
     fSeen = 0;
     auto *index = OSDynamicCast(OSNumber, provider->getProperty("bar0-memory-index"));
-    if (!index) return false;
+    if (!index) {
+        IOLog("PearPCIIRQTest: EDU BAR0 mapping metadata is missing\n");
+        return false;
+    }
     fMap = provider->mapDeviceMemoryWithIndex(index->unsigned32BitValue(), kIOMapInhibitCache);
     if (!fMap || !fMap->getVirtualAddress() || fMap->getLength() < 0x80) {
+        IOLog("PearPCIIRQTest: EDU BAR0 mapping failed\n");
         if (fMap) fMap->release();
         return false;
     }
     fRegisters = reinterpret_cast<volatile uint32_t *>(fMap->getVirtualAddress());
     bool ok = (fRegisters[0] & 0xffff) == 0x00ed;
+    const char *failure = ok ? NULL : "EDU device ID mismatch";
     // No bus mastering or DMA is needed. The test owns the memory decoder.
-    if (ok) ok = provider->callPlatformFunction("PearPCIUpdateCommand", false,
-        reinterpret_cast<void *>(2), NULL, NULL, NULL) == kIOReturnSuccess;
+    if (ok && provider->callPlatformFunction("PearPCIUpdateCommand", false,
+        reinterpret_cast<void *>(2), NULL, NULL, NULL) != kIOReturnSuccess) {
+        ok = false;
+        failure = "enabling memory decoding failed";
+    }
     struct {
         bool (*filter)(void *);
         void *context;
@@ -59,36 +67,65 @@ PearPCIIRQTest::start(IOService *provider)
     for (unsigned cycle = 0; ok && cycle < 96; ++cycle) {
         __atomic_store_n(&fSeen, 0, __ATOMIC_RELAXED);
         fRegisters[0x64 / 4] = fRegisters[0x24 / 4];
-        ok = provider->callPlatformFunction("PearPCIRegisterINTxFilter", false,
-            this, &request, NULL, NULL) == kIOReturnSuccess;
-        if (ok) {
+        IOReturn result = provider->callPlatformFunction("PearPCIRegisterINTxFilter", false,
+            this, &request, NULL, NULL);
+        if (result != kIOReturnSuccess) {
+            ok = false;
+            failure = "registering the generic INTx filter failed";
+            IOLog("PearPCIIRQTest: registration status 0x%x on cycle %u\n",
+                (unsigned)result, cycle);
+        } else {
             for (uint32_t bit = 1; bit <= 2; bit <<= 1) {
                 fRegisters[0x60 / 4] = bit;
-                if (provider->callPlatformFunction("PearPCIWaitINTxFilter", false,
-                    this, NULL, NULL, NULL) != kIOReturnSuccess ||
-                    !(__atomic_load_n(&fSeen, __ATOMIC_ACQUIRE) & bit) ||
-                    fRegisters[0x24 / 4]) {
+                result = provider->callPlatformFunction("PearPCIWaitINTxFilter", false,
+                    this, NULL, NULL, NULL);
+                if (result != kIOReturnSuccess) {
                     ok = false;
+                    failure = "waiting for an EDU interrupt failed";
+                    IOLog("PearPCIIRQTest: wait status 0x%x for bit 0x%x on cycle %u\n",
+                        (unsigned)result, bit, cycle);
+                    break;
+                }
+                if (!(__atomic_load_n(&fSeen, __ATOMIC_ACQUIRE) & bit)) {
+                    ok = false;
+                    failure = "the INTx filter did not claim the interrupt";
+                    IOLog("PearPCIIRQTest: interrupt bit 0x%x was not claimed on cycle %u\n",
+                        bit, cycle);
+                    break;
+                }
+                if (fRegisters[0x24 / 4]) {
+                    ok = false;
+                    failure = "the EDU interrupt status remained pending";
+                    IOLog("PearPCIIRQTest: interrupt bit 0x%x remained pending on cycle %u\n",
+                        bit, cycle);
                     break;
                 }
             }
-            if (provider->callPlatformFunction("PearPCIUnregisterINTxFilter", false,
-                this, NULL, NULL, NULL) != kIOReturnSuccess) {
+            result = provider->callPlatformFunction("PearPCIUnregisterINTxFilter", false,
+                this, NULL, NULL, NULL);
+            if (result != kIOReturnSuccess) {
                 // The provider may still invoke filter; retain the mapping.
-                IOLog("PearPCIIRQTest: unregister failed\n");
+                IOLog("PearPCIIRQTest: unregister status 0x%x on cycle %u\n",
+                    (unsigned)result, cycle);
                 return false;
             }
             uint32_t command = 0;
-            ok = ok && provider->callPlatformFunction("PearPCIReadConfigDword", false,
-                reinterpret_cast<void *>(4), &command, NULL, NULL) == kIOReturnSuccess &&
-                (command & (1U << 10));
+            result = provider->callPlatformFunction("PearPCIReadConfigDword", false,
+                reinterpret_cast<void *>(4), &command, NULL, NULL);
+            if (result != kIOReturnSuccess || !(command & (1U << 10))) {
+                ok = false;
+                failure = "INTx was not masked after filter unregister";
+                IOLog("PearPCIIRQTest: post-unregister command read status 0x%x value 0x%x on cycle %u\n",
+                    (unsigned)result, command, cycle);
+            }
         }
     }
     fMap->release();
     fMap = NULL;
     fRegisters = NULL;
     if (!ok) {
-        IOLog("PearPCIIRQTest: EDU INTx regression failed\n");
+        IOLog("PearPCIIRQTest: EDU INTx regression failed: %s\n",
+            failure ? failure : "unknown failure");
         return false;
     }
     IOLog("PearPCIIRQTest: EDU generic INTx filter claimed two interrupts and unregistered\n");

@@ -393,10 +393,13 @@ Transport::configureQueue(uint16_t index, SplitQueue *queue, IOService *interrup
 	// MSI-X retains its polling path, but a failed route must not go unnoticed.
 	if (interruptProvider && interruptProvider->getProperty("pci-msix-capability-offset")) {
 		// RX and TX may share the same vector and a single queue consumer.
-		if ((fInterruptProvider && fInterruptProvider != interruptProvider) ||
-		    (!fInterruptProvider && interruptProvider->callPlatformFunction(
-		    "PearPCISetMSIX", false, this, NULL, NULL, NULL) != kIOReturnSuccess)) {
-			IOLog("PearVirtIO: could not route MSI-X\n");
+		const IOReturn routeResult =
+		    fInterruptProvider && fInterruptProvider != interruptProvider ?
+		    kIOReturnBusy : (!fInterruptProvider ? interruptProvider->callPlatformFunction(
+		    "PearPCISetMSIX", false, this, NULL, NULL, NULL) : kIOReturnSuccess);
+		if (routeResult != kIOReturnSuccess) {
+			IOLog("PearVirtIO: could not route MSI-X (status 0x%x)\n",
+			    (unsigned)routeResult);
 			return false;
 		}
 		fInterruptProvider = interruptProvider;
@@ -406,16 +409,23 @@ Transport::configureQueue(uint16_t index, SplitQueue *queue, IOService *interrup
 			return false;
 		}
 	} else if (interruptProvider && interruptProvider->getProperty("pci-intx-gsi")) {
-		if (fInterruptProvider && fInterruptProvider != interruptProvider) return false;
-		if (!fInterruptProvider) {
+		IOReturn routeResult = kIOReturnSuccess;
+		if (fInterruptProvider && fInterruptProvider != interruptProvider) {
+			routeResult = kIOReturnBusy;
+		} else if (!fInterruptProvider) {
 			OSNumber *memoryIndex = fIsrBar < 6 ? OSDynamicCast(OSNumber,
 			    interruptProvider->getProperty(kBarMemoryIndexKeys[fIsrBar])) : NULL;
-			if (!memoryIndex || interruptProvider->callPlatformFunction("PearPCISetINTx", false,
-			    this, (void *)(uintptr_t)memoryIndex->unsigned32BitValue(),
-			    (void *)(uintptr_t)fIsrOffset, NULL) != kIOReturnSuccess) {
-				IOLog("PearVirtIO: could not route INTx\n");
-				return false;
-			}
+			routeResult = memoryIndex ? interruptProvider->callPlatformFunction(
+			    "PearPCISetINTx", false, this,
+			    (void *)(uintptr_t)memoryIndex->unsigned32BitValue(),
+			    (void *)(uintptr_t)fIsrOffset, NULL) : kIOReturnBadArgument;
+		}
+		if (routeResult != kIOReturnSuccess) {
+			IOLog("PearVirtIO: could not route INTx (status 0x%x)\n",
+			    (unsigned)routeResult);
+			return false;
+		}
+		if (!fInterruptProvider) {
 			fInterruptProvider = interruptProvider;
 			fIntx = true;
 		}
