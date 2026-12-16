@@ -244,10 +244,15 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 - [x] Integrate EC-hosted SMBus transactions into the resident AML interpreter
       and mediate PCIConfig reads through the PCI provider; exercise BufferAcc,
       Store results, resource ownership and exact EC cycles on the host.
-- [ ] Wire the validated DMAR handoff and opt-in interrupt-only VT-d path
-      through XNU activation; the current hosted KVM regression stops in
-      `Idle_PTs_init()` before the remapper starts. Re-verify remapped SCI/GPE
-      and VirtIO MSI-X delivery after fixing the early boot failure.
+- [x] Wire the validated DMAR handoff and opt-in interrupt-only VT-d path
+      through pearBoot and XNU activation. The PCI scanner waits for the
+      platform-ready gate before route preflight, GSI reservation, nub
+      publication and AML hotplug registration, so it cannot race IOAPIC or
+      interrupt-remapper initialization. Hosted KVM reports the validated
+      handoff and enabled remapping; remapped SCI/GPE hotplug and fixed-SCI
+      delivery pass, as do the VT-d Darwin-shell checks for all 128 firmware
+      routes, 96 EDU interrupt-registration lifetimes and VirtIO MSI-X
+      GPU/network/disk completions.
 - [x] Implement bounded, conflict-aware AML link batch planning and verified
       _SRS programming with rollback; exercise exclusive/shared IRQ constraints,
       occupied GSIs, stale plans and failed programming in host fixtures.
