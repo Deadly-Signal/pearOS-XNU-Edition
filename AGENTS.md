@@ -70,3 +70,4 @@ LICENSE
 ```
 - Research sources: https://github.com/pearOS-bsd and https://pearos-bsd.github.io/codemap/ (these have everything we'll need, so always peek pearOS-bsd), https://github.com/PureDarwin/PureDarwin
 At any time, you may take a look at the repositories at https://github.com/pearOS-bsd, as there is already a substantial infrastructure there—developed or rebuilt for the BSD version—which could be useful to us and make our work easier.
+You are able to inspect all of their repos with: https://api.github.com/orgs/pearOS-bsd/repos
