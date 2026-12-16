@@ -17,6 +17,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always add helpful comments in the code.
 - You may not need very long command timeouts, use mark detection whenever possible.
 - Always be systematic.
+- Note: every CI ISO build/test costs a ~30-40min run. If it fails and requires further debugging, consider a temporary use of https://github.com/owenthereal/action-upterm.
 - Check things out and at least attempt a quick test before concluding that a given task will take a long time or is too large.
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
@@ -24,7 +25,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always commit both `xnu` (xnu must be pushed first) and this local repo and keep them in sync.
 - Prefer early return for failure/success on test scripts whenever possible.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
-- Always keep `docs/`, GitHub Workflows and `todo.md` updated.
+- Always keep `docs/`, GitHub Workflows and `todo.md` updated. Read `todo.md` in full and update any stale info.
 - Everything that needs a real hardware to test should be moved to Deferred section in `todo.md`.
 - Only document what is actually relevant for us.
 - Use subagents (max 5) when needed for audit/implementations (general subagent). Using different worktrees is recommended if subagents are touching the same file.
@@ -32,7 +33,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always redirect logs to a log file in `/tmp` for long running commands.
 - `/var/tmp` and any other temp files should be cleaned up when done.
 - Always prefer things to be auto-growable over fixed values whenever possible.
-- Prefer `rg` tool over `grep`.
+- Prefer `rg` tool over `grep`; only use `grep` if the environment lacks `rg`.
 - Default filesystem: `ext4`.
 - Most things (e.g, drivers) might need to be ported from FreeBSD, such as Intel's `i915kms` and AMD's `amdgpu` graphics stack drivers.
 - git commit must always use `-s` argument. Git commit style:
