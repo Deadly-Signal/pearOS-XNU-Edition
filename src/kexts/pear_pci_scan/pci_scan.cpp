@@ -1883,6 +1883,58 @@ pci_scan_roots(bool prepareOnly)
 	return scanned && quiescent;
 }
 
+// The PCI kmod can load before PearPlatformExpert::start() has discovered
+// IOAPICs or enabled VT-d. Keep device nubs unpublished until the platform's
+// readiness gate opens, so INTx reservations and AML callbacks cannot be lost.
+static void
+pci_scan_worker(void *context, wait_result_t)
+{
+	IOService *platform = nullptr;
+	for (;;) {
+		platform = IOService::getPlatform();
+		IOReturn result = platform ? platform->callPlatformFunction(
+		    "PearPlatformReady", false, nullptr, nullptr, nullptr, nullptr) :
+		    kIOReturnNotReady;
+		if (result == kIOReturnSuccess) break;
+		if (result != kIOReturnNotReady) {
+			printf("pearos-pci: platform readiness check failed (0x%x)\n",
+			    (unsigned)result);
+			thread_terminate(current_thread());
+			return;
+		}
+		IOSleep(10);
+	}
+
+	unsigned q35Fixture = (unsigned)(uintptr_t)context;
+	if (gIntxCount) {
+		bool quiescent = pci_scan_roots(true);
+		if (q35Fixture) {
+			if (!quiescent || !pci_update_q35_fixture(platform)) {
+				printf("pearos-pci: Q35 link transaction failed; PCI sources remain masked\n");
+				thread_terminate(current_thread());
+				return;
+			}
+		} else {
+			pci_reserve_intx_routes(quiescent);
+		}
+	} else if (q35Fixture) {
+		printf("pearos-pci: Q35 link fixture requires AML INTx routes\n");
+		thread_terminate(current_thread());
+		return;
+	}
+
+	(void)pci_scan_roots(false);
+	if (gHotplugRoots) {
+		IOReturn result = platform->callPlatformFunction("PearRegisterPCIHotplug", false,
+		    (void *)pci_hotplug_event, (void *)pci_aml_config_read, nullptr, nullptr);
+		if (result != kIOReturnSuccess) {
+			printf("pearos-pci: hotplug registration failed (0x%x)\n",
+			    (unsigned)result);
+		}
+	}
+	thread_terminate(current_thread());
+}
+
 static kern_return_t
 pear_pci_scan_start(kmod_info_t *ki, void *data)
 {
@@ -1897,22 +1949,13 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 #ifndef PEAR_PCI_HOST_TEST
 	PE_parse_boot_argn("pear_q35_apic_link_test", &q35Fixture, sizeof(q35Fixture));
 #endif
-	if (gIntxCount) {
-		bool quiescent = pci_scan_roots(true);
-		if (q35Fixture) {
-			if (!quiescent || !pci_update_q35_fixture(IOService::getPlatform())) {
-				printf("pearos-pci: Q35 link transaction failed; PCI sources remain masked\n");
-				return KERN_FAILURE;
-			}
-		} else pci_reserve_intx_routes(quiescent);
-	} else if (q35Fixture) return KERN_FAILURE;
-	(void)pci_scan_roots(false);
-#ifndef PEAR_PCI_HOST_TEST
-	IOService *platform = IOService::getPlatform();
-	if (platform && gHotplugRoots && platform->callPlatformFunction(
-	    "PearRegisterPCIHotplug", false, (void *)pci_hotplug_event, (void *)pci_aml_config_read, NULL, NULL) != kIOReturnSuccess)
-		printf("pearos-pci: hotplug registration failed\n");
-#endif
+	thread_t worker;
+	if (kernel_thread_start(pci_scan_worker, (void *)(uintptr_t)q35Fixture,
+	    &worker) != KERN_SUCCESS) {
+		printf("pearos-pci: could not start the deferred PCI scanner\n");
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	thread_deallocate(worker);
 	return KERN_SUCCESS;
 }
 

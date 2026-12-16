@@ -271,7 +271,11 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      the same decoder's GSI and electrical flags before IRQ reservation.
      That namespace has no writable operation-region owner; denied access
      or an exhausted execution budget cannot authorize a route. The opt-in
-     Q35 test uses a separate namespace with a byte-only ICH9 owner for
+     PCI kmod can start before PearPlatformExpert has initialized IOAPIC and
+     VT-d routing; its worker now waits for an explicit platform-ready gate
+     before preflighting routes, reserving GSIs, publishing nubs or registering
+     AML hotplug callbacks.
+     The Q35 test uses a separate namespace with a byte-only ICH9 owner for
      PIRQ E/F. It runs firmware `_SRS` with the PCI functions quiesced, the
      corresponding IOAPIC inputs held and both old and new PIC inputs
      masked, verifies the entire batch in `_CRS` and PCI config space, then
@@ -331,7 +335,9 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      DMA translation is deliberately disabled; this is not DMA isolation.
      QEMU verifies remapped SCI/GPE hotplug, fixed power-button delivery,
      VirtIO MSI-X GPU control, 24 UDP echoes through a PCIe root port, disk
-     reads, cache flushes and persisted filesystem writes. An earlier
+     reads, cache flushes and persisted filesystem writes. Hosted KVM VT-d
+     tests explicitly identify the Haswell guest as Intel so the AMD host's
+     CPUID vendor is not exposed to XNU. An earlier
      full-device run failed loading launchd with EIO. A later instrumented
      boot reproduced the failure in PID 1 namei, before Mach-O loading.
      VFS lookup and ext4 inode/vnode creation diagnostics pinned the failure

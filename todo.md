@@ -367,14 +367,13 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 
 - [x] Configure a full XNU/Darwin bootable ISO build on main and manual
       dispatch, with QEMU payload testing and Actions artifact upload only.
-      Hosted builds and non-VT-d boot/input/AML tests pass. KVM VT-d exposed a
-      CPUID vendor mismatch: the AMD-backed runner reports `AuthenticAMD` for
-      QEMU's Haswell guest, which XNU rejects. Explicitly advertising the
-      requested Intel vendor makes the SCI/GPE VT-d regression pass; the
-      follow-up VirtIO MSI-X boot still fails for block/network routes, and its
-      EDU generic-INTx fixture fails. A separate retry reaches a remapped
-      VirtIO MSI-X route before panicking; investigate the route/test-fixture
-      failure before marking VT-d end-to-end coverage complete.
+      Hosted builds, non-VT-d boot/input/AML coverage and both VT-d KVM test
+      paths pass. KVM exposed the AMD host's `AuthenticAMD` vendor to QEMU's
+      Haswell guest, so the Intel-only regression now explicitly identifies
+      that guest as `GenuineIntel`. The PCI kmod also deferred route preflight,
+      GSI reservation and nub publication until the platform expert's IOAPIC
+      and VT-d initialization completed; SCI/GPE hotplug, remapped VirtIO
+      MSI-X, the EDU generic-INTx lifetime test and the Darwin shell now pass.
 
 - [ ] Add a desktop-shell smoke test to the existing userspace → kernel → QEMU
       pipeline; CI currently verifies the serial shell, input, and display
