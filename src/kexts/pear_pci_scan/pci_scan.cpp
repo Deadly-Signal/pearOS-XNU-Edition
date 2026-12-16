@@ -1883,6 +1883,7 @@ pci_scan_roots(bool prepareOnly)
 	return scanned && quiescent;
 }
 
+#ifndef PEAR_PCI_HOST_TEST
 // The PCI kmod can load before PearPlatformExpert::start() has discovered
 // IOAPICs or enabled VT-d. Keep device nubs unpublished until the platform's
 // readiness gate opens, so INTx reservations and AML callbacks cannot be lost.
@@ -1934,6 +1935,7 @@ pci_scan_worker(void *context, wait_result_t)
 	}
 	thread_terminate(current_thread());
 }
+#endif
 
 static kern_return_t
 pear_pci_scan_start(kmod_info_t *ki, void *data)
@@ -1948,7 +1950,6 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 	unsigned q35Fixture = 0;
 #ifndef PEAR_PCI_HOST_TEST
 	PE_parse_boot_argn("pear_q35_apic_link_test", &q35Fixture, sizeof(q35Fixture));
-#endif
 	thread_t worker;
 	if (kernel_thread_start(pci_scan_worker, (void *)(uintptr_t)q35Fixture,
 	    &worker) != KERN_SUCCESS) {
@@ -1956,6 +1957,24 @@ pear_pci_scan_start(kmod_info_t *ki, void *data)
 		return KERN_RESOURCE_SHORTAGE;
 	}
 	thread_deallocate(worker);
+#else
+	// The host fixture has no asynchronous platform service; preserve its
+	// synchronous fake-IOKit path while exercising the same scan phases.
+	if (gIntxCount) {
+		bool quiescent = pci_scan_roots(true);
+		if (q35Fixture) {
+			if (!quiescent || !pci_update_q35_fixture(IOService::getPlatform())) {
+				printf("pearos-pci: Q35 link transaction failed; PCI sources remain masked\n");
+				return KERN_FAILURE;
+			}
+		} else {
+			pci_reserve_intx_routes(quiescent);
+		}
+	} else if (q35Fixture) {
+		return KERN_FAILURE;
+	}
+	(void)pci_scan_roots(false);
+#endif
 	return KERN_SUCCESS;
 }
 
