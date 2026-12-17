@@ -1,5 +1,7 @@
 <h1 align="center">pearOS XNU Edition</h1>
 
+![pearOS desktop](screenshots/desktop-17-12-2026.png)
+
 pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
 desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64** (`ARM64` planned for future).
 
