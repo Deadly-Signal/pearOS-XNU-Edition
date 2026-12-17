@@ -48,10 +48,12 @@ the cache is available again, the normal Darwin userland stage resumes.
 
 ### Path 2: compile from source in CI
 
-`.github/workflows/darwin-userland-source.yml` (manual or weekly) builds at a
-pinned PureDarwin revision, checks the outputs are x86_64 Mach-O, packages them
-as `darwin-userland-x86_64.tar.gz` and uploads it as a GitHub Actions artifact.
-It does not publish releases automatically.
+`.github/workflows/darwin-userland-source.yml` (manual or weekly) builds at the
+PureDarwin revision pinned by this repository's submodule, checks the outputs
+are x86_64 Mach-O, packages them as `darwin-userland-x86_64.tar.gz` and uploads
+it as a GitHub Actions artifact. The ISO and source-build workflows both use
+that gitlink, so their PureDarwin package sets cannot drift independently. The
+source workflow does not publish releases automatically.
 Then:
 
 ```sh

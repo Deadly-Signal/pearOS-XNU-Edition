@@ -170,10 +170,19 @@ for entry in "${ATTRS[@]}"; do
     attr=${entry%%:*}
     var=${entry#*:}
     echo "    $attr"
-    path=$("$NIX" build --no-link "${NIX_OPTS[@]}" --print-out-paths "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1)
+    # Keep failures inside the conditional: with errexit and pipefail, an
+    # unguarded command substitution would exit before printing Nix's stderr.
+    if ! path=$(
+        "$NIX" build --no-link "${NIX_OPTS[@]}" --print-out-paths \
+            "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1
+    ); then
+        echo "fetch-puredarwin-userland.sh: could not fetch $attr" >&2
+        tail -40 "$NIX_ERROR" >&2
+        exit 1
+    fi
     if [ -z "$path" ]; then
         echo "fetch-puredarwin-userland.sh: could not fetch $attr" >&2
-        tail -20 "$NIX_ERROR" >&2
+        tail -40 "$NIX_ERROR" >&2
         exit 1
     fi
     case "$path" in

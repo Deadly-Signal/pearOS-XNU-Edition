@@ -33,10 +33,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Pinned so the build is reproducible and an upstream change cannot break it
-  # silently. Bump together with scripts/fetch-puredarwin-userland.sh.
-  PUREDARWIN_REV: 0e59641d2b3c676192195c5d7a1b332f41ff1288
-
   # Everything this job compiles, as flake attributes.
   ATTRS: >-
     pd.x86_64.libSystem
@@ -75,9 +71,13 @@ jobs:
       - name: Check out the flake
         run: |
           set -euo pipefail
+          # Resolve the commit from this repository's gitlink, keeping the
+          # source-build and cached-runtime workflows on the same PureDarwin API.
+          PUREDARWIN_REV=$(git rev-parse HEAD:third_party/PureDarwin)
           git clone --filter=blob:none \
             "https://github.com/PureDarwin/PureDarwin" third_party/PureDarwin
-          git -C third_party/PureDarwin checkout "$PUREDARWIN_REV"
+          git -C third_party/PureDarwin -c advice.detachedHead=false \
+            checkout --detach "$PUREDARWIN_REV"
           git -C third_party/PureDarwin submodule update --init --recursive --depth 1
 
       # The runner has ~14 GB free; a from-source userland needs more.

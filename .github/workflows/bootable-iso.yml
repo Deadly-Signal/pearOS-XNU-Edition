@@ -18,9 +18,6 @@ concurrency:
   group: bootable-iso-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  PUREDARWIN_REV: 0e59641d2b3c676192195c5d7a1b332f41ff1288
-
 jobs:
   build:
     name: Build and test the Darwin UEFI ISO
@@ -76,10 +73,9 @@ jobs:
             exit 0
           fi
           echo "available=true" >> "$GITHUB_OUTPUT"
-          git clone --filter=blob:none https://github.com/PureDarwin/PureDarwin "$RUNNER_TEMP/PureDarwin"
-          git -C "$RUNNER_TEMP/PureDarwin" checkout "$PUREDARWIN_REV"
-          git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
-          PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh
+          # Use the recursively checked-out submodule so the cache and SDK
+          # always come from the exact PureDarwin revision pinned by this repo.
+          PEAROS_PD_FLAKE="$PWD/third_party/PureDarwin" ./scripts/fetch-puredarwin-userland.sh
 
       - name: Bootstrap cross-toolchain and build XNU
         run: |
@@ -123,7 +119,7 @@ jobs:
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
             ./scripts/build-windowserver.sh --force
             SDK_ROOT=$(nix build --no-link --print-out-paths \
-              "$RUNNER_TEMP/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk" | tail -1)
+              "$PWD/third_party/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk" | tail -1)
             PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
               PEAROS_BUILD_ONYX2D_FROM_SOURCE=1 \
               PEAROS_BUILD_COREGRAPHICS_FROM_SOURCE=1 \
