@@ -18,6 +18,10 @@ pearOS has one normalized kernel event stream for PC input sources:
   is the last consumed sequence, and the fixed-size output is a
   `PearHIDEventBatch`. Overflow is reported in the batch flags; consumers
   resume from `nextSequence`.
+  Userspace includes the matching wire-ABI mirror at
+  `src/include/pearos/pear_hid.h`, allowing host Meson builds without the XNU
+  submodule. Keep its constants and layouts synchronized with the kernel
+  header.
 
 Keyboard event values are 1 (down), 0 (up) and 2 (repeat). Pointer events use
 relative or absolute axes and button-page usages. Timestamps are
