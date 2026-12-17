@@ -45,9 +45,11 @@ If the submodule was initialized with `--depth 1`, run
 The script first probes `$PEAROS_PD_CACHE/nix-cache-info` (default
 `https://hydra.lab004.dev`) with a bounded timeout. On an upstream outage it
 exits 75 (`EX_TEMPFAIL`) without touching an existing `store-paths.env`. The
-bootable-ISO workflow treats that as an upstream cache outage: it emits a
-warning and builds/tests the ISO with the static bootstrap root image. Once
-the cache is available again, the normal Darwin userland stage resumes.
+script also retries transient HTTP 408/429/5xx errors while substituting an
+artifact, then returns 75 if the cache remains unavailable. The bootable-ISO
+workflow warns and builds/tests the ISO with the static bootstrap root image
+for either outage path; configuration and flake errors remain fatal. Once the
+cache is available again, the normal Darwin userland stage resumes.
 
 ### Path 2: compile from source in CI
 

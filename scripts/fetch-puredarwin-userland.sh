@@ -158,7 +158,7 @@ NIX_OPTS=(
     --option trusted-public-keys 'hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M='
     --option connect-timeout 10
     --option stalled-download-timeout 60
-    --option filetransfer-retry-attempts 1
+    --option filetransfer-retry-attempts 3
 )
 # Write only after every package succeeded: a partial fetch must not replace
 # an existing store-paths.env with an incomplete one.
@@ -176,6 +176,11 @@ for entry in "${ATTRS[@]}"; do
         "$NIX" build --no-link "${NIX_OPTS[@]}" --print-out-paths \
             "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1
     ); then
+        if grep -Eqi 'HTTP error (408|429|5[0-9][0-9])' "$NIX_ERROR"; then
+            echo "fetch-puredarwin-userland.sh: binary cache temporarily unavailable while fetching $attr" >&2
+            tail -40 "$NIX_ERROR" >&2
+            exit 75
+        fi
         echo "fetch-puredarwin-userland.sh: could not fetch $attr" >&2
         tail -40 "$NIX_ERROR" >&2
         exit 1

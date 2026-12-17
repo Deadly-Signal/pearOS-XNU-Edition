@@ -67,12 +67,20 @@ jobs:
         id: userland
         run: |
           set -euo pipefail
-          if ! ./scripts/fetch-puredarwin-userland.sh --check-cache; then
-            echo "::warning title=PureDarwin cache unavailable::Upstream https://hydra.lab004.dev is unavailable; continuing with the static bootstrap root image."
+          use_bootstrap_userland() {
+            echo "::warning title=PureDarwin cache unavailable::$1"
             echo "available=false" >> "$GITHUB_OUTPUT"
+          }
+          if ./scripts/fetch-puredarwin-userland.sh --check-cache; then
+            :
+          else
+            status=$?
+            if [ "$status" -ne 75 ]; then
+              exit "$status"
+            fi
+            use_bootstrap_userland "Upstream https://hydra.lab004.dev is unavailable; continuing with the static bootstrap root image."
             exit 0
           fi
-          echo "available=true" >> "$GITHUB_OUTPUT"
           # Pin the full-history flake clone to this repo's gitlink. Nix needs
           # revCount while evaluating PureDarwin, which a shallow submodule
           # lacks.
@@ -87,7 +95,15 @@ jobs:
             exit 1
           fi
           git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
-          PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh
+          if PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 75 ]; then
+              exit "$status"
+            fi
+            use_bootstrap_userland "PureDarwin's binary cache failed during artifact download; continuing with the static bootstrap root image."
+          fi
 
       - name: Bootstrap cross-toolchain and build XNU
         run: |
