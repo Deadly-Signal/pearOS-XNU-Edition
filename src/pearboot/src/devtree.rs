@@ -30,6 +30,132 @@ pub const ACPI_20_GUID: [u8; 16] = [
 pub const ACPI_10_GUID: [u8; 16] = [
     0xeb, 0x9d, 0x2d, 0x30, 0x0c, 0xb9, 0xd0, 0x11, 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d,
 ];
+/// UEFI SMBIOS 2.x configuration-table GUID.
+pub const SMBIOS_2_GUID: [u8; 16] = *r_efi::system::SMBIOS_TABLE_GUID.as_bytes();
+/// UEFI SMBIOS 3.x configuration-table GUID.
+pub const SMBIOS_3_GUID: [u8; 16] = *r_efi::system::SMBIOS3_TABLE_GUID.as_bytes();
+/// Do not trust a firmware entry point to make the loader scan an unbounded
+/// physical-memory range.
+pub const MAX_SMBIOS_TABLE_SIZE: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmbiosVersion {
+    V2,
+    V3,
+}
+
+impl SmbiosVersion {
+    pub const fn guid(self) -> &'static [u8; 16] {
+        match self {
+            Self::V2 => &SMBIOS_2_GUID,
+            Self::V3 => &SMBIOS_3_GUID,
+        }
+    }
+}
+
+/// Return the encoded entry-point length after checking its anchor and that
+/// the length is within the format's fixed-size bounds. The caller can first
+/// pass the eight-byte prefix before reading the complete firmware structure.
+pub fn smbios_entrypoint_length(prefix: &[u8], version: SmbiosVersion) -> Option<usize> {
+    match version {
+        SmbiosVersion::V2 => {
+            if prefix.len() < 6 || &prefix[..4] != b"_SM_" {
+                return None;
+            }
+            let length = prefix[5] as usize;
+            (31..=32).contains(&length).then_some(length)
+        }
+        SmbiosVersion::V3 => {
+            if prefix.len() < 7 || &prefix[..5] != b"_SM3_" {
+                return None;
+            }
+            let length = prefix[6] as usize;
+            (24..=32).contains(&length).then_some(length)
+        }
+    }
+}
+
+/// Decode and checksum-validate an SMBIOS entry point. Its result is suitable
+/// for a bounded read of the physical table described by the firmware.
+pub fn smbios_table_location(entrypoint: &[u8], version: SmbiosVersion) -> Option<(u64, usize)> {
+    let entrypoint_len = smbios_entrypoint_length(entrypoint, version)?;
+    if entrypoint.len() < entrypoint_len || checksum(&entrypoint[..entrypoint_len]) != 0 {
+        return None;
+    }
+
+    let (address, size) = match version {
+        SmbiosVersion::V2 => {
+            // The SMBIOS 2.x entry point includes a second checksum over the
+            // 15-byte DMI anchor and its table metadata.
+            if &entrypoint[16..21] != b"_DMI_" || checksum(&entrypoint[16..31]) != 0 {
+                return None;
+            }
+            let size = u16::from_le_bytes([entrypoint[22], entrypoint[23]]) as usize;
+            let address = u32::from_le_bytes(entrypoint[24..28].try_into().ok()?) as u64;
+            (address, size)
+        }
+        SmbiosVersion::V3 => {
+            let size = u32::from_le_bytes(entrypoint[12..16].try_into().ok()?) as usize;
+            let address = u64::from_le_bytes(entrypoint[16..24].try_into().ok()?);
+            (address, size)
+        }
+    };
+
+    if address == 0 || size == 0 || size > MAX_SMBIOS_TABLE_SIZE {
+        return None;
+    }
+    address.checked_add(size as u64)?;
+    Some((address, size))
+}
+
+/// Find a usable System UUID in an SMBIOS table, as defined by Type 1.
+/// Firmware marks an unavailable UUID as all zeroes or all `0xff` bytes.
+pub fn smbios_system_uuid(table: &[u8]) -> Option<[u8; 16]> {
+    let mut offset = 0usize;
+    while offset.checked_add(4)? <= table.len() {
+        let structure_type = table[offset];
+        let formatted_len = table[offset + 1] as usize;
+        if formatted_len < 4 {
+            return None;
+        }
+        let formatted_end = offset.checked_add(formatted_len)?;
+        if formatted_end > table.len() {
+            return None;
+        }
+
+        if structure_type == 1 && formatted_len >= 24 {
+            let mut uuid = [0; 16];
+            uuid.copy_from_slice(&table[offset + 8..offset + 24]);
+            if uuid.iter().any(|&byte| byte != 0) && uuid.iter().any(|&byte| byte != 0xff) {
+                return Some(uuid);
+            }
+        }
+        if structure_type == 127 {
+            return None;
+        }
+
+        // SMBIOS structures end with a double NUL after their formatted data.
+        // Searching is bounded by the validated table length.
+        let mut strings_end = formatted_end;
+        let mut found_terminator = false;
+        while strings_end.checked_add(1)? < table.len() {
+            if table[strings_end] == 0 && table[strings_end + 1] == 0 {
+                offset = strings_end + 2;
+                found_terminator = true;
+                break;
+            }
+            strings_end += 1;
+        }
+        if !found_terminator {
+            return None;
+        }
+    }
+    None
+}
+
+fn checksum(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))
+}
 
 /// A configuration table copied out of the UEFI system table before
 /// `SetVirtualAddressMap` and `ExitBootServices`.
@@ -359,6 +485,42 @@ pub fn build_with_platform(
     aml_tables: &[u8],
     vtd: &[u8],
 ) -> Result<usize> {
+    build_with_platform_id(
+        out,
+        firmware_vendor,
+        firmware_revision,
+        clocks,
+        memory_map,
+        config_tables,
+        runtime_services,
+        framebuffer,
+        mcfg,
+        pci_resources,
+        routes,
+        aml_tables,
+        vtd,
+        None,
+    )
+}
+
+/// Build the XNU device tree, optionally publishing the firmware's 16-byte
+/// platform identity under `/efi/platform/system-id`.
+pub fn build_with_platform_id(
+    out: &mut [u8],
+    firmware_vendor: &[u8],
+    firmware_revision: u32,
+    clocks: Clocks,
+    memory_map: &[MemoryMapEntry],
+    config_tables: &[ConfigTable],
+    runtime_services: u64,
+    framebuffer: Option<Framebuffer>,
+    mcfg: &[McfgAllocation],
+    pci_resources: &[PciRootResource],
+    routes: &[PciIntxRoute],
+    aml_tables: &[u8],
+    vtd: &[u8],
+    system_id: Option<&[u8; 16]>,
+) -> Result<usize> {
     let mut b = Builder::new(out);
 
     // Root: name + model + compatible = 3 properties; children chosen + efi.
@@ -435,7 +597,7 @@ pub fn build_with_platform(
     let measured = u32::from(clocks.bus_hz != 0)
         + u32::from(clocks.tsc_hz != 0)
         + u32::from(clocks.initial_tsc != 0);
-    b.begin_node("platform", 2 + measured, 0)?;
+    b.begin_node("platform", 2 + measured + u32::from(system_id.is_some()), 0)?;
     b.prop_u64("FSBFrequency", clocks.fsb_hz)?;
     if clocks.bus_hz != 0 {
         b.prop_u64("BusFrequency", clocks.bus_hz)?;
@@ -445,6 +607,9 @@ pub fn build_with_platform(
     }
     if clocks.initial_tsc != 0 {
         b.prop_u64("InitialTSC", clocks.initial_tsc)?;
+    }
+    if let Some(system_id) = system_id {
+        b.prop("system-id", system_id)?;
     }
 
     // configuration-table: each child is <GUID> { guid, table, alias? }.

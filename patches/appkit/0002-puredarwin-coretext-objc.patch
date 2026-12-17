@@ -1,0 +1,34 @@
+--- a/decompiled/src/NSFont.m
++++ b/decompiled/src/NSFont.m
+@@ -26,1 +26,6 @@
+-    if (self) _ctFont = (CTFontRef)CFRetain(ctFont);
++#if defined(PEAROS_CORETEXT_OBJC_TYPES)
++    /* PureDarwin models CTFontRef as an Objective-C object, so ARC owns it. */
++    if (self) _ctFont = ctFont;
++#else
++    if (self) _ctFont = (CTFontRef)CFRetain(ctFont);
++#endif
+@@ -30,1 +35,6 @@
+-- (void)dealloc { if (_ctFont) CFRelease(_ctFont); }
++- (void)dealloc
++{
++#if !defined(PEAROS_CORETEXT_OBJC_TYPES)
++    if (_ctFont) CFRelease(_ctFont);
++#endif
++}
+@@ -41,1 +46,3 @@
+-    CFRelease(f);
++#if !defined(PEAROS_CORETEXT_OBJC_TYPES)
++    CFRelease(f);
++#endif
+@@ -49,1 +56,3 @@
+-    if (f) CFRelease(f);
++#if !defined(PEAROS_CORETEXT_OBJC_TYPES)
++    if (f) CFRelease(f);
++#endif
+@@ -69,3 +78,5 @@
++#if !defined(PEAROS_CORETEXT_OBJC_TYPES)
+     if (f) CFRelease(f);
+     CFRelease(base);
+     CFRelease(desc);
++#endif

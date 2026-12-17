@@ -1,0 +1,34 @@
+--- wsd.c
++++ wsd.c
+@@ -1819,6 +1819,18 @@
+ 	ws_server_set_event_sink(srv, push_event, NULL); ws_owner_visible_hook = owner_on_console; ws_space_changed_hook = space_changed;
+ 	ws_server_set_key_filter(srv, tap_key_filter, NULL);
+ 	ws_server_set_aux_sink(srv, tap_aux_key, NULL);
++
++#ifdef WS_KMS
++	/*
++	 * XNU already owns the scanout console when WindowServer starts. Keep
++	 * that useful fallback visible until the first client window is onscreen.
++	 */
++	if (kms) {
++		last_gen = ws_server_generation(srv);
++		ws_cursor_pos(srv, &last_cx, &last_cy);
++		last_cursor_serial = ws_cursor_serial(srv);
++	}
++#endif
+ 
+ 	int ls = ws_ipc_listen(path);
+ 	if (ls < 0) { perror("WindowServer: listen"); return 1; }
+@@ -1986,2 +1998,11 @@
+ 			uint64_t gen = ws_server_generation(srv);
+-			int need = gen != last_gen || (!hw_cursor && (cx != last_cx || cy != last_cy || ws_cursor_serial(srv) != last_cursor_serial));
++			/*
++			 * Do not replace the kernel's useful console with the empty
++			 * compositor scene. Once a visible client window exists,
++			 * normal generation and software-cursor updates take over.
++			 */
++			int scene_visible = 0;
++			for (int i = 0; i < MAXCONN; ++i) {
++				if (conns[i].id && ws_count_onscreen_owned(srv, conns[i].id) > 0) { scene_visible = 1; break; }
++			}
++			int need = scene_visible && (gen != last_gen || (!hw_cursor && (cx != last_cx || cy != last_cy || ws_cursor_serial(srv) != last_cursor_serial)));

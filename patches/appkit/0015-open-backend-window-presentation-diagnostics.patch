@@ -1,0 +1,42 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -214,8 +214,38 @@ void OpenWindowOrderFront(NSWindow *w)
+     if (ws_win_order(sConn, &o->win, WS_ABOVE, 0)) { NSLog(@"open: cannot order window %u", o->win.id); return; }
+     o->shown = YES;
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front ordered\n");
+-    if ([w level] < 24) { ws_win_set_key(sConn, &o->win); sKeyWindow = w; } /* Status windows must not activate their process. */
++    int keyRC = 0;
++    if ([w level] < 24) {
++        keyRC = ws_win_set_key(sConn, &o->win);
++        sKeyWindow = w;
++    } /* Status windows must not activate their process. */
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front keyed\n");
+     OpenMenuBarUpdate();
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front complete\n");
++    if (getenv("OPEN_DEBUG")) {
++        int in = 0;
++        int visibleRC = ws_win_is_ordered_in(sConn, &o->win, &in);
++        uint32_t ids[64];
++        int total = 0;
++        int listRC = ws_win_list(sConn, 0, 1, ids, 64, &total);
++        int rank = -1;
++        for (int i = 0; i < total && i < 64; ++i)
++            if (ids[i] == o->win.id) rank = i;
++        ws_surface *capture = ws_capture(sConn, (ws_rect){0}, o->win.id, 0);
++        int green = 0;
++        if (capture) {
++            for (int y = 0; y < capture->h; ++y) {
++                const uint8_t *row = capture->px + (size_t)y * capture->stride;
++                for (int x = 0; x < capture->w; ++x) {
++                    const uint8_t *p = row + (size_t)x * 4;
++                    if (p[2] == 31 && p[1] == 184 && p[0] == 61) ++green;
++                }
++            }
++        }
++        fprintf(stderr, "open: presentation wid=%u key=%d visible=%d "
++            "visible-rc=%d stack-rc=%d rank=%d total=%d capture=%dx%d green=%d\n",
++            o->win.id, keyRC, in, visibleRC, listRC, rank, total,
++            capture ? capture->w : 0, capture ? capture->h : 0, green);
++        if (capture) ws_surface_free(capture);
++    }
+ }

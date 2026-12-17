@@ -22,6 +22,9 @@ pub const APIC_FREQUENCY_MAX: u64 = 20_000_000_000; // 20 GHz
 /// Accept a measurement within +/-2% of its elapsed-time basis.
 pub const TSC_FREQUENCY_TOLERANCE_PERCENT: u64 = 2;
 
+/// Generic hypervisor timing leaf used by VMware-compatible hypervisors.
+pub const HYPERVISOR_TIMING_LEAF: u32 = 0x4000_0010;
+
 /// Us per sample; long enough to average out firmware stall granularity.
 pub const CLOCK_SAMPLE_US: usize = 10_000;
 
@@ -67,6 +70,29 @@ pub fn tsc_frequency(tsc_delta: u64, elapsed_us: u64) -> Option<u64> {
 /// APIC timer bus frequency from a down-counter delta and a stall length.
 pub fn apic_frequency(count_delta: u64, elapsed_us: u64) -> Option<u64> {
     frequency(count_delta, elapsed_us, APIC_FREQUENCY_MIN, APIC_FREQUENCY_MAX)
+}
+
+/// Validate the generic hypervisor timing leaf, whose TSC and local APIC bus
+/// frequencies are expressed in kHz. `max_leaf` must come from CPUID
+/// 0x40000000; values from an unsupported leaf are never consumed.
+pub fn hypervisor_frequencies(
+    max_leaf: u32,
+    tsc_khz: u32,
+    apic_bus_khz: u32,
+) -> Option<(u64, u64)> {
+    if max_leaf < HYPERVISOR_TIMING_LEAF {
+        return None;
+    }
+
+    let tsc_hz = (tsc_khz as u64).checked_mul(1_000)?;
+    let apic_bus_hz = (apic_bus_khz as u64).checked_mul(1_000)?;
+    if !(TSC_FREQUENCY_MIN..=TSC_FREQUENCY_MAX).contains(&tsc_hz)
+        || !(APIC_FREQUENCY_MIN..=APIC_FREQUENCY_MAX).contains(&apic_bus_hz)
+    {
+        return None;
+    }
+
+    Some((tsc_hz, apic_bus_hz))
 }
 
 /// True when two measurements of the same clock agree within tolerance.
@@ -129,6 +155,26 @@ mod tests {
         assert_eq!(apic_frequency(1_000_000, 10_000), Some(100_000_000));
         assert_eq!(apic_frequency(0, 10_000), None);
         assert_eq!(apic_frequency(1, 10_000_000), None);
+    }
+
+    #[test]
+    fn validates_vmware_compatible_hypervisor_timing_leaf() {
+        assert_eq!(
+            hypervisor_frequencies(HYPERVISOR_TIMING_LEAF, 0x0024_9f05, 0x0001_6894),
+            Some((2_400_005_000, 92_308_000))
+        );
+        assert_eq!(
+            hypervisor_frequencies(HYPERVISOR_TIMING_LEAF - 1, 2_400_005, 92_308),
+            None
+        );
+        assert_eq!(
+            hypervisor_frequencies(HYPERVISOR_TIMING_LEAF, 0, 92_308),
+            None
+        );
+        assert_eq!(
+            hypervisor_frequencies(HYPERVISOR_TIMING_LEAF, 2_400_005, u32::MAX),
+            None
+        );
     }
 
     #[test]

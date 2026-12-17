@@ -1,0 +1,11 @@
+--- a/CGWindow.h
++++ b/CGWindow.h
+@@ -9,6 +9,8 @@
+ #import <CoreGraphics/CGWindowLevel.h>
+ 
++#ifdef __OBJC__
+ @class O2Context, CGEvent;
++#endif
+ 
+ typedef enum {
+     CGSBackingStoreRetained = 0,

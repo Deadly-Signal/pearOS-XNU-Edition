@@ -1,0 +1,101 @@
+--- a/DockWindow.m
++++ b/DockWindow.m
+@@ -1,3 +1,32 @@
+ #import "DockWindow.h"
+ #import "SkyLightAPI.h"
++#import <QuartzCore/CAWsbsd.h>
++#import <dispatch/dispatch.h>
++static NSHashTable *sDockWindows;
++static BOOL sLayerObserverInstalled;
++@interface DockWindow (PearBacking)
++- (BOOL)pearContainsLayer:(CALayer *)layer;
++- (void)pearScheduleBackingRender;
++- (void)pearRenderBacking;
++@end
++static void PearDockRegisterWindow(DockWindow *window)
++{
++	@synchronized ([DockWindow class]) {
++		if (!sDockWindows) sDockWindows = [NSHashTable weakObjectsHashTable];
++		[sDockWindows addObject:window];
++		if (!sLayerObserverInstalled) {
++			sLayerObserverInstalled = YES;
++			CALayerSetChangeObserver(^(CALayer *changed) {
++				NSArray *windows;
++				@synchronized ([DockWindow class]) {
++					windows = sDockWindows.allObjects;
++				}
++				for (DockWindow *candidate in windows) {
++					if ([candidate pearContainsLayer:changed])
++						[candidate pearScheduleBackingRender];
++				}
++			});
++		}
++	}
++}
+ @implementation DockWindow
+@@ -4,1 +33,1 @@
+-{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; }
++{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; BOOL backingRenderScheduled; }
+@@ -40,21 +69,50 @@
+ - (void)setRootLayer:(CALayer *)layer
+ {
+ 	if (!layer || !sl || !sl->GetWindowBacking || !sl->FlushWindowBacking ||
+ 	    !_windowID) return;
++	rootLayer = layer;
++	PearDockRegisterWindow(self);
++	CALayerSetContextRoot(layer, YES);
++	[self pearRenderBacking];
++}
++- (BOOL)pearContainsLayer:(CALayer *)layer
++{
++	for (CALayer *current = layer; current; current = current.superlayer)
++		if (current == rootLayer) return YES;
++	return NO;
++}
++- (void)pearScheduleBackingRender
++{
++	@synchronized (self) {
++		if (backingRenderScheduled) return;
++		backingRenderScheduled = YES;
++	}
++	dispatch_async(dispatch_get_main_queue(), ^{
++		@synchronized (self) { backingRenderScheduled = NO; }
++		[self pearRenderBacking];
++	});
++}
++- (void)pearRenderBacking
++{
++	CALayer *layer = rootLayer;
++	if (!layer || !sl || !sl->GetWindowBacking || !sl->FlushWindowBacking ||
++	    !_windowID) return;
+ 	uint8_t *pixels = NULL; int width = 0, height = 0; size_t stride = 0;
+ 	if (sl->GetWindowBacking(cid, _windowID, &pixels, &width, &height,
+ 	    &stride) != kCGErrorSuccess || !pixels) return;
+ 	CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+-	CGContextRef context = colorSpace ? CGBitmapContextCreate(pixels, width,
++	/* WindowServer can sample the shared buffer at any point during a
++	 * bounce. Render privately so it never sees the cleared intermediate frame. */
++	CGContextRef context = colorSpace ? CGBitmapContextCreate(NULL, width,
+ 	    height, 8, stride, colorSpace,
+ 	    kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst) : NULL;
+ 	if (context) {
+-		rootLayer = layer;
+ 		CGContextClearRect(context, CGRectMake(0, 0, width, height));
+-		[layer renderInContext:context];
++		[layer renderInContext:context];
++		memcpy(pixels, CGBitmapContextGetData(context), stride * height);
+ 		CGContextRelease(context);
+ 		sl->FlushWindowBacking(cid, _windowID);
+ 	}
+ 	if (colorSpace) CGColorSpaceRelease(colorSpace);
+ 	[CATransaction flush];
+ }
+@@ -62,6 +120,8 @@
+ - (void)close
+ {
++	if (rootLayer) CALayerSetContextRoot(rootLayer, NO);
++	@synchronized ([DockWindow class]) { [sDockWindows removeObject:self]; }
+ 	rootLayer = nil;
+ 	if (sl && sl->ReleaseWindow && _windowID) sl->ReleaseWindow(cid, _windowID);
+ 	_windowID = 0;
+ }

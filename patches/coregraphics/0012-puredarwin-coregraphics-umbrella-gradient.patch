@@ -1,0 +1,7 @@
+--- a/CoreGraphics.h
++++ b/CoreGraphics.h
+@@ -17,3 +17,4 @@
+ #import <CoreGraphics/CGFunction.h>
+ #import <CoreGraphics/CGGeometry.h>
++#import <CoreGraphics/CGGradient.h>
+ #import <CoreGraphics/CGImage.h>

@@ -1,0 +1,29 @@
+--- a/SkyLightAPI.h
++++ b/SkyLightAPI.h
+@@ -13,2 +13,3 @@
+ 	CGError (*SetWindowLayerContext)(SLCid cid, SLWid wid, uint32_t contextID);
++	CGError (*ReleaseRegion)(CFTypeRef region);
+ 	CGError (*GetWindowBacking)(SLCid cid, SLWid wid, uint8_t **pixels,
+--- a/SkyLightAPI.m
++++ b/SkyLightAPI.m
+@@ -12,2 +12,3 @@
+ 	api.NewRegionWithRect = dlsym(h, "CGSNewRegionWithRect");
++	api.ReleaseRegion = dlsym(h, "CGSReleaseRegion");
+ 	api.NewWindowWithOpaqueShapeAndContext = dlsym(h, "SLSNewWindowWithOpaqueShapeAndContext");
+--- a/DockWindow.m
++++ b/DockWindow.m
+@@ -10,2 +10,3 @@
+-	if (!sl || !sl->NewWindowWithOpaqueShapeAndContext || !sl->NewRegionWithRect) return nil;
++	/* The socket shim allocates plain regions, not CoreFoundation objects. */
++	if (!sl || !sl->NewWindowWithOpaqueShapeAndContext || !sl->NewRegionWithRect || !sl->ReleaseRegion) return nil;
+ 	cid = sl->MainConnectionID();
+@@ -19,2 +20,3 @@
+-	if (region) CFRelease(region); if (opaque) CFRelease(opaque);
++	if (region) sl->ReleaseRegion(region);
++	if (opaque) sl->ReleaseRegion(opaque);
+ 	if (e != kCGErrorSuccess || !wid) return nil;
+@@ -30,3 +32,3 @@
+ 	sl->NewRegionWithRect(CGRectIsNull(r) ? &all : &r, &region);
+-	if (region) { sl->SetWindowEventShape(sl->MainConnectionID(), _windowID, region); CFRelease(region); }
++	if (region) { sl->SetWindowEventShape(sl->MainConnectionID(), _windowID, region); sl->ReleaseRegion(region); }
+ }

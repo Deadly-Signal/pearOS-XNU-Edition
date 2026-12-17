@@ -1,0 +1,37 @@
+diff --git a/TermView.m b/TermView.m
+--- a/TermView.m
++++ b/TermView.m
+@@ -5,5 +5,9 @@
+ #include <sys/wait.h>
+ #include <stdlib.h>
++#include <stdio.h>
+ 
+ static void vt_reply(void *ctx, const char *d, size_t n) { int fd = *(int *)ctx; if (fd >= 0) (void)write(fd, d, n); }
+ static NSString *customTitle_unused; static BOOL allowMouse = YES, optionAsMeta = YES, autoMark = YES, showMarks = YES;
++static BOOL terminalLoggedFirstKey;
++static BOOL terminalAwaitingOutput;
++static BOOL terminalLoggedPtyResponse;
+@@ -103,1 +107,12 @@
+-		while (rounds++ < 8 && (n = read(master, buf, sizeof buf)) > 0) vt_feed(term, buf, (size_t)n);
++		static BOOL firstPump = YES;
++		if (firstPump && getenv("TERMINAL_LOG"))
++			fprintf(stderr, "terminal: timer active master=%d child=%d\n", master, child);
++		firstPump = NO;
++		while (rounds++ < 8 && (n = read(master, buf, sizeof buf)) > 0) {
++			if (terminalAwaitingOutput && !terminalLoggedPtyResponse &&
++			    getenv("TERMINAL_LOG")) {
++				terminalLoggedPtyResponse = YES;
++				fprintf(stderr, "terminal: PTY responded after keyboard input\n");
++			}
++			vt_feed(term, buf, (size_t)n);
++		}
+@@ -241,3 +252,9 @@
+	NSString *s = ((mods & NSAlternateKeyMask) && optionAsMeta) ? [@"\033" stringByAppendingString:[e charactersIgnoringModifiers]] : chars;   /* option sends escape */
++	if (!terminalLoggedFirstKey && getenv("TERMINAL_LOG")) {
++		terminalLoggedFirstKey = YES;
++		terminalAwaitingOutput = YES;
++		fprintf(stderr, "terminal: first key delivered to PTY key-code=%u\n",
++		    (unsigned)[e keyCode]);
++	}
+ 	[self writeString:s];
+ }

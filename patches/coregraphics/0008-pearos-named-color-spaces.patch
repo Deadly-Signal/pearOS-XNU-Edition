@@ -1,0 +1,106 @@
+--- a/CGColorSpace.h
++++ b/CGColorSpace.h
+@@ -35,5 +35,23 @@
+ COREGRAPHICS_EXPORT CGColorSpaceRef CGColorSpaceCreateDeviceCMYK(void);
+ COREGRAPHICS_EXPORT CGColorSpaceRef CGColorSpaceCreatePattern(CGColorSpaceRef baseSpace);
+ 
++/* Named spaces retain their identity; profile-accurate conversion is not yet implemented. */
++COREGRAPHICS_EXPORT CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef name);
++COREGRAPHICS_EXPORT CFStringRef CGColorSpaceGetName(CGColorSpaceRef space);
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceGenericGray;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceGenericGrayGamma2_2;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceLinearGray;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceExtendedGray;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceExtendedLinearGray;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceGenericRGB;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceGenericRGBLinear;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceSRGB;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceLinearSRGB;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceExtendedSRGB;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceExtendedLinearSRGB;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceDisplayP3;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceExtendedLinearDisplayP3;
++COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceGenericCMYK;
++
+ COREGRAPHICS_EXPORT CGColorSpaceModel CGColorSpaceGetModel(CGColorSpaceRef self);
+ COREGRAPHICS_EXPORT size_t CGColorSpaceGetNumberOfComponents(CGColorSpaceRef self);
+--- a/CGColorSpace.m
++++ b/CGColorSpace.m
+@@ -9,5 +9,8 @@
+ #import <CoreGraphics/CGColorSpace.h>
+ #import <Onyx2D/O2ColorSpace.h>
++#import <objc/runtime.h>
++
++#define CG_COLOR_SPACE_NAME(value) CFSTR("kCGColorSpace" #value)
+ 
+ CGColorSpaceRef CGColorSpaceRetain(CGColorSpaceRef colorSpace) {
+    return O2ColorSpaceRetain(colorSpace);
+@@ -28,6 +30,68 @@
+    return O2ColorSpaceCreateDeviceCMYK();
+ }
+ 
++const CFStringRef kCGColorSpaceGenericGray = CG_COLOR_SPACE_NAME(GenericGray);
++const CFStringRef kCGColorSpaceGenericGrayGamma2_2 = CG_COLOR_SPACE_NAME(GenericGrayGamma2_2);
++const CFStringRef kCGColorSpaceLinearGray = CG_COLOR_SPACE_NAME(LinearGray);
++const CFStringRef kCGColorSpaceExtendedGray = CG_COLOR_SPACE_NAME(ExtendedGray);
++const CFStringRef kCGColorSpaceExtendedLinearGray = CG_COLOR_SPACE_NAME(ExtendedLinearGray);
++const CFStringRef kCGColorSpaceGenericRGB = CG_COLOR_SPACE_NAME(GenericRGB);
++const CFStringRef kCGColorSpaceGenericRGBLinear = CG_COLOR_SPACE_NAME(GenericRGBLinear);
++const CFStringRef kCGColorSpaceSRGB = CG_COLOR_SPACE_NAME(SRGB);
++const CFStringRef kCGColorSpaceLinearSRGB = CG_COLOR_SPACE_NAME(LinearSRGB);
++const CFStringRef kCGColorSpaceExtendedSRGB = CG_COLOR_SPACE_NAME(ExtendedSRGB);
++const CFStringRef kCGColorSpaceExtendedLinearSRGB = CG_COLOR_SPACE_NAME(ExtendedLinearSRGB);
++const CFStringRef kCGColorSpaceDisplayP3 = CG_COLOR_SPACE_NAME(DisplayP3);
++const CFStringRef kCGColorSpaceExtendedLinearDisplayP3 = CG_COLOR_SPACE_NAME(ExtendedLinearDisplayP3);
++const CFStringRef kCGColorSpaceGenericCMYK = CG_COLOR_SPACE_NAME(GenericCMYK);
++
++static char cgColorSpaceNameKey;
++
++CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef name)
++{
++   if (name == NULL)
++      return NULL;
++
++   static const CFStringRef grayNames[] = {
++      kCGColorSpaceGenericGray, kCGColorSpaceGenericGrayGamma2_2,
++      kCGColorSpaceLinearGray, kCGColorSpaceExtendedGray,
++      kCGColorSpaceExtendedLinearGray
++   };
++   static const CFStringRef rgbNames[] = {
++      kCGColorSpaceGenericRGB, kCGColorSpaceGenericRGBLinear,
++      kCGColorSpaceSRGB, kCGColorSpaceLinearSRGB, kCGColorSpaceExtendedSRGB,
++      kCGColorSpaceExtendedLinearSRGB, kCGColorSpaceDisplayP3,
++      kCGColorSpaceExtendedLinearDisplayP3
++   };
++
++   CGColorSpaceRef space = NULL;
++   for (size_t i = 0; i < sizeof(grayNames) / sizeof(grayNames[0]); ++i) {
++      if (CFEqual(name, grayNames[i])) {
++         space = CGColorSpaceCreateDeviceGray();
++         break;
++      }
++   }
++   for (size_t i = 0; space == NULL && i < sizeof(rgbNames) / sizeof(rgbNames[0]); ++i) {
++      if (CFEqual(name, rgbNames[i])) {
++         space = CGColorSpaceCreateDeviceRGB();
++         break;
++      }
++   }
++   if (space == NULL && CFEqual(name, kCGColorSpaceGenericCMYK))
++      space = CGColorSpaceCreateDeviceCMYK();
++
++   if (space != NULL)
++      objc_setAssociatedObject((id)space, &cgColorSpaceNameKey, (id)name,
++                               OBJC_ASSOCIATION_COPY);
++   return space;
++}
++
++CFStringRef CGColorSpaceGetName(CGColorSpaceRef space)
++{
++   return space == NULL ? NULL :
++      (CFStringRef)objc_getAssociatedObject((id)space, &cgColorSpaceNameKey);
++}
++
+ CGColorSpaceRef CGColorSpaceCreatePattern(CGColorSpaceRef baseSpace) {
+    return O2ColorSpaceCreatePattern(baseSpace);
+ }

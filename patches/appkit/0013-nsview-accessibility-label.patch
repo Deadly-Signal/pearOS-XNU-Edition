@@ -1,0 +1,32 @@
+diff --git a/decompiled/src/NSView.h b/decompiled/src/NSView.h
+--- a/decompiled/src/NSView.h
++++ b/decompiled/src/NSView.h
+@@ -30,1 +30,2 @@
+ - (instancetype)initWithFrame:(CGRect)frameRect;
++@property (nullable, copy) NSString *accessibilityLabel;
+ 
+ @property CGRect frame;
+diff --git a/decompiled/src/NSView.m b/decompiled/src/NSView.m
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -22,1 +22,2 @@
+ enum { NSViewVFlagInitialised = 0x00800000u };
++static char NSViewAccessibilityLabelKey;
+ 
+ @interface NSView ()
+@@ -97,2 +98,8 @@
+     return (_vFlags >> 11) & 1u;
+ }
+ 
++/* Keep optional accessibility metadata off NSView's ABI-sensitive ivar layout. */
++- (NSString *)accessibilityLabel
++{
++    return objc_getAssociatedObject(self, &NSViewAccessibilityLabelKey);
++}
++- (void)setAccessibilityLabel:(NSString *)accessibilityLabel
++{
++    objc_setAssociatedObject(self, &NSViewAccessibilityLabelKey,
++                             accessibilityLabel, OBJC_ASSOCIATION_COPY);
++}
++
+ #pragma mark - Hierarchy

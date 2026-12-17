@@ -1,0 +1,6 @@
+diff --git a/main.m b/main.m
+--- a/main.m
++++ b/main.m
+@@ -61,1 +61,2 @@
+ 	gShared = self; NSApp.mainMenu = FCBuildMainMenu(self); FCCreateDesktopWindows(); FCQuickLookInstallSpaceKey();
++	if (getenv("FINDER_LOG")) NSLog(@"finder: desktop ready (%lu windows)", (unsigned long)NSApp.windows.count);

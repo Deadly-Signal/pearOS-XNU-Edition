@@ -1,6 +1,6 @@
 # pearOS XNU Edition — TODO
 
-Status: **Phase 4 (platform, display and input bring-up; desktop shell pending)**.
+Status: **Phase 4 (platform, display and input; base desktop works in QEMU)**.
 `[x]` = done and present in this repository,
 `[ ]` = not done. Keep this file honest: only tick an item when the result is
 committed and reproducible.
@@ -133,7 +133,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       (dyld, libSystem, libdispatch, libobjc, libc++) and the
       [pearOS BSD](https://github.com/pearOS-bsd) userland where ABI-compatible.
 - [x] Get a real dyld + libSystem onto the image, taken from PureDarwin's
-      binary cache rather than built (`scripts/fetch-puredarwin-userland.sh`).
+      binary cache rather than built (`scripts/fetch-puredarwin-userland.sh`);
+      the fetch path installs the official single-user Nix client and enables
+      flakes automatically when Nix is not already available.
       **Default approach: substitute the prebuilt artifact.**
       See `docs/DARWIN-USERLAND.md`.
 - [x] Compile dyld/libSystem/bash/zsh from source in CI
@@ -187,8 +189,42 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 
 ## Phase 4 — pearOS desktop
 
-- [ ] Bring up `WindowServer` + `SkyLight` from the pearOS BSD stack.
+- [x] Bring up `WindowServer` + `SkyLight` from the pearOS BSD stack.
+      The pinned upstream software compositor and SkyLight handlers now build
+      reproducibly as x86_64 Mach-O; the PearFramebuffer scanout adapter,
+      PearHID consumer, loadable SkyLight client framework, launchd job, and
+      window-color/key-input QEMU regression are implemented. QEMU confirmed
+      the server listens on its per-user
+      `/tmp` socket after the root-image directory-mode fix. QEMU now confirms
+      WindowServer connects to the published PearHID service and handles an
+      externally changed framebuffer mode; fixes publish a dedicated
+      `PearHIDService`, allow its root launchd client before a console user
+      exists, and release the exact old scanout mapping on mode changes. The
+      end-to-end QEMU regression now passes: a Darwin client loads the SkyLight
+      framework and exercises its connection/window/bounds/level/order calls,
+      draws a visible window swatch on the VirtIO GPU, and receives a QEMU key
+      event through PearHID. CI builds and runs the same desktop regression.
 - [ ] Bring up `AppKit`, `QuartzCore` and `CoreGraphics` equivalents.
+      `scripts/build-desktop-frameworks.sh` cross-builds all pinned BSD
+      QuartzCore sources and AppKit implementation modules, and links an AppKit
+      GUI smoke application. The standalone duplicate
+      `NSSliderAccessoryBehavior.m` is excluded because `NSSliderAccessory.m`
+      also implements that class. PureDarwin's cached CoreGraphics/CoreText/
+      Onyx2D/Foundation outputs and their runtime dependencies are staged as
+      versioned frameworks; downstream compatibility patches are in `patches/`.
+      A local all-source build linked AppKit with no unresolved `ws_*` imports,
+      and QuartzCore has no unresolved CoreGraphics type-ID imports. The AppKit
+      GUI regression checks CoreGraphics view pixels, a QuartzCore layer, and
+      keyboard input. A fresh staged QEMU regression passes those scanout and
+      input assertions with the source-built Onyx2D/CoreGraphics pair. Optional
+      source-build scripts link patched Onyx2D and 24 selected CoreGraphics
+      translation units into x86-64 Mach-O frameworks. The selected AppKit and
+      QuartzCore source sets also compile and link against those overlays.
+      Downstream patches add the software renderer, x86-64 ABI/geometry
+      compatibility, named color-space APIs, and geometry symbols needed by
+      AppKit. The current implementation is a GUI-tested subset, not complete
+      AppKit/CoreGraphics API coverage, profile-accurate color management, or a
+      full desktop session; keep this item open.
 - [x] Pass a validated UEFI GOP framebuffer to XNU's `Boot_VideoV1` fields and
       `/chosen/pearOS,framebuffer`; QEMU verifies an active framebuffer outside
       usable RAM. RAMFB-specific support and explicit framebuffer carve-outs
@@ -363,8 +399,11 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       absolute pointers; route keyboard events through the console poll thread.
       QEMU verifies shell input with i8042 disabled, relative mouse events and
       absolute tablet event delivery.
-- [ ] Port the pearOS desktop shell: Dock, menu bar, Control Center, Spotlight,
-      Finder, Terminal, TextEdit.
+- [x] Implement the base pearOS desktop shell with the upstream Dock, Finder,
+      Terminal and menu bar, plus the bundled wallpaper. QEMU verifies Dock
+      launching, visible upright Terminal output/PTY input, Finder artwork,
+      menu-bar text and clock, WindowServer drawing, AppKit and QuartzCore.
+- [ ] Expand the desktop shell with Control Center, Spotlight and TextEdit.
 - [ ] pearOS theming and Liquid Glass (`Solarium`) on XNU.
 - [ ] Installer and first-boot experience (auto-login for the VM image).
 
@@ -380,9 +419,10 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       and VT-d initialization completed; SCI/GPE hotplug, remapped VirtIO
       MSI-X, the EDU generic-INTx lifetime test and the Darwin shell now pass.
 
-- [ ] Add a desktop-shell smoke test to the existing userspace → kernel → QEMU
-      pipeline; CI currently verifies the serial shell, input, and display
-      paths, but not the pearOS desktop shell.
+- [x] Add the desktop-shell smoke test to the existing userspace → kernel →
+      QEMU pipeline. When the open Darwin userland is available, CI builds the
+      desktop and verifies Dock/Finder, wallpaper, menu bar, Terminal text and
+      input, WindowServer, AppKit and QuartzCore; it uploads the QEMU screenshot.
 - [ ] Reproducible-build verification in CI.
 - [ ] Publish versioned QEMU images and a kernel/kext kit.
 - [ ] Document a hardware bring-up guide (Apple Silicon and non-Apple arm64).
@@ -439,6 +479,9 @@ Offline firmware replay does not establish live hardware correctness.
 - **QEMU acceleration:** use KVM for x86_64 guests where the host and runner
   expose it; TCG remains the portable fallback. Desktop-test performance has
   not yet been measured.
-- **GUI is the hard part:** XNU is open; AppKit/WindowServer are not. The
-  project depends on the pearOS BSD open userland being portable to the Darwin
-  ABI, or on building replacements.
+- **GUI is the hard part:** WindowServer/SkyLight, PearFramebuffer/PearHID,
+  and the staged AppKit/QuartzCore smoke path pass the QEMU pixel/input
+  regression with the source-built Onyx2D/CoreGraphics pair. The verified path
+  is a functional subset, not full API coverage or a complete desktop session.
+  See
+  `docs/DARWIN-DESKTOP.md`.

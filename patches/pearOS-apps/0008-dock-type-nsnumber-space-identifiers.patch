@@ -1,0 +1,10 @@
+diff --git a/DockFullScreen.m b/DockFullScreen.m
+index 93bc081..2dd77d1 100644
+--- a/DockFullScreen.m
++++ b/DockFullScreen.m
+@@ -64 +64 @@
+-		sid = name ? spaceByName[name].unsignedLongLongValue : 0; if (!sid) sid = makeSpace(name ?: [NSString stringWithFormat: @"fs-%lld", (long long)wid], nil);
++		sid = name ? [(NSNumber *)spaceByName[name] unsignedLongLongValue] : 0; if (!sid) sid = makeSpace(name ?: [NSString stringWithFormat: @"fs-%lld", (long long)wid], nil);
+@@ -78 +78 @@
+-	case 7: { sid = uuid ? spaceByUUID[uuid].unsignedLongLongValue : 0; if (sid && fDestroy) { fDestroy(cid, sid); [windowsOfSpace removeObjectForKey: @(sid)]; } xpc_dictionary_set_bool(r, "success", true); break; }
++	case 7: { sid = uuid ? [(NSNumber *)spaceByUUID[uuid] unsignedLongLongValue] : 0; if (sid && fDestroy) { fDestroy(cid, sid); [windowsOfSpace removeObjectForKey: @(sid)]; } xpc_dictionary_set_bool(r, "success", true); break; }

@@ -1,0 +1,33 @@
+--- a/TermView.m
++++ b/TermView.m
+@@ -55,5 +55,12 @@
+ 	font = [[profile fontWithSize:fontSize bold:NO] retain]; boldFont = [[profile fontWithSize:fontSize bold:YES] retain];
+ 	cellW = [@"M" sizeWithAttributes:[NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName]].width * profile->widthSpacing;
+ 	cellH = ceil([font ascender] - [font descender] + [font leading]);
++	static BOOL loggedFont;
++	if (!loggedFont && getenv("TERMINAL_LOG")) {
++		loggedFont = YES;
++		NSLog(@"terminal: font requested=%@ resolved=%@ family=%@ fixed=%d point=%.1f glyphs=%lu cell=%.2fx%.2f",
++		    profile->fontName, [font fontName], [font familyName], [font isFixedPitch],
++		    [font pointSize], (unsigned long)[font numberOfGlyphs], cellW, cellH);
++	}
+ 	if (cellW < 4) cellW = 8; if (cellH < 8) cellH = 16;
+ 	ascent = [font ascender];
+@@ -148,3 +155,17 @@
+ 			else if (bg != VT_DEFAULT_COLOR || inv) { [b set]; NSRectFill(NSMakeRect(x * cellW, py, w, cellH)); }
+ 			if (c->ch != ' ' && c->ch != 0 && !(c->attr & VT_HIDDEN) && !((c->attr & VT_BLINK) && !blinkOn)) {
++				static BOOL loggedGlyph;
++				if (!loggedGlyph && getenv("TERMINAL_LOG")) {
++					loggedGlyph = YES;
++					NSGraphicsContext *gc = [NSGraphicsContext currentContext];
++					CGContextRef cg = (CGContextRef)[gc graphicsPort];
++					CGAffineTransform ctm = CGContextGetCTM(cg);
++					CGAffineTransform tm = CGContextGetTextMatrix(cg);
++					NSLog(@"terminal: draw glyph U+%04X font=%@ fg=%@ cell=%d,%d flipped=%d",
++					    (unsigned)c->ch, [font fontName], f, x, y,
++					    [gc isFlipped]);
++					NSLog(@"terminal: draw transform ctm=[%.1f %.1f %.1f %.1f %.1f %.1f] text=[%.1f %.1f %.1f %.1f %.1f %.1f]",
++					    ctm.a, ctm.b, ctm.c, ctm.d, ctm.tx, ctm.ty,
++					    tm.a, tm.b, tm.c, tm.d, tm.tx, tm.ty);
++				}
+ 				unichar buf[2]; int n = 1;

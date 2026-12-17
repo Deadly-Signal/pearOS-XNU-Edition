@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.pearos.Dock</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>2</integer>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.desktoppicture.cache-delete</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.appstore</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.downloads</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.fullscreen</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.launchpad</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.notificationcenter</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.ppt</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.remotedesktoppicture</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.server</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.sidecar</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.spaces</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+		<key>com.apple.dock.spotlight</key>
+		<dict><key>HideUntilCheckIn</key><true/></dict>
+	</dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>DOCK_LOG</key>
+		<string>1</string>
+		<key>TERMINAL_LOG</key>
+		<string>1</string>
+		<key>DOCK_TAP_LISTEN</key>
+		<string>1</string>
+		<key>PEAROS_DESKTOP_WALLPAPER</key>
+		<string>/Library/pearOS/Wallpapers/default.png</string>
+		<key>FONTCONFIG_FILE</key>
+		<string>/etc/fonts/fonts.conf</string>
+		<key>FONTCONFIG_PATH</key>
+		<string>/etc/fonts</string>
+		<key>HOME</key>
+		<string>/var/root</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+</dict>
+</plist>

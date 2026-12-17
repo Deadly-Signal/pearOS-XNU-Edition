@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "../pear_framebuffer_client.h"
 #include "../pear_framebuffer_iokit.h"
+#include "../pear_hid_client.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -22,6 +23,7 @@ static uint32_t map_count;
 static uint32_t unmap_count;
 static uint32_t present_count;
 static uint32_t active_mode;
+static uint32_t hid_read_count;
 PearMachPort mach_task_self_ = 1;
 
 PearIOService
@@ -29,36 +31,42 @@ IOServiceGetMatchingService(PearMachPort masterPort, void *matching)
 {
 	(void)masterPort;
 	assert(matching != NULL);
-	return 1;
+	return matching == (void *)1 ? 1 : matching == (void *)2 ? 3 : 0;
 }
 
 void *
 IOServiceMatching(const char *name)
 {
-	assert(strcmp(name, "PearFramebuffer") == 0);
-	return (void *)1;
+	if (strcmp(name, "PearFramebuffer") == 0) {
+		return (void *)1;
+	}
+	if (strcmp(name, "PearHIDService") == 0) {
+		return (void *)2;
+	}
+	return NULL;
 }
 
 int32_t
 IOServiceOpen(PearIOService service, PearMachPort owningTask, uint32_t type,
     PearIOConnect *connection)
 {
-	assert(service == 1 && owningTask == mach_task_self_ && type == 0);
-	*connection = 2;
+	assert((service == 1 || service == 3) &&
+	    owningTask == mach_task_self_ && type == 0);
+	*connection = service == 1 ? 2 : 4;
 	return 0;
 }
 
 int32_t
 IOObjectRelease(PearIOObject object)
 {
-	assert(object == 1);
+	assert(object == 1 || object == 3);
 	return 0;
 }
 
 int32_t
 IOServiceClose(PearIOConnect connection)
 {
-	assert(connection == 2);
+	assert(connection == 2 || connection == 4);
 	return 0;
 }
 
@@ -69,7 +77,38 @@ IOConnectCallMethod(PearIOConnect connection, uint32_t selector,
     uint64_t *scalarOutput, uint32_t *scalarOutputCount,
     void *structureOutput, size_t *structureOutputSize)
 {
-	assert(connection == 2);
+	assert(connection == 2 || connection == 4);
+	if (connection == 4) {
+		assert(selector == kPearHIDReadEventsSelector);
+		assert(scalarInput && scalarInputCount == 1);
+		assert(*scalarInput == (hid_read_count == 0 ? 0 : 2));
+		assert(structureInput == NULL && structureInputSize == 0);
+		assert(structureOutput && structureOutputSize);
+		PearHIDEventBatch *batch = structureOutput;
+		memset(batch, 0, sizeof(*batch));
+		if (hid_read_count == 0) {
+			batch->count = 2;
+			batch->nextSequence = 2;
+			batch->events[0] = (PearHIDEvent){
+				.sequence = 1,
+				.type = kPearHIDKey,
+				.usagePage = kPearHIDKeyboardPage,
+				.code = 0x04,
+				.value = 1,
+			};
+			batch->events[1] = (PearHIDEvent){
+				.sequence = 2,
+				.type = kPearHIDRelative,
+				.code = 0,
+				.value = 4,
+			};
+		} else {
+			batch->nextSequence = 2;
+		}
+		*structureOutputSize = sizeof(*batch);
+		++hid_read_count;
+		return 0;
+	}
 	if (selector == kPearFBUserClientGetModeCount) {
 		assert(scalarInputCount == 0 && scalarOutputCount &&
 		    *scalarOutputCount == 1);
@@ -182,6 +221,19 @@ main(void)
 	pear_fb_client_close(&client);
 	assert(client.connection == 0 && client.pixels == NULL);
 	assert(unmap_count == 3);
+
+	PearHIDClient hid = {0};
+	assert(pear_hid_client_open(&hid) == 0);
+	assert(hid.connection == 4 && hid.lastSequence == 0);
+	PearHIDEventBatch events = {0};
+	assert(pear_hid_client_read(&hid, &events) == 0);
+	assert(events.count == 2 && events.nextSequence == 2);
+	assert(events.events[0].code == 0x04 && events.events[0].value == 1);
+	assert(hid.lastSequence == 2);
+	assert(pear_hid_client_read(&hid, &events) == 0);
+	assert(events.count == 0 && events.nextSequence == 2);
+	pear_hid_client_close(&hid);
+	assert(hid.connection == 0 && hid.lastSequence == 0);
 	puts("PASS: PearFramebuffer userspace client open/query/map/mode/present lifecycle");
 	return 0;
 }

@@ -49,6 +49,14 @@ env:
     pd.x86_64.corefoundation
     pd.x86_64.foundation
     pd.x86_64.icu
+    pd.x86_64.onyx2d
+    pd.x86_64.coretext
+    pd.x86_64.coregraphics
+    pd.x86_64.freetype2
+    pd.x86_64.libpng
+    pd.x86_64.libjpeg
+    pd.x86_64.zlib
+    pd.x86_64.fontconfig
 
 jobs:
   build:
@@ -139,16 +147,37 @@ jobs:
           COREF=${P[7]}
           FOUNDATION=${P[8]}
           ICU=${P[9]}
+          ONYX2D=${P[10]}
+          CORETEXT=${P[11]}
+          COREGRAPHICS=${P[12]}
+          FREETYPE=${P[13]}
+          LIBPNG=${P[14]}
+          LIBJPEG=${P[15]}
+          ZLIB=${P[16]}
+          FONTCONFIG=${P[17]}
           test -f "$LIBSYSTEM/usr/lib/dyld"
           test -f "$LIBSYSTEM/usr/lib/libSystem.B.dylib"
           test -f "$LIBSYSTEM/usr/lib/system/libdyld.dylib"
+          test -f "$LIBSYSTEM/usr/lib/system/libsystem_platform.dylib"
           test -x "$BASH/bin/bash"
           test -x "$ZSH/bin/zsh"
           test -x "$TOYBOX/bin/toybox"
           test -s "$TOYBOX/applets.txt"
           test -f "$COREF/usr/lib/libCoreFoundation.dylib"
           test -f "$FOUNDATION/usr/lib/libFoundation.dylib"
+          # Foundation's NSKeyValueCoding implementation imports this
+          # CoreFoundation-private ABI; verify the matched runtime pair.
+          llvm-nm -g "$COREF/usr/lib/libCoreFoundation.dylib" \
+            | grep -q ' __CFArrayIsMutable$'
           test -f "$ICU/usr/lib/libicucore.A.dylib"
+          test -f "$ONYX2D/usr/lib/libOnyx2D.dylib"
+          test -f "$CORETEXT/usr/lib/libCoreText.dylib"
+          test -f "$COREGRAPHICS/usr/lib/libCoreGraphicsObjC.dylib"
+          test -d "$FREETYPE/lib"
+          test -d "$LIBPNG/lib"
+          test -d "$LIBJPEG/lib"
+          test -d "$ZLIB/lib"
+          test -d "$FONTCONFIG/lib"
           fail=0
           for f in "$LIBSYSTEM/usr/lib/dyld" \
                    "$LIBSYSTEM/usr/lib/libSystem.B.dylib" \
@@ -157,7 +186,10 @@ jobs:
                    "$BASH/bin/bash" "$ZSH/bin/zsh" "$TOYBOX/bin/toybox" \
                    "$COREF/usr/lib/libCoreFoundation.dylib" \
                    "$FOUNDATION/usr/lib/libFoundation.dylib" \
-                   "$ICU/usr/lib/libicucore.A.dylib"; do
+                   "$ICU/usr/lib/libicucore.A.dylib" \
+                   "$ONYX2D/usr/lib/libOnyx2D.dylib" \
+                   "$CORETEXT/usr/lib/libCoreText.dylib" \
+                   "$COREGRAPHICS/usr/lib/libCoreGraphicsObjC.dylib"; do
             if file "$f" | grep -q 'Mach-O 64-bit x86_64'; then
               echo "ok: $f"
             else
@@ -181,11 +213,20 @@ jobs:
           COREF=${P[7]}
           FOUNDATION=${P[8]}
           ICU=${P[9]}
+          ONYX2D=${P[10]}
+          CORETEXT=${P[11]}
+          COREGRAPHICS=${P[12]}
+          FREETYPE=${P[13]}
+          LIBPNG=${P[14]}
+          LIBJPEG=${P[15]}
+          ZLIB=${P[16]}
+          FONTCONFIG=${P[17]}
           OUT=darwin-userland
           mkdir -p "$OUT/usr/lib/system" "$OUT/bin" "$OUT/share/toybox"
           cp "$LIBSYSTEM/usr/lib/dyld" "$OUT/usr/lib/"
           cp "$LIBSYSTEM/usr/lib/libSystem.B.dylib" "$OUT/usr/lib/"
-          cp "$LIBSYSTEM/usr/lib/system/libdyld.dylib" "$OUT/usr/lib/system/"
+          # libSystem is a facade; ship its complete system dylib closure too.
+          cp -a "$LIBSYSTEM/usr/lib/system/"*.dylib "$OUT/usr/lib/system/"
           # libobjc / libc++ / libc++abi: each package's dylibs
           for p in "${RUNTIME[@]}"; do
             cp "$p"/usr/lib/*.dylib "$OUT/usr/lib/"
@@ -206,12 +247,41 @@ jobs:
           # Preserve the ICU ABI symlinks: copying through them duplicates
           # tens of MiB and makes the default root image run out of space.
           cp -a "$ICU"/usr/lib/libicu*.dylib "$OUT/usr/lib/"
+          # CoreGraphics and the BSD GUI stack link to these PureDarwin
+          # software-rendering and text frameworks at runtime.
+          cp "$ONYX2D/usr/lib/libOnyx2D.dylib" "$OUT/usr/lib/"
+          cp "$CORETEXT/usr/lib/libCoreText.dylib" "$OUT/usr/lib/"
+          cp "$COREGRAPHICS/usr/lib/libCoreGraphicsObjC.dylib" "$OUT/usr/lib/"
+          ln -sfn libCoreGraphicsObjC.dylib "$OUT/usr/lib/libCoreGraphics.dylib"
+          for dep in "$FREETYPE"/lib/*.dylib "$LIBPNG"/lib/*.dylib \
+                     "$LIBJPEG"/lib/*.dylib "$ZLIB"/lib/*.dylib \
+                     "$FONTCONFIG"/lib/*.dylib "$FONTCONFIG"/usr/lib/*.dylib; do
+            [ -e "$dep" ] || continue
+            cp -a "$dep" "$OUT/usr/lib/"
+          done
+          mkdir -p "$OUT/usr/include"
+          cp -a "$COREGRAPHICS/usr/include/CoreGraphics" "$OUT/usr/include/"
+          cp -a "$CORETEXT/usr/include/CoreText" "$OUT/usr/include/"
+          mkdir -p "$OUT/System/Library/Frameworks"
+          cp -a "$ONYX2D/System/Library/Frameworks/Onyx2D.framework" \
+            "$OUT/System/Library/Frameworks/"
+          cp -a "$CORETEXT/System/Library/Frameworks/CoreText.framework" \
+            "$OUT/System/Library/Frameworks/"
+          cp -a "$COREGRAPHICS/System/Library/Frameworks/CoreGraphics.framework" \
+            "$OUT/System/Library/Frameworks/"
           test -L "$OUT/usr/lib/libicuuc.dylib"
           mkdir -p "$OUT/System/Library/Frameworks"
           cp -a "$COREF/System/Library/Frameworks/CoreFoundation.framework" \
             "$OUT/System/Library/Frameworks/"
           cp -a "$FOUNDATION/System/Library/Frameworks/Foundation.framework" \
             "$OUT/System/Library/Frameworks/"
+          # Foundation's framework Headers link points into its package's
+          # usr/include tree. Preserve that tree in the artifact and repair the
+          # upstream relative link so framework-style includes work after staging.
+          mkdir -p "$OUT/usr/include"
+          cp -a "$FOUNDATION/usr/include/Foundation" "$OUT/usr/include/"
+          ln -sfn ../../../../../../usr/include/Foundation \
+            "$OUT/System/Library/Frameworks/Foundation.framework/Versions/A/Headers"
           tar -czf darwin-userland-x86_64.tar.gz -C "$OUT" .
           ls -l darwin-userland-x86_64.tar.gz
           sha256sum darwin-userland-x86_64.tar.gz | tee darwin-userland-x86_64.tar.gz.sha256

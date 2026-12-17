@@ -1,0 +1,63 @@
+--- a/DockIcons.m
++++ b/DockIcons.m
+@@ -44,0 +45,15 @@
++/* Prefer the artwork shipped with these apps to an unavailable agent's
++ * generated placeholder. */
++static NSString *localTypeIconName(NSString *uti)
++{
++	if ([uti isEqualToString: @"com.apple.trash-empty"]) return @"TrashIcon";
++	if ([uti isEqualToString: @"com.apple.downloads-folder"]) return @"DownloadsFolder";
++	if ([uti isEqualToString: @"public.folder"]) return @"GenericFolderIcon";
++	return nil;
++}
++static CGImageRef copyLocalTypeIcon(NSString *uti)
++{
++	NSString *name = localTypeIconName(uti);
++	return name ? copyPNG([[NSBundle mainBundle] pathForResource: name ofType: @"png"]) : NULL;
++}
++
+@@ -46,5 +61,7 @@ CGImageRef DockCopyBundleIcon(NSString *path, CGFloat points, CGFloat scale)
+ {
+ 	if (!path.length) return NULL;
++	CGImageRef local = copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
++	if (local) return local;
+ 	load(); Class B = NSClassFromString(@"ISBundleIcon");
+ 	if (!B) return copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
+ 	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path]));
+@@ -54,13 +71,9 @@ CGImageRef DockCopyTypeIcon(NSString *uti, CGFloat points, CGFloat scale)
+ {
+ 	if (!uti) return NULL;
++	CGImageRef local = copyLocalTypeIcon(uti);
++	if (local) return local;
+ 	load(); Class T = NSClassFromString(@"ISTypeIcon");
+-	if (!T) {
+-		NSString *name = nil;
+-		if ([uti isEqualToString: @"com.apple.trash-empty"]) name = @"TrashIcon";
+-		else if ([uti isEqualToString: @"com.apple.downloads-folder"]) name = @"DownloadsFolder";
+-		else if ([uti isEqualToString: @"public.folder"]) name = @"GenericFolderIcon";
+-		return name ? copyPNG([[NSBundle mainBundle] pathForResource: name ofType: @"png"]) : NULL;
+-	}
++	if (!T) return NULL;
+ 	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti));       /* ISTypeIcon initWithType: gives the folder icon for public.folder (checked on 26.7.2) */
+ 	return render(icon, points, scale);
+ }
+@@ -96,11 +109,17 @@ void DockLoadBundleIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {
++	if (!path) { done(NULL); return; }
++	CGImageRef local = copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
++	if (local) { completeLocal(done, local); return; }
+ 	load(); Class B = NSClassFromString(@"ISBundleIcon");
+-	if (!B || !path) { completeLocal(done, DockCopyBundleIcon(path, points, scale)); return; }
++	if (!B) { done(NULL); return; }
+ 	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path])), points, scale, done);
+ }
+ void DockLoadTypeIcon(NSString *uti, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {
++	if (!uti) { done(NULL); return; }
++	CGImageRef local = copyLocalTypeIcon(uti);
++	if (local) { completeLocal(done, local); return; }
+ 	load(); Class T = NSClassFromString(@"ISTypeIcon");
+-	if (!T || !uti) { completeLocal(done, DockCopyTypeIcon(uti, points, scale)); return; }
++	if (!T) { done(NULL); return; }
+ 	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti)), points, scale, done);
+ }

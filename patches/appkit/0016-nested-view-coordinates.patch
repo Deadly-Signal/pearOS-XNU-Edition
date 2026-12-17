@@ -1,0 +1,11 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -120 +120,4 @@
+-    if ([v isFlipped]) { CGContextTranslateCTM(cg, 0, fr.size.height); CGContextScaleCTM(cg, 1, -1); }
++    /* Frames already inherit the parent's axes. Reflect only at an
++       orientation boundary, including the unflipped window at the root. */
++    BOOL reflect = [v isFlipped] != [[v superview] isFlipped];
++    if (reflect) { CGContextTranslateCTM(cg, 0, fr.size.height); CGContextScaleCTM(cg, 1, -1); }
+@@ -131 +134 @@
+-    if ([v isFlipped]) { CGContextTranslateCTM(cg, 0, fr.size.height); CGContextScaleCTM(cg, 1, -1); }
++    if (reflect) { CGContextTranslateCTM(cg, 0, fr.size.height); CGContextScaleCTM(cg, 1, -1); }

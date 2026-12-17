@@ -1,0 +1,11 @@
+--- OpenDocument.m
++++ OpenDocument.m
+@@ -194 +194,7 @@
+-        if (fw) { NSError *e2 = nil; BOOL ok = [fw writeToURL:u options:NSFileWrapperWritingAtomic originalContentsURL:nil error:&e2]; if (!ok && e) *e = e2; return ok; }
++        if (fw) {
++            /* PureDarwin Foundation implements the portable file-path writer. */
++            BOOL ok = [fw writeToFile:[u path] atomically:YES updateFilenames:YES];
++            if (!ok && e)
++                *e = [NSError errorWithDomain:NSCocoaErrorDomain code:512 userInfo:nil];
++            return ok;
++        }

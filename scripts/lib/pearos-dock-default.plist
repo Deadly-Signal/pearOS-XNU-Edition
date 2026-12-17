@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>persistent-apps</key>
+	<array>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/Terminal.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+	</array>
+	<key>persistent-others</key>
+	<array/>
+	<key>version</key>
+	<integer>1</integer>
+</dict>
+</plist>

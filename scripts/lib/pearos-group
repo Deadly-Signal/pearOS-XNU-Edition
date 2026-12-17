@@ -1,0 +1,4 @@
+wheel:*:0:root
+daemon:*:1:daemon
+staff:*:20:root
+nobody:*:65534:nobody

@@ -15,6 +15,7 @@ extern int mach_msg(void *msg, int option, u32 send_size, u32 rcv_size, u32 rcv_
 extern int mach_port_allocate(u32 task, u32 right, u32 *name);
 extern int mach_port_insert_right(u32 task, u32 name, u32 poly, u32 poly_poly);
 extern int mach_port_type(u32 task, u32 name, u32 *ptype);
+extern int mach_port_mod_refs(u32 task, u32 name, int right, int delta);
 extern int task_set_special_port(u32 task, int which, u32 port);
 extern long write(int fd, const void *buf, unsigned long n);
 extern int dup2(int from, int to);
@@ -47,6 +48,7 @@ extern int closedir(void *dir);
 #define	MACH_RCV_MSG	2
 #define	MACH_RCV_LARGE	4
 #define	MACH_MSG_TIMEOUT_NONE	0
+#define	MACH_PORT_RIGHT_SEND	0
 
 struct hdr { u32 bits, size, remote, local, voucher, id; };
 
@@ -970,8 +972,9 @@ mig_reply_code(const struct hdr *q, u32 code)
  * The answer to the MIG look-up (msgh_id 0x194): vproc_mig_look_up2, the plain
  * bootstrap_look_up(2) of libSystem.  Its success reply is a *complex* MIG
  * message of exactly 0x28 bytes: the 24-byte header, the descriptor count and
- * one port descriptor of type MACH_MSG_TYPE_MOVE_SEND (17), which moves the
- * service's send right to the requester.  libSystem's
+ * one port descriptor of type MACH_MSG_TYPE_MOVE_SEND (17). Keep launchd's
+ * registered send right by adding a reference before moving a copy to each
+ * requester. libSystem's
  * ___MIG_check__Reply__look_up2_t validates exactly this size, count and
  * disposition, so this layout has to be exact (an error reply is the simple
  * 36-byte mig_reply_code).  This is a third protocol on the bootstrap port,
@@ -982,9 +985,18 @@ static void
 reply_lookup(const struct hdr *q, u32 port)
 {
 	u32 *w = (u32 *)&rp.h;
+	int kr;
 
 	if (q->remote == 0)
 		return;
+	/* MOVE_SEND consumes a right, but the registered service must remain
+	 * available for future look-ups. Move a temporary reference instead. */
+	kr = mach_port_mod_refs(mach_task_self_, port, MACH_PORT_RIGHT_SEND, 1);
+	if (kr != 0) {
+		out("launchd: cannot retain service send right for look_up2, error ");
+		outx((u32)kr); out("\n");
+		return;
+	}
 	rp.h.bits = 0x80000012u;		/* complex, MOVE_SEND_ONCE to the reply port */
 	rp.h.remote = q->remote;
 	rp.h.local = 0;
@@ -994,7 +1006,12 @@ reply_lookup(const struct hdr *q, u32 port)
 	w[7] = port; w[8] = 0;
 	w[9] = (17u << 16) | 0;			/* descriptor: the right, type 0 = port, disposition 17 = MACH_MSG_TYPE_MOVE_SEND */
 	rp.h.size = 10 * 4;
-	mach_msg(&rp.h, MACH_SEND_MSG, rp.h.size, 0, 0, MACH_MSG_TIMEOUT_NONE, 0);
+	kr = mach_msg(&rp.h, MACH_SEND_MSG, rp.h.size, 0, 0, MACH_MSG_TIMEOUT_NONE, 0);
+	if (kr != 0) {
+		/* A failed send did not transfer the temporary right. */
+		mach_port_mod_refs(mach_task_self_, port, MACH_PORT_RIGHT_SEND, -1);
+		out("launchd: look_up2 reply send failed, error "); outx((u32)kr); out("\n");
+	}
 }
 
 static u32 svc_port;
@@ -1189,23 +1206,29 @@ main(int argc, char **argv, char **envp)
 				out("launchd:   starting the job\n");
 				job_start(sv->job - 1, envp);
 			}
-			/* Give the requester a `move send' of the port: after a daemon
-			 * checked in, sv->port holds a send right; for a MachServices name
-			 * nobody checked in, launchd holds the receive right and the
-			 * descriptor's MAKE_SEND on it yields the requester's send right.
-			 * The MIG reply's descriptor disposition is MOVE_SEND (17) in
-			 * either case, which is what libSystem validates. */
+			if (same(name, "com.apple.system.notification_center")) {
+				out("launchd: notification-center lookup port "); outx(sv->port); out("\n");
+				out("launchd: notification-center reply begin\n");
+			}
+			if (same(name, "com.apple.cfprefsd.daemon")) {
+				out("launchd: cfprefsd lookup send port "); outx(sv->port); out("\n");
+			}
+			/* reply_lookup moves a temporary reference, preserving the
+			 * registered right for subsequent look-ups. */
 			reply_lookup(&rq.h, sv->port);
+			if (same(name, "com.apple.system.notification_center"))
+				out("launchd: notification-center reply sent\n");
 			continue;
 		}
 		if (rq.h.id == 0x192) {				/* vproc_mig_check_in2: a daemon takes a service name from the bootstrap port */
 			const char *name;
 			struct svc *sv;
+			int predeclared = 0;
 			u32 p = 0;
 
 			if (rq.h.size < 0xa8) {			/* the name is 128 bytes, the flags 8 */
 				out("launchd: short check_in2 of "); outx(rq.h.size); out(" bytes\n");
-				reply(&rq.h, 1, 1);
+				mig_reply_code(&rq.h, 1);
 				continue;
 			}
 			name = (const char *)&((const u32 *)&rq.h)[8];	/* after the 24-byte header and the NDR record */
@@ -1215,28 +1238,45 @@ main(int argc, char **argv, char **envp)
 			 * launchd allows for a name that its job declared. */
 			if (sv != 0 && sv->claimed) {
 				out("launchd:   check_in2 of "); out(name); out(" is already claimed\n");
-				reply(&rq.h, 1, 1);
+				mig_reply_code(&rq.h, 1103);	/* BOOTSTRAP_SERVICE_ACTIVE */
 				continue;
 			}
-			if (mach_port_allocate(mach_task_self_, 1, &p) != 0 ||
-			    mach_port_insert_right(mach_task_self_, p, p, 20) != 0) {
-				out("launchd: cannot make the port of "); out(name); out("\n");
-				reply(&rq.h, 1, 1);
-				continue;
-			}
-			if (sv == 0)
-				sv = svc_add(name, p, 1);
-			else {
-				sv->port = p;
-				sv->own = 1;
+			if (sv != 0 && sv->pre) {
+				u32 uid = tr_uid(&rq.h);
+				/* Clients may already have send rights for this port. Transfer
+				 * its receive right to the declared service instead of replacing
+				 * the port after those clients have looked it up. */
+				if (uid != 0 && (sv->job == 0 ||
+				    (int)uid != ljobs[sv->job - 1].uid)) {
+					out("launchd:   check_in2 of "); out(name); out(" is not authorized\n");
+					mig_reply_code(&rq.h, 1100);	/* BOOTSTRAP_NOT_PRIVILEGED */
+					continue;
+				}
+				p = sv->port;
+				predeclared = 1;
+			} else {
+				if (mach_port_allocate(mach_task_self_, 1, &p) != 0 ||
+				    mach_port_insert_right(mach_task_self_, p, p, 20) != 0) {
+					out("launchd: cannot make the port of "); out(name); out("\n");
+					mig_reply_code(&rq.h, 1105);	/* BOOTSTRAP_NO_MEMORY */
+					continue;
+				}
+				if (sv == 0)
+					sv = svc_add(name, p, 1);
+				else {
+					sv->port = p;
+					sv->own = 1;
+				}
 			}
 			if (sv == 0) {
 				out("launchd: no room for the service "); out(name); out("\n");
-				reply(&rq.h, 1, 1);
+				mig_reply_code(&rq.h, 1105);	/* BOOTSTRAP_NO_MEMORY */
 				continue;
 			}
 			sv->claimed = 1;
-			out("launchd: check_in2 "); out(name); out(" port "); outx(p); out("\n");
+			out("launchd: check_in2 "); out(name); out(" port "); outx(p);
+			if (predeclared) out(" (predeclared)");
+			out("\n");
 			reply_checkin(&rq.h, p);
 			continue;
 		}

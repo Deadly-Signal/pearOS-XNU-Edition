@@ -1,0 +1,34 @@
+--- a/O2Context.m
++++ b/O2Context.m
+@@ -30,23 +30,13 @@
+ +(void)initialize {
+    if(possibleContextClasses==nil){
+     possibleContextClasses=[NSMutableArray new];
+-    
+-    [possibleContextClasses addObject:@"O2Context_gdi"];
+-    [possibleContextClasses addObject:@"O2Context_builtin"];
+-    [possibleContextClasses addObject:@"O2Context_builtin_gdi"];
+-    [possibleContextClasses addObject:@"O2Context_cairo"];
+-    [possibleContextClasses addObject:@"O2Context_builtin_FT"];
+-    
+-    NSArray *allPaths=[[NSBundle bundleForClass:self] pathsForResourcesOfType:@"cgContext" inDirectory:nil];
+-    int      i,count=[allPaths count];
+-    
+-    for(i=0;i<count;i++){
+-     NSString *path=[allPaths objectAtIndex:i];
+-     NSBundle *check=[NSBundle bundleWithPath:path];
+-     Class     cls=[check principalClass];
+-     
+-     if(cls!=Nil)
+-      [possibleContextClasses addObject:NSStringFromClass([check principalClass])];
+-    }
++
++    /*
++     * pearOS presents through its socket-backed software WindowServer, so the
++     * built-in CPU rasterizer is the only context backend available here.
++     * Avoid scanning optional cgContext bundles during class initialization:
++     * those plugin bundles are not part of the pearOS runtime.
++     */
++    [possibleContextClasses addObject:@"O2Context_builtin"];
+    }
+ }

@@ -21,6 +21,10 @@
 		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>HOME</key>
 		<string>/var/root</string>
+		<key>FONTCONFIG_FILE</key>
+		<string>/etc/fonts/fonts.conf</string>
+		<key>FONTCONFIG_PATH</key>
+		<string>/etc/fonts</string>
 		<key>SHELL</key>
 		<string>/bin/bash</string>
 		<key>TERM</key>

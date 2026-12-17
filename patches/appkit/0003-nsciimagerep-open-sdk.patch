@@ -1,0 +1,17 @@
+--- a/decompiled/src/NSCIImageRep.m
++++ b/decompiled/src/NSCIImageRep.m
+@@ -3,6 +3,13 @@
+  */
+ 
+ #import "NSCIImageRep.h"
+-#import <CoreImage/CoreImage.h>
++/*
++ * This source only stores the CIImage object and reads its extent. Keep the
++ * type opaque when building against PureDarwin's SDK, which has no CoreImage.
++ */
++@interface CIImage : NSObject
++- (CGRect)extent;
++@end
++
+ 
+ @implementation NSCIImageRep {

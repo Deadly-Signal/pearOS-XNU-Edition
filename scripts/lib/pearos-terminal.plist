@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.pearos.Terminal</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/Terminal.app/Contents/MacOS/Terminal</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>TERMINAL_LOG</key>
+		<string>1</string>
+		<key>OPEN_DEBUG</key>
+		<string>1</string>
+		<key>HOME</key>
+		<string>/var/root</string>
+		<key>FONTCONFIG_FILE</key>
+		<string>/etc/fonts/fonts.conf</string>
+		<key>FONTCONFIG_PATH</key>
+		<string>/etc/fonts</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+</dict>
+</plist>

@@ -44,7 +44,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           ./scripts/install-deps-debian.sh
-          sudo apt-get install -y acpica-tools e2fsprogs expect netcat-openbsd ovmf qemu-system-x86 xorriso
+          sudo apt-get install -y acpica-tools e2fsprogs expect netcat-openbsd ovmf python3-cairo python3-numpy qemu-system-x86 xorriso
 
       - name: Install stable Rust for Darwin
         uses: dtolnay/rust-toolchain@stable
@@ -94,7 +94,7 @@ jobs:
             exit 1
           }
 
-      - name: Upload XNU build diagnostics
+      - name: Upload kernel and graphics build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -103,6 +103,11 @@ jobs:
             /tmp/pear-toolchain.log
             /tmp/pear-fakeroot.log
             /tmp/pear-xnu.log
+            build/darwin/onyx2d-source/build.log
+            build/darwin/coregraphics-source/build.log
+            build/darwin/.obj/desktop-frameworks/build.log
+            build/darwin/.obj/desktop-dependencies/build.log
+            build/darwin/.obj/desktop-apps/build.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -116,9 +121,25 @@ jobs:
           ./scripts/build-pearos-daemons.sh --force
           ./scripts/build-pearframebuffer-client.sh --force
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            ./scripts/stage-darwin-userland.sh
+            ./scripts/build-windowserver.sh --force
+            SDK_ROOT=$(nix build --no-link --print-out-paths \
+              "$RUNNER_TEMP/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk" | tail -1)
+            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
+              PEAROS_BUILD_ONYX2D_FROM_SOURCE=1 \
+              PEAROS_BUILD_COREGRAPHICS_FROM_SOURCE=1 \
+              ./scripts/build-desktop-frameworks.sh
+            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
+              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              ./scripts/build-desktop-dependencies.sh
+            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
+              PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
+              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              ./scripts/build-desktop-apps.sh
+            PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
+              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              ./scripts/stage-darwin-userland.sh
           else
-            echo "::notice title=Bootstrap root image::Skipping the Darwin userland stage; the ISO carries the static bootstrap shell."
+            echo "::notice title=Bootstrap root image::Skipping the Darwin userland and WindowServer stages; the ISO carries the static bootstrap shell."
           fi
 
       - name: Build the real loader and package the ISO
@@ -134,7 +155,9 @@ jobs:
         run: |
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
             ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-            ./scripts/test-virtio-gpu-qemu.sh --timeout 240
+            PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
+              PEAROS_DESKTOP_EXPECT_TOPBAR=1 \
+              ./scripts/test-virtio-gpu-qemu.sh --timeout 240
             python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
             python3 scripts/test-ps2-keyboard-qemu.py --virtio-input --timeout 240
           else
@@ -208,6 +231,8 @@ jobs:
           name: pearos-qemu-serial
           path: |
             /tmp/pearboot-darwin-shell.log
+            /tmp/pearboot-gpu*.log
+            build/test-artifacts/desktop-qemu*.ppm
             ${{ runner.temp }}/pearboot-aml-runtime.log
           if-no-files-found: ignore
           retention-days: 14

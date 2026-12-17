@@ -1,0 +1,54 @@
+--- a/CGPath.h
++++ b/CGPath.h
+@@ -34,3 +34,4 @@
+ COREGRAPHICS_EXPORT bool CGPathEqualToPath(CGPathRef self, CGPathRef other);
+ COREGRAPHICS_EXPORT CGRect CGPathGetBoundingBox(CGPathRef self);
++COREGRAPHICS_EXPORT CGRect CGPathGetPathBoundingBox(CGPathRef self);
+ COREGRAPHICS_EXPORT CGPoint CGPathGetCurrentPoint(CGPathRef self);
+--- a/CGPath.m
++++ b/CGPath.m
+@@ -106,3 +106,44 @@
+ void CGPathAddPath(CGMutablePathRef self,const CGAffineTransform *xform,CGPathRef other) {
+    O2PathAddPath(self,O2AffineTransformPtrFromCG(xform),other);
+ }
++
++typedef struct {
++   CGFloat minX, minY, maxX, maxY;
++   bool hasPoint;
++} CGPathControlBounds;
++
++static void CGPathAccumulateControlPoints(void *info, const CGPathElement *element)
++{
++   CGPathControlBounds *bounds = info;
++   size_t count = 0;
++   switch (element->type) {
++      case kCGPathElementMoveToPoint:
++      case kCGPathElementAddLineToPoint: count = 1; break;
++      case kCGPathElementAddQuadCurveToPoint: count = 2; break;
++      case kCGPathElementAddCurveToPoint: count = 3; break;
++      case kCGPathElementCloseSubpath: return;
++   }
++   for (size_t i = 0; i < count; ++i) {
++      CGPoint point = element->points[i];
++      if (!bounds->hasPoint) {
++         bounds->minX = bounds->maxX = point.x;
++         bounds->minY = bounds->maxY = point.y;
++         bounds->hasPoint = true;
++      } else {
++         bounds->minX = fmin(bounds->minX, point.x);
++         bounds->minY = fmin(bounds->minY, point.y);
++         bounds->maxX = fmax(bounds->maxX, point.x);
++         bounds->maxY = fmax(bounds->maxY, point.y);
++      }
++   }
++}
++
++CGRect CGPathGetPathBoundingBox(CGPathRef self)
++{
++   CGPathControlBounds bounds = {0};
++   CGPathApply(self, &bounds, CGPathAccumulateControlPoints);
++   if (!bounds.hasPoint)
++      return CGRectZero;
++   return CGRectMake(bounds.minX, bounds.minY,
++                     bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
++}

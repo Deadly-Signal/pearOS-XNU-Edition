@@ -1,0 +1,84 @@
+diff --git a/DockPrefs.m b/DockPrefs.m
+--- a/DockPrefs.m
++++ b/DockPrefs.m
+@@ -19,6 +19,10 @@
+ + (BOOL)seedDefaultsIfNeeded
+ {
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed version lookup begin");
+ 	CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("version"), CFSTR("com.apple.dock"));
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed version lookup complete found=%d", v != NULL);
+ 	if (v) { CFRelease(v); return NO; }
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed default plist lookup begin");
+ 	NSDictionary *def = [NSDictionary dictionaryWithContentsOfFile: [[NSBundle mainBundle] pathForResource: @"default" ofType: @"plist"]];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed default plist lookup complete loaded=%d", def != nil);
+ 	if (!def) return NO;
+ 	NSMutableArray *apps = [NSMutableArray array];
+ 	for (NSDictionary *d in def[@"persistent-apps"]) {
+@@ -30,20 +34,30 @@
+ 		NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile: [rp stringByAppendingPathComponent: @"Contents/Info.plist"]];
+ 		[apps addObject: [DockModel tileDictionaryForPath: rp label: info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] bundleIdentifier: info[@"CFBundleIdentifier"]]];
+ 	}
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed built %lu persistent app tiles", (unsigned long)apps.count);
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed persistent-apps write begin");
+ 	CFPreferencesSetAppValue(CFSTR("persistent-apps"), (__bridge CFPropertyListRef)apps, CFSTR("com.apple.dock"));
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed persistent-apps write complete");
+ 	if (def[@"persistent-others"]) CFPreferencesSetAppValue(CFSTR("persistent-others"), (__bridge CFPropertyListRef)def[@"persistent-others"], CFSTR("com.apple.dock"));
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed version write begin");
+ 	CFPreferencesSetAppValue(CFSTR("version"), (__bridge CFPropertyListRef)(def[@"version"] ?: @1), CFSTR("com.apple.dock"));
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed synchronize begin");
+ 	CFPreferencesAppSynchronize(CFSTR("com.apple.dock"));
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seed synchronize complete");
+ 	return YES;
+ }
+ - (instancetype)initFromPreferences
+ {
+ 	if (!(self = [super init])) return nil;
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences read begin");
+ 	NSMutableDictionary *m = [NSMutableDictionary dictionary];
+ 	for (NSString *k in [DockPrefs keys]) {
++		if (getenv("DOCK_LOG")) NSLog(@"dock: preference lookup begin key=%@", k);
+ 		CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, CFSTR("com.apple.dock"));
++		if (getenv("DOCK_LOG")) NSLog(@"dock: preference lookup complete key=%@ found=%d", k, v != NULL);
+ 		if (v) { m[k] = CFBridgingRelease(v); }
+ 	}
+ 	_values = m;
++	if (getenv("DOCK_LOG")) NSLog(@"dock: preferences read complete count=%lu", (unsigned long)m.count);
+ 	return self;
+ }
+@@ -56,7 +70,8 @@
+ - (void)readSystemKeys
+ {
++	if (getenv("DOCK_LOG")) NSLog(@"dock: system preferences read begin");
+ 	CFPropertyListRef v;
+ 	/* the first two the real Dock reads before anything else (language of the session, App Nap delay); the global domain is our reading, the trace logs the key only */
+ 	v = CFPreferencesCopyAppValue(CFSTR("AppleLanguages"), kCFPreferencesAnyApplication); if (v) CFRelease(v);
+ 	v = CFPreferencesCopyAppValue(CFSTR("NSAppNapLaunchDelay"), kCFPreferencesAnyApplication); if (v) CFRelease(v);
+ 	v = CFPreferencesCopyAppValue(CFSTR("IIOEnableOOP"), kCFPreferencesCurrentApplication); if (v) CFRelease(v);
+@@ -64,4 +79,5 @@
+ 		v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, CFSTR("com.apple.assistant.support")); if (v) CFRelease(v);
+ 	}
++	if (getenv("DOCK_LOG")) NSLog(@"dock: system preferences read complete");
+ }
+ @end
+diff --git a/DockController.m b/DockController.m
+--- a/DockController.m
++++ b/DockController.m
+@@ -29,10 +29,18 @@
+ - (void)start
+ {
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller display query begin");
+ 	_display = [DockWindow mainDisplayBounds];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller display query complete bounds=%@", NSStringFromRect(NSRectFromCGRect(_display)));
+ 	_prefs = [[DockPrefs alloc] initFromPreferences]; [_prefs readSystemKeys];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller preferences ready");
+ 	_model = [[DockModel alloc] initWithPrefs: _prefs displayBounds: _display];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller model ready tiles=%lu", (unsigned long)_model.tiles.count);
+ 	win = [[DockWindow alloc] initWithFrame: _display level: 20];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller dock window created=%d", win != nil);
+ 	wall = [[DockWindow alloc] initWithFrame: _display level: -2147483624 options: 1];       /* created second, like the real Dock */
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller wallpaper window created=%d", wall != nil);
+ 	[win orderIn]; [wall orderIn];
+ 	[wall setRootLayer: DockWallpaperLayer(_display.size)];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller wallpaper layer ready");
+ 	_root = DockBuildLayers(_model, _display.size); [win setRootLayer: _root];
++	if (getenv("DOCK_LOG")) NSLog(@"dock: controller dock layer ready");

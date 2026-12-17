@@ -78,6 +78,7 @@ enum {
 	kPearFBUserClientGetMode = 2,
 	kPearFBUserClientSetMode = 3,
 	kPearFBUserClientPresent = 4,
+	kPearFBUserClientAcquireDisplay = 5,
 	kPearFBUserClientMemoryScanout = 0,
 };
 

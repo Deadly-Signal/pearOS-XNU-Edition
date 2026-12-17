@@ -62,7 +62,9 @@ NOTIFYD=$SRC/darwin/notifyd
 CONSOLE=$ROOT/src/userspace/console
 console_out=$OUT/pear-console-session
 if [ "$FORCE" != 1 ] && [ -f "$out" ] && [ "$out" -nt "$D/launchd.c" ] &&
+   [ "$out" -nt "$D/libSystem.tbd" ] &&
    [ -f "$notifyd_out" ] && [ "$notifyd_out" -nt "$NOTIFYD/notifyd.c" ] &&
+   [ "$notifyd_out" -nt "$NOTIFYD/libSystem.tbd" ] &&
    [ -f "$console_out" ] && [ "$console_out" -nt "$CONSOLE/console_session.c" ] &&
    [ "$console_out" -nt "$CONSOLE/libSystem.tbd" ]; then
     echo "==> launchd, notifyd and console session already built ($OUT); pass --force to rebuild"

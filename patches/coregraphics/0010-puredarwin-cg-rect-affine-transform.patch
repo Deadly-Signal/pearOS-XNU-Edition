@@ -1,0 +1,28 @@
+--- a/CGAffineTransform.h
++++ b/CGAffineTransform.h
+@@ -38,2 +38,3 @@
+ COREGRAPHICS_EXPORT CGPoint CGPointApplyAffineTransform(CGPoint point, CGAffineTransform xform);
+ COREGRAPHICS_EXPORT CGSize CGSizeApplyAffineTransform(CGSize size, CGAffineTransform xform);
++COREGRAPHICS_EXPORT CGRect CGRectApplyAffineTransform(CGRect rect, CGAffineTransform xform);
+--- a/CGAffineTransform.m
++++ b/CGAffineTransform.m
+@@ -98,4 +98,19 @@
+     s.height=xform.b*size.width+xform.d*size.height;
+ 
+     return s;
+ }
++
++CGRect CGRectApplyAffineTransform(CGRect rect, CGAffineTransform xform)
++{
++    CGPoint p[4] = {
++        CGPointApplyAffineTransform(rect.origin, xform),
++        CGPointApplyAffineTransform(CGPointMake(CGRectGetMaxX(rect), CGRectGetMinY(rect)), xform),
++        CGPointApplyAffineTransform(CGPointMake(CGRectGetMinX(rect), CGRectGetMaxY(rect)), xform),
++        CGPointApplyAffineTransform(CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect)), xform)
++    };
++    CGFloat minX = fmin(fmin(p[0].x, p[1].x), fmin(p[2].x, p[3].x));
++    CGFloat minY = fmin(fmin(p[0].y, p[1].y), fmin(p[2].y, p[3].y));
++    CGFloat maxX = fmax(fmax(p[0].x, p[1].x), fmax(p[2].x, p[3].x));
++    CGFloat maxY = fmax(fmax(p[0].y, p[1].y), fmax(p[2].y, p[3].y));
++    return CGRectMake(minX, minY, maxX - minX, maxY - minY);
++}

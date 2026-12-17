@@ -1,0 +1,225 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index fbdc788..d81dd65 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -7,6 +7,7 @@
+ #import "NSGraphicsContext.h"
+ #import "NSEvent.h"
+ #import "NSFont.h"
++#import <Onyx2D/O2Context.h>
+ #import <objc/runtime.h>
+ extern void OpenDrawPushButton(CGContextRef cg, CGRect frame, NSString *title, BOOL isDefault, BOOL enabled, BOOL pressed);
+ extern void OpenDrawTextBezel(CGContextRef cg, CGRect frame);
+@@ -14,6 +15,11 @@ extern void OpenDrawCheck(CGContextRef cg, CGRect box, BOOL radio, BOOL on);
+ #import <objc/message.h>
+ #include "ws_client.h"
+ #include <poll.h>
++#include <stdlib.h>
++
++@interface O2Context (PearOSDebug)
+++ (NSArray *)allContextClasses;
++@end
+ 
+-@interface NSWindow (OpenPrivate) - (CGRect)_openFrame; @end
++@interface NSWindow (OpenPrivate) - (CGRect)_openFrame; - (NSInteger)level; - (BOOL)hasShadow; @end
+ 
+@@ -41,8 +47,15 @@ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+ {
+     OpenWin *o = objc_getAssociatedObject(w, kOpenWinKey);
+     if (o || !create) return o;
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: ensure begin\n");
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: OpenWinOf connection begin\n");
+     ws_conn *c = OpenConn();
+     if (!c) return nil;
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: connected screen=%dx%d\n", sScreenW, sScreenH);
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: OpenWinOf connected screen=%dx%d\n",
++            sScreenW, sScreenH);
+     CGRect f = [w _openFrame];
+     int tb = (([w styleMask] & 1) ? OPEN_TITLEBAR : 0);
+     int top = sScreenH - (int)(f.origin.y + f.size.height) - tb;
+@@ -50,9 +63,42 @@ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+     if (tb && (f.origin.x < 0 || f.origin.x > 1000)) f.origin.x = 120 + top;
+     o = [OpenWin new]; o->pressed = -1;
+     o->tb = tb;
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: create window frame=%d,%d %dx%d\n", (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb);
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: WindowServer create begin frame=%d,%d %dx%d\n",
++            (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb);
+-    if (ws_win_create(c, (ws_rect){ (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb }, 0, &o->win)) { NSLog(@"open: cannot create the window"); return nil; }
++    if (ws_win_create(c, (ws_rect){ (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb }, (int)[w level], &o->win)) { NSLog(@"open: cannot create the window"); return nil; }
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: created window id=%u pixels=%p\n", o->win.id, (void *)o->win.px);
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: WindowServer create complete id=%u pixels=%p\n",
++            o->win.id, (void *)o->win.px);
+     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: colorspace=%p\n", (void *)cs);
++    if (getenv("OPEN_DEBUG")) {
++        fprintf(stderr, "open: Onyx2D context-list probe begin\n");
++        NSArray *contextClasses = [O2Context allContextClasses];
++        fprintf(stderr, "open: Onyx2D context-list probe complete (%lu classes)\n",
++            (unsigned long)[contextClasses count]);
++        size_t probeLength = o->win.px->stride * (size_t)o->win.px->h;
++        void *probePixels = calloc(1, probeLength);
++        fprintf(stderr, "open: bitmap probe malloc=%p length=%zu\n", probePixels, probeLength);
++        if (probePixels) {
++            CGContextRef probe = CGBitmapContextCreate(probePixels, o->win.px->w,
++                o->win.px->h, 8, o->win.px->stride, cs,
++                (CGBitmapInfo)kCGImageAlphaPremultipliedFirst |
++                kCGBitmapByteOrder32Little);
++            fprintf(stderr, "open: bitmap probe context=%p\n", (void *)probe);
++            if (probe) CGContextRelease(probe);
++            free(probePixels);
++        }
++    }
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: bitmap context create begin %dx%d stride=%zu\n",
++            o->win.px->w, o->win.px->h, o->win.px->stride);
+     o->cg = CGBitmapContextCreate(o->win.px->px, o->win.px->w, o->win.px->h, 8, o->win.px->stride, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: bitmap context=%p\n", (void *)o->cg);
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: bitmap context create complete %p\n", (void *)o->cg);
+     CGColorSpaceRelease(cs);
+     objc_setAssociatedObject(w, kOpenWinKey, o, OBJC_ASSOCIATION_RETAIN);
+     if (!sWindows) sWindows = [NSMapTable strongToWeakObjectsMapTable];
+@@ -59,5 +105,5 @@
+     [sWindows setObject:w forKey:@(o->win.id)];
+     ws_win_set_event_mask(c, &o->win, -1);
+-    ws_win_shadow(c, &o->win, tb ? 16 : 12, tb ? 1 : 2);		/* titled windows: the shadow and the rounded corners of the window server; borderless ones (menus, panels): the menu shadow */
++    if ([w hasShadow]) ws_win_shadow(c, &o->win, tb ? 16 : 12, tb ? 1 : 2);
+     return o;
+ }
+@@ -103,9 +149,15 @@ static BOOL OpenWindowEdited(NSWindow *w)		/* the edited marker: the window's ow
+ extern void OpenDrawTitleBar(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom);
+ void OpenWindowDisplay(NSWindow *w)
+ {
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display begin\n");
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: window display begin\n");
+     static int dumped; if (getenv("OPEN_DEBUG") && dumped++ < 2) OpenDump([w contentView], 0);
+     OpenWin *o = OpenWinOf(w, NO);
+     if (!o) return;
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display context=%p\n", (void *)o->cg);
+     CGContextSaveGState(o->cg);
+     CGContextClearRect(o->cg, CGRectMake(0, 0, o->win.px->w, o->win.px->h));
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: window clear complete\n");
+     BOOL glass = !o->tb && [[w contentView] respondsToSelector:@selector(_openGlass)];
+@@ -121,6 +173,11 @@ void OpenWindowDisplay(NSWindow *w)
+         [NSGraphicsContext setCurrentContext:old];
+     }
+     CGContextRestoreGState(o->cg);
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display drawing complete\n");
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: window drawing complete\n");
+     int fr_ = ws_win_flush(sConn, &o->win); if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display flush rc %d\n", fr_);
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: window flush complete rc=%d\n", fr_);
+ }
+ 
+@@ -141,12 +198,26 @@ int OpenMenuBarHandOver(NSWindow *w, const int32_t *brk, int n)
+ }
++BOOL OpenWindowIsOrdered(NSWindow *w) { OpenWin *o = OpenWinOf(w, NO); return o && o->shown; }
+ void OpenWindowOrderFront(NSWindow *w)
+ {
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front begin\n");
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: order front begin\n");
+     OpenWin *o = OpenWinOf(w, YES);
+     if (!o) return;
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front ensured id=%u\n", o->win.id);
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: order front ensured id=%u\n", o->win.id);
+     OpenWindowDisplay(w);
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front displayed\n");
++    if (getenv("PEAROS_DESKTOP_TRACE"))
++        fprintf(stderr, "pearos trace: order front displayed\n");
+-    ws_win_order(sConn, &o->win, WS_ABOVE, 0);
++    if (ws_win_order(sConn, &o->win, WS_ABOVE, 0)) { NSLog(@"open: cannot order window %u", o->win.id); return; }
+     o->shown = YES;
+-    ws_win_set_key(sConn, &o->win); sKeyWindow = w; OpenMenuBarUpdate();
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front ordered\n");
++    if ([w level] < 24) { ws_win_set_key(sConn, &o->win); sKeyWindow = w; } /* Status windows must not activate their process. */
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front keyed\n");
++    OpenMenuBarUpdate();
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front complete\n");
+ }
+ 
+ void OpenWindowOrderOut(NSWindow *w)
+@@ -233,9 +303,11 @@ void OpenRunLoop(void)
+ {
+     /* the events of wsd are read by a thread and handed to the main queue; the main thread sits in the run loop (which then also serves timers, dispatch and sources of the application) */
+     ws_conn *c = OpenConn();
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: event loop enter conn=%p\n", (void *)c);
+     if (c) {
+         dispatch_queue_t q = dispatch_queue_create("open.events", DISPATCH_QUEUE_SERIAL);
+         dispatch_async(q, ^{
++            if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: event reader started\n");
+             for (;;) {
+                 ws_event e;
+                 if (ws_conn_next_pushed_event(c, 20, &e)) {
+@@ -291,16 +363,40 @@ void OpenRunLoop(void)
+ @implementation NSApplication (OpenRun)
+ - (void)run
+ {
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: NSApplication run entered\n");
+     id<OpenAppDelegate> d = [self delegate];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run delegate=%p\n", (__bridge void *)d);
+     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run notification center=%p\n", (__bridge void *)nc);
+     NSNotification *n = [NSNotification notificationWithName:@"NSApplicationWillFinishLaunchingNotification" object:self];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run will-finish notification=%p\n", (__bridge void *)n);
+     [nc postNotification:n];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run will-finish posted\n");
+     if ([d respondsToSelector:@selector(applicationWillFinishLaunching:)]) [d applicationWillFinishLaunching:n];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run will-finish delegate complete\n");
+     n = [NSNotification notificationWithName:@"NSApplicationDidFinishLaunchingNotification" object:self];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run did-finish notification=%p\n", (__bridge void *)n);
+     if ([d respondsToSelector:@selector(applicationDidFinishLaunching:)]) [d applicationDidFinishLaunching:n];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run did-finish delegate complete\n");
+     [nc postNotification:n];
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run did-finish posted\n");
+     id dc = NSClassFromString(@"NSDocumentController");
+-    if (dc && [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDocumentTypes"] count]) {		/* a document-based program opens an untitled document at launch */
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run document controller class=%p\n", dc);
++    id documentTypes = nil;
++    NSUInteger documentTypeCount = 0;
++    if (dc) {
++        if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run get main bundle\n");
++        NSBundle *mainBundle = [NSBundle mainBundle];
++        if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run main bundle=%p\n", (__bridge void *)mainBundle);
++        /* Document types are not localized. Reading the main plist directly avoids an InfoPlist.strings resource lookup. */
++        NSDictionary *mainInfoDictionary = [mainBundle infoDictionary];
++        if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run main info dictionary=%p\n", (__bridge void *)mainInfoDictionary);
++        documentTypes = [mainInfoDictionary objectForKey:@"CFBundleDocumentTypes"];
++        if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run document types=%p\n", (__bridge void *)documentTypes);
++        documentTypeCount = [documentTypes count];
++        if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run document type count=%lu\n", (unsigned long)documentTypeCount);
++    }
++    if (dc && documentTypeCount) {		/* a document-based program opens an untitled document at launch */
+         id sdc = [dc performSelector:@selector(sharedDocumentController)];
+         BOOL should = ![(id)d respondsToSelector:@selector(applicationShouldOpenUntitledFile:)] || (BOOL)(NSInteger)[(id)d performSelector:@selector(applicationShouldOpenUntitledFile:) withObject:self];
+         NSMutableArray *files = [NSMutableArray new];			/* files given as arguments are opened instead of the untitled document */
+@@ -314,7 +410,9 @@ void OpenRunLoop(void)
+         }
+         if (should && ![[sdc performSelector:@selector(documents)] count]) { NSError *err = nil; ((id(*)(id, SEL, BOOL, NSError **))objc_msgSend)(sdc, @selector(openUntitledDocumentAndDisplay:error:), YES, &err); }
+     }
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run show menubar\n");
+     OpenMenuBarShow();
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run enter event loop\n");
+     OpenRunLoop();
+ }
+ @end
+diff --git a/decompiled/src/OpenMenuBar.m b/decompiled/src/OpenMenuBar.m
+--- a/decompiled/src/OpenMenuBar.m
++++ b/decompiled/src/OpenMenuBar.m
+@@ -18,1 +18,1 @@
+-@interface NSWindow (OpenFrame3) - (CGRect)_openFrame; @end
++@interface NSWindow (OpenFrame3) - (CGRect)_openFrame; - (void)setBackgroundColor:(NSColor *)color; @end
+@@ -148,2 +148,5 @@
+         NSWindow *w = [[NSWindow alloc] initWithContentRect:CGRectMake(0, sh - 30, OpenScreenWidth(), 30) styleMask:0 backing:NSBackingStoreBuffered defer:NO];
++        /* SkyLight samples the logo cell's most opaque pixel for pear ink.
++         * An opaque default window background masks the glyph and scrim. */
++        [w setBackgroundColor:[NSColor clearColor]];
+         [w setContentView:[[OpenBarView alloc] initWithFrame:CGRectMake(0, 0, OpenScreenWidth(), 30)]]; sBarWin = w; OpenWindowEnsure(w);

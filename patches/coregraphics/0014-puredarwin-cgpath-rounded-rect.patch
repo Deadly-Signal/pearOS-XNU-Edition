@@ -1,0 +1,57 @@
+--- a/CGPath.h
++++ b/CGPath.h
+@@ -44,3 +44,4 @@
+ COREGRAPHICS_EXPORT CGMutablePathRef CGPathCreateMutable(void);
++COREGRAPHICS_EXPORT CGPathRef CGPathCreateWithRoundedRect(CGRect rect, CGFloat cornerWidth, CGFloat cornerHeight, const CGAffineTransform *transform);
+ 
+ COREGRAPHICS_EXPORT void CGPathMoveToPoint(CGMutablePathRef self, const CGAffineTransform *xform, CGFloat x, CGFloat y);
+--- a/CGPath.m
++++ b/CGPath.m
+@@ -58,7 +58,47 @@
+ CGMutablePathRef CGPathCreateMutable(void) {
+    return O2PathCreateMutable();
+ }
+ 
++CGPathRef CGPathCreateWithRoundedRect(CGRect rect, CGFloat cornerWidth,
++                                      CGFloat cornerHeight,
++                                      const CGAffineTransform *transform)
++{
++   CGMutablePathRef path = CGPathCreateMutable();
++   if (path == NULL)
++      return NULL;
++
++   CGFloat width = fabs(rect.size.width);
++   CGFloat height = fabs(rect.size.height);
++   CGFloat rx = fmin(fabs(cornerWidth), width * 0.5);
++   CGFloat ry = fmin(fabs(cornerHeight), height * 0.5);
++   CGFloat x = rect.origin.x, y = rect.origin.y;
++   CGFloat right = x + rect.size.width, bottom = y + rect.size.height;
++   if (rect.size.width < 0) { x = right; right = rect.origin.x; }
++   if (rect.size.height < 0) { y = bottom; bottom = rect.origin.y; }
++
++   if (rx == 0 || ry == 0) {
++      CGPathAddRect(path, transform, CGRectMake(x, y, right - x, bottom - y));
++      return path;
++   }
++
++   const CGFloat k = 0.5522847498307936;
++   CGPathMoveToPoint(path, transform, x + rx, y);
++   CGPathAddLineToPoint(path, transform, right - rx, y);
++   CGPathAddCurveToPoint(path, transform, right - rx + k * rx, y,
++                         right, y + ry - k * ry, right, y + ry);
++   CGPathAddLineToPoint(path, transform, right, bottom - ry);
++   CGPathAddCurveToPoint(path, transform, right, bottom - ry + k * ry,
++                         right - rx + k * rx, bottom, right - rx, bottom);
++   CGPathAddLineToPoint(path, transform, x + rx, bottom);
++   CGPathAddCurveToPoint(path, transform, x + rx - k * rx, bottom,
++                         x, bottom - ry + k * ry, x, bottom - ry);
++   CGPathAddLineToPoint(path, transform, x, y + ry);
++   CGPathAddCurveToPoint(path, transform, x, y + ry - k * ry,
++                         x + rx - k * rx, y, x + rx, y);
++   CGPathCloseSubpath(path);
++   return path;
++}
++
+ void CGPathMoveToPoint(CGMutablePathRef self,const CGAffineTransform *xform,CGFloat x,CGFloat y) {
+    O2PathMoveToPoint(self,O2AffineTransformPtrFromCG(xform),x,y);
+ }

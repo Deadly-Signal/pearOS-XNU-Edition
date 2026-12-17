@@ -1,0 +1,24 @@
+diff --git a/decompiled/src/NSView.h b/decompiled/src/NSView.h
+--- a/decompiled/src/NSView.h
++++ b/decompiled/src/NSView.h
+@@ -31,1 +31,2 @@
+ - (instancetype)initWithFrame:(CGRect)frameRect;
++@property NSUInteger autoresizingMask;
+diff --git a/decompiled/src/NSView.m b/decompiled/src/NSView.m
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -36,1 +36,2 @@
+     __unsafe_unretained NSWindow *_window;   /* 0xae8 */
++    NSUInteger _autoresizingMask;
+@@ -52,4 +53,11 @@
+     return self;
+ }
++
++/*
++ * Preserve AppKit's layout flags for callers. The open WindowServer backend
++ * does not yet run NSView's full autoresizing layout algorithm.
++ */
++- (NSUInteger)autoresizingMask { return _autoresizingMask; }
++- (void)setAutoresizingMask:(NSUInteger)mask { _autoresizingMask = mask; }
+ 
+ #pragma mark - Geometry

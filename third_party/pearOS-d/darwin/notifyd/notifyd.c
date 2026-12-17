@@ -1,7 +1,8 @@
 /*
  * notifyd for pearOS: the daemon of notify(3) (notify_post, notify_register_check / signal / mach_port / file_descriptor, notify_get_state, notify_set_state, notify_check, notify_cancel) as
  * a Mach-O program of its own (clang and ld64.lld, linked against the libSystem of the Mac, no header of Apple's).  Own code, BSD license: written from the interface that libnotify
- * speaks (notify_ipc.defs of Libnotify, subsystem 1000: the MIG ids 1002-1032 and the layouts of their messages) and from what notify(3) documents.
+ * speaks (notify_ipc.defs of Libnotify and the layouts of its messages) and from what notify(3) documents.  The local switch
+ * uses the routine numbers 1000-1032; normalize the subsystem-based message IDs emitted by the current libSystem first.
  *
  * It takes the service com.apple.system.notification_center from the launchd (bootstrap_check_in), makes the shared memory page that notify_check reads (one 32 bit counter per name),
  * and answers the routines below.  Not done yet: notify_monitor_file, regenerate, the filtered (sandbox) checkin, suspend/resume, dump.
@@ -35,6 +36,12 @@ extern void exit(int);
 #define	MACH_RCV_MSG	2
 #define	MACH_RCV_LARGE	4
 #define	MACH_SEND_TIMEOUT	0x10
+
+/* notify_ipc.defs assigns subsystem base 78945000; this server dispatches
+ * routine numbers from the corresponding 1000-based compatibility table. */
+#define	NOTIFY_IPC_SUBSYSTEM_BASE	78945000u
+#define	NOTIFY_IPC_SUBSYSTEM_LAST	(NOTIFY_IPC_SUBSYSTEM_BASE + 32u)
+#define	NOTIFY_IPC_ROUTINE_BASE		1000u
 
 struct hdr { u32 bits, size, remote, local, voucher, id; };
 
@@ -223,13 +230,21 @@ handle(void)
 {
 	const u32 *w = (const u32 *)&rq.h;
 	const u32 *tr = (const u32 *)(rq.raw + ((rq.h.size + 3) & ~3u));
-	u32 pid = tr[10], uid = tr[6], id = rq.h.id, cnt, o[8];
+	u32 pid = tr[10], uid = tr[6], wire_id = rq.h.id, id = wire_id, cnt, o[8];
 	const u32 *a;
 	const char *nm;
 	int idx, token;
 	struct reg *r;
 
-	if (getenv_debug) { out("notifyd: request "); outx(id); out(" from pid "); outx(pid); out("\n"); }
+	/* MIG carries subsystem_base + routine_number on the wire.  Accept the
+	 * older routine-number form too, so cached clients remain interoperable. */
+	if (id >= NOTIFY_IPC_SUBSYSTEM_BASE && id <= NOTIFY_IPC_SUBSYSTEM_LAST)
+		id = NOTIFY_IPC_ROUTINE_BASE + (id - NOTIFY_IPC_SUBSYSTEM_BASE);
+	if (getenv_debug) {
+		out("notifyd: request "); outx(wire_id);
+		if (wire_id != id) { out(" (routine "); outx(id); out(")"); }
+		out(" from pid "); outx(pid); out("\n");
+	}
 	switch (id) {
 	case 1023: case 1028:			/* checkin: version, server pid, status */
 		o[0] = 3; o[1] = (u32)getpid(); o[2] = N_OK;			/* NOTIFY_IPC_VERSION of Libnotify: 3 */

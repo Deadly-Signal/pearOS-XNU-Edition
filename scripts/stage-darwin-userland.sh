@@ -16,6 +16,8 @@
 #   /usr/sbin/notifyd             the notification service launchd starts
 #   /usr/libexec/pearos/*         d's daemons (distnoted, opendirectoryd, ...)
 #   /usr/libexec/pearos/jobs/*.plist  their jobs, loaded by launchd at boot
+#   /System/Library/CoreServices/Dock.app and Finder.app, plus Terminal.app
+#   /Library/pearOS/Wallpapers/default.png  the bundled desktop wallpaper
 #
 # The binaries are NOT built here and are NOT part of the repository: they are
 # substituted from https://hydra.lab004.dev (PureDarwin's Nix binary cache, the
@@ -91,6 +93,22 @@ LAUNCHD=${PEAROS_LAUNCHD:-$ROOT/build/darwin/launchd}
 NOTIFYD=${PEAROS_NOTIFYD:-$ROOT/build/darwin/notifyd}
 CONSOLE_SESSION=${PEAROS_CONSOLE_SESSION:-$ROOT/build/darwin/pear-console-session}
 FRAMEBUFFER_TEST=${PEAROS_FRAMEBUFFER_TEST:-$ROOT/build/darwin/pear-framebuffer-test}
+WINDOWSERVER=${PEAROS_WINDOWSERVER:-$ROOT/build/darwin/WindowServer}
+WINDOWSERVER_SMOKE=${PEAROS_WINDOWSERVER_SMOKE:-$ROOT/build/darwin/windowserver-smoke}
+SKYLIGHT_CLIENT=${PEAROS_SKYLIGHT_CLIENT:-$ROOT/build/darwin/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight}
+APPKIT_FRAMEWORK=${PEAROS_APPKIT_FRAMEWORK:-$ROOT/build/darwin/System/Library/Frameworks/AppKit.framework}
+QUARTZCORE_FRAMEWORK=${PEAROS_QUARTZCORE_FRAMEWORK:-$ROOT/build/darwin/System/Library/Frameworks/QuartzCore.framework}
+CORESERVICES_FRAMEWORK=${PEAROS_CORESERVICES_FRAMEWORK:-$ROOT/build/darwin/System/Library/Frameworks/CoreServices.framework}
+IMAGEIO_FRAMEWORK=${PEAROS_IMAGEIO_FRAMEWORK:-$ROOT/build/darwin/System/Library/Frameworks/ImageIO.framework}
+UTI_FRAMEWORK=${PEAROS_UTI_FRAMEWORK:-$ROOT/build/darwin/System/Library/Frameworks/UniformTypeIdentifiers.framework}
+COREGRAPHICS_FRAMEWORK=${PEAROS_COREGRAPHICS_FRAMEWORK:-}
+APPKIT_SMOKE=${PEAROS_APPKIT_SMOKE:-$ROOT/build/darwin/appkit-smoke}
+DOCK_APP=${PEAROS_DOCK_APP:-$ROOT/build/darwin/Dock.app}
+FINDER_APP=${PEAROS_FINDER_APP:-$ROOT/build/darwin/Finder.app}
+TERMINAL_APP=${PEAROS_TERMINAL_APP:-$ROOT/build/darwin/Terminal.app}
+TOPBAR_APP=${PEAROS_TOPBAR_APP:-$ROOT/build/darwin/TopBar}
+DESKTOP_WALLPAPER=${PEAROS_DESKTOP_WALLPAPER:-$ROOT/wallpapers/default.png}
+DESKTOP_WALLPAPER_MAX_EDGE=${PEAROS_DESKTOP_WALLPAPER_MAX_EDGE:-1024}
 # The other daemons of pearOS's d and their job plists come from
 # scripts/build-pearos-daemons.sh; the source tree supplies the plists.
 DAEMONS_OUT=${PEAROS_DAEMONS_OUT:-$ROOT/build/darwin}
@@ -130,12 +148,18 @@ if [ "$USE_TARBALL" = 1 ]; then
     DYLD=$UNPACK/usr/lib/dyld
     LIBSYSTEM_DYLIB=$UNPACK/usr/lib/libSystem.B.dylib
     LIBDYLD=$UNPACK/usr/lib/system/libdyld.dylib
+    LIBSYSTEM_RUNTIME_DIR=$UNPACK/usr/lib/system
     LIBOBJC_F=$UNPACK/usr/lib/libobjc.A.dylib
     LIBCXX_F=$UNPACK/usr/lib/libc++.1.dylib
     LIBCXXABI_F=$UNPACK/usr/lib/libc++abi.dylib
     COREF_F=$UNPACK/usr/lib/libCoreFoundation.dylib
     FOUNDATION_F=$UNPACK/usr/lib/libFoundation.dylib
+    COREGRAPHICS_F=$UNPACK/usr/lib/libCoreGraphicsObjC.dylib
+    CORETEXT_F=$UNPACK/usr/lib/libCoreText.dylib
+    ONYX2D_F=$UNPACK/usr/lib/libOnyx2D.dylib
+    COREGRAPHICS_FRAMEWORK=$UNPACK/System/Library/Frameworks/CoreGraphics.framework
     ICU_LIBDIR=$UNPACK/usr/lib
+    GUI_LIBDIRS=("$UNPACK/usr/lib")
     BASH_BIN=$UNPACK/bin/bash
     ZSH_BIN=$UNPACK/bin/zsh
     TOYBOX_BIN=$UNPACK/bin/toybox
@@ -146,12 +170,22 @@ else
     DYLD=$LIBSYSTEM/usr/lib/dyld
     LIBSYSTEM_DYLIB=$LIBSYSTEM/usr/lib/libSystem.B.dylib
     LIBDYLD=$LIBSYSTEM/usr/lib/system/libdyld.dylib
+    LIBSYSTEM_RUNTIME_DIR=$LIBSYSTEM/usr/lib/system
     LIBOBJC_F=$LIBOBJC/usr/lib/libobjc.A.dylib
     LIBCXX_F=$LIBCXX/usr/lib/libc++.1.dylib
     LIBCXXABI_F=$LIBCXXABI/usr/lib/libc++abi.dylib
     COREF_F=${PD_COREF:+$PD_COREF/usr/lib/libCoreFoundation.dylib}
     FOUNDATION_F=${PD_FOUNDATION:+$PD_FOUNDATION/usr/lib/libFoundation.dylib}
+    COREGRAPHICS_F=${PD_COREGRAPHICS:+$PD_COREGRAPHICS/usr/lib/libCoreGraphicsObjC.dylib}
+    CORETEXT_F=${PD_CORETEXT:+$PD_CORETEXT/usr/lib/libCoreText.dylib}
+    ONYX2D_F=${PD_ONYX2D:+$PD_ONYX2D/usr/lib/libOnyx2D.dylib}
+    COREGRAPHICS_FRAMEWORK=${PD_COREGRAPHICS:+$PD_COREGRAPHICS/System/Library/Frameworks/CoreGraphics.framework}
     ICU_LIBDIR=${PD_ICU:+$PD_ICU/usr/lib}
+    GUI_LIBDIRS=()
+    for package in "${PD_FREETYPE:-}" "${PD_LIBPNG:-}" "${PD_LIBJPEG:-}" \
+        "${PD_ZLIB:-}" "${PD_FONTCONFIG:-}" "${PD_EXPAT:-}"; do
+        [ -n "$package" ] && GUI_LIBDIRS+=("$package/usr/lib" "$package/lib")
+    done
     BASH_BIN=$BASH/bin/bash
     ZSH_BIN=$ZSH/bin/zsh
     # toybox is optional: an artifact built before it was added still stages a
@@ -163,6 +197,32 @@ else
     SOURCE_DESC="PureDarwin store paths ($ENVFILE)"
 fi
 
+# Permit a locally source-built Onyx2D overlay without rewriting the fetched
+# PureDarwin store-path manifest or replacing its cached artifacts.
+if [ -n "${PEAROS_ONYX2D_ROOT:-}" ]; then
+    if [ ! -d "$PEAROS_ONYX2D_ROOT" ]; then
+        echo "stage-darwin-userland.sh: PEAROS_ONYX2D_ROOT is not a directory: $PEAROS_ONYX2D_ROOT" >&2
+        exit 1
+    fi
+    ONYX2D_F=$PEAROS_ONYX2D_ROOT/usr/lib/libOnyx2D.dylib
+    if [ ! -f "$ONYX2D_F" ]; then
+        echo "stage-darwin-userland.sh: source-built Onyx2D dylib is missing: $ONYX2D_F" >&2
+        exit 1
+    fi
+fi
+if [ -n "${PEAROS_COREGRAPHICS_ROOT:-}" ]; then
+    if [ ! -d "$PEAROS_COREGRAPHICS_ROOT" ]; then
+        echo "stage-darwin-userland.sh: PEAROS_COREGRAPHICS_ROOT is not a directory: $PEAROS_COREGRAPHICS_ROOT" >&2
+        exit 1
+    fi
+    COREGRAPHICS_F=$PEAROS_COREGRAPHICS_ROOT/usr/lib/libCoreGraphicsObjC.dylib
+    COREGRAPHICS_FRAMEWORK=$PEAROS_COREGRAPHICS_ROOT/System/Library/Frameworks/CoreGraphics.framework
+    if [ ! -f "$COREGRAPHICS_F" ] || [ ! -d "$COREGRAPHICS_FRAMEWORK" ]; then
+        echo "stage-darwin-userland.sh: source-built CoreGraphics output is incomplete under $PEAROS_COREGRAPHICS_ROOT" >&2
+        exit 1
+    fi
+fi
+
 for f in "$DYLD" "$LIBSYSTEM_DYLIB" "$LIBDYLD" \
          "$LIBOBJC_F" "$LIBCXX_F" "$LIBCXXABI_F" \
          "$ZSH_BIN" "$BASH_BIN" "$LAUNCHD" "$CONSOLE_SESSION"; do
@@ -171,6 +231,11 @@ for f in "$DYLD" "$LIBSYSTEM_DYLIB" "$LIBDYLD" \
         exit 1
     fi
 done
+if [ ! -f "$LIBSYSTEM_RUNTIME_DIR/libsystem_platform.dylib" ]; then
+    echo "stage-darwin-userland.sh: libSystem runtime is incomplete; missing" \
+        "$LIBSYSTEM_RUNTIME_DIR/libsystem_platform.dylib" >&2
+    exit 1
+fi
 
 # toybox is a nice-to-have toolbox, not a prerequisite for the shell: keep an
 # older artifact (or a hand-made one) usable and just say what is missing.
@@ -235,6 +300,18 @@ install_link() {
 install_file "$DYLD" /usr/lib/dyld 0100755
 install_file "$LIBSYSTEM_DYLIB" /usr/lib/libSystem.B.dylib 0100755
 install_file "$LIBDYLD" /usr/lib/system/libdyld.dylib 0100755
+# libSystem is a facade over these runtime dylibs, not a self-contained libc.
+# Stage the complete open-source set so dyld resolves the same graph whether
+# the input came from the Nix cache or the from-source CI artifact.
+for library in "$LIBSYSTEM_RUNTIME_DIR"/*.dylib; do
+    [ -e "$library" ] || [ -L "$library" ] || continue
+    destination="/usr/lib/system/${library##*/}"
+    if [ -L "$library" ]; then
+        install_link "$(readlink "$library")" "$destination"
+    else
+        install_file "$library" "$destination" 0100755
+    fi
+done
 
 # dyld loads libobjc while it starts (it needs ___objc_personality_v0 for the
 # exception personality routines it links). libSystem does not pull it in, so
@@ -255,6 +332,16 @@ if [ -n "$COREF_F" ] && [ -f "$COREF_F" ]; then
 fi
 if [ -n "$FOUNDATION_F" ] && [ -f "$FOUNDATION_F" ]; then
     install_file "$FOUNDATION_F" /usr/lib/libFoundation.dylib 0100755
+fi
+if [ -n "$COREGRAPHICS_F" ] && [ -f "$COREGRAPHICS_F" ]; then
+    install_file "$COREGRAPHICS_F" /usr/lib/libCoreGraphicsObjC.dylib 0100755
+    install_link libCoreGraphicsObjC.dylib /usr/lib/libCoreGraphics.dylib
+fi
+if [ -n "$CORETEXT_F" ] && [ -f "$CORETEXT_F" ]; then
+    install_file "$CORETEXT_F" /usr/lib/libCoreText.dylib 0100755
+fi
+if [ -n "$ONYX2D_F" ] && [ -f "$ONYX2D_F" ]; then
+    install_file "$ONYX2D_F" /usr/lib/libOnyx2D.dylib 0100755
 fi
 if [ -n "$ICU_LIBDIR" ] && [ -d "$ICU_LIBDIR" ]; then
     declare -A icu_canonical=()
@@ -279,6 +366,24 @@ if [ -n "$ICU_LIBDIR" ] && [ -d "$ICU_LIBDIR" ]; then
     done
 fi
 
+# PureDarwin CoreGraphics uses these open-source software-rasterizer libraries.
+# Install each runtime dylib once; symlink aliases remain symlinks in the image.
+for directory in "${GUI_LIBDIRS[@]}"; do
+    [ -d "$directory" ] || continue
+    for library in "$directory"/libfreetype*.dylib \
+        "$directory"/libpng*.dylib "$directory"/libjpeg*.dylib \
+        "$directory"/libz*.dylib "$directory"/libfontconfig*.dylib \
+        "$directory"/libexpat*.dylib; do
+        [ -e "$library" ] || [ -L "$library" ] || continue
+        destination=/usr/lib/${library##*/}
+        if [ -L "$library" ]; then
+            install_link "$(readlink "$library")" "$destination"
+        else
+            install_file "$library" "$destination" 0100755
+        fi
+    done
+done
+
 # Apple binaries commonly record the versioned framework executable path,
 # even when the corresponding dylib also has an /usr/lib install name. Provide
 # the minimal runtime framework layout; headers and build resources are not
@@ -297,6 +402,104 @@ if [ -n "$COREF_F" ] && [ -f "$COREF_F" ]; then
 fi
 if [ -n "$FOUNDATION_F" ] && [ -f "$FOUNDATION_F" ]; then
     stage_framework_runtime Foundation libFoundation.dylib
+fi
+if [ -n "$COREGRAPHICS_F" ] && [ -f "$COREGRAPHICS_F" ]; then
+    stage_framework_runtime CoreGraphics libCoreGraphicsObjC.dylib
+fi
+if [ -n "$CORETEXT_F" ] && [ -f "$CORETEXT_F" ]; then
+    stage_framework_runtime CoreText libCoreText.dylib
+fi
+if [ -n "$ONYX2D_F" ] && [ -f "$ONYX2D_F" ]; then
+    stage_framework_runtime Onyx2D libOnyx2D.dylib
+fi
+
+# Install a locally built framework bundle, including its versioned public
+# headers/resources and symlinks, without copying host paths into the image.
+install_framework_bundle() {
+    local source=$1 destination=$2
+    [ -d "$source" ] || return 0
+    while IFS= read -r -d '' entry; do
+        local relative=${entry#"$source"/}
+        local target="$destination/$relative"
+        if [ -L "$entry" ]; then
+            install_link "$(readlink "$entry")" "$target"
+        elif [ -f "$entry" ]; then
+            local mode=0100644
+            [ -x "$entry" ] && mode=0100755
+            install_file "$entry" "$target" "$mode"
+        fi
+    done < <(find "$source" -mindepth 1 -print0)
+}
+install_framework_bundle "$APPKIT_FRAMEWORK" /System/Library/Frameworks/AppKit.framework
+install_framework_bundle "$QUARTZCORE_FRAMEWORK" /System/Library/Frameworks/QuartzCore.framework
+if [ -n "$COREGRAPHICS_FRAMEWORK" ]; then
+    install_framework_bundle "$COREGRAPHICS_FRAMEWORK" /System/Library/Frameworks/CoreGraphics.framework
+fi
+install_framework_bundle "$CORESERVICES_FRAMEWORK" /System/Library/Frameworks/CoreServices.framework
+install_framework_bundle "$IMAGEIO_FRAMEWORK" /System/Library/Frameworks/ImageIO.framework
+install_framework_bundle "$UTI_FRAMEWORK" /System/Library/Frameworks/UniformTypeIdentifiers.framework
+if [ -f "$APPKIT_SMOKE" ]; then
+    install_file "$APPKIT_SMOKE" /usr/libexec/pearos/appkit-smoke 0100755
+fi
+if [ -d "$DOCK_APP" ] || [ -d "$FINDER_APP" ] || [ -d "$TERMINAL_APP" ]; then
+    for required in \
+        "$DOCK_APP/Contents/MacOS/Dock" \
+        "$FINDER_APP/Contents/MacOS/Finder" \
+        "$TERMINAL_APP/Contents/MacOS/Terminal" \
+        "$TOPBAR_APP" \
+        "$APPKIT_FRAMEWORK/Versions/A/AppKit" \
+        "$QUARTZCORE_FRAMEWORK/Versions/A/QuartzCore" \
+        "$COREGRAPHICS_FRAMEWORK/Versions/A/CoreGraphics" \
+        "$CORESERVICES_FRAMEWORK/Versions/A/CoreServices" \
+        "$IMAGEIO_FRAMEWORK/Versions/A/ImageIO" \
+        "$UTI_FRAMEWORK/Versions/A/UniformTypeIdentifiers"; do
+        if [ ! -f "$required" ]; then
+            echo "stage-darwin-userland.sh: real desktop is incomplete; missing $required" >&2
+            exit 1
+        fi
+    done
+    if [ ! -f "$DESKTOP_WALLPAPER" ]; then
+        echo "stage-darwin-userland.sh: desktop wallpaper is missing: $DESKTOP_WALLPAPER" >&2
+        exit 1
+    fi
+    PREPARED_WALLPAPER=$ROOT/build/darwin/desktop-wallpaper.png
+    python3 "$ROOT/scripts/prepare-desktop-wallpaper.py" \
+        "$DESKTOP_WALLPAPER" "$PREPARED_WALLPAPER" \
+        --max-edge "$DESKTOP_WALLPAPER_MAX_EDGE"
+    install_framework_bundle "$DOCK_APP" /System/Library/CoreServices/Dock.app
+    install_framework_bundle "$FINDER_APP" /System/Library/CoreServices/Finder.app
+    install_framework_bundle "$TERMINAL_APP" /Applications/Terminal.app
+    install_file "$TOPBAR_APP" /usr/libexec/pearos/TopBar 0100755
+    install_file "$ROOT/scripts/lib/pearos-topbar.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.TopBar.plist 0100644
+    # Use the Darwin fontconfig search paths and a writable guest cache.
+    install_file "$PD_FONTCONFIG/etc/fonts/fonts.conf" /etc/fonts/fonts.conf 0100644
+    ensure_dir /var/cache/fontconfig | run_dbg
+    # CoreText prefers Inter-Regular/Inter-Bold and maps SF Mono to DejaVu.
+    inter=${PEAROS_INTER_DIR:-/usr/share/fonts/opentype/inter}
+    inter_notice=${PEAROS_INTER_LICENSE:-/usr/share/doc/fonts-inter/copyright}
+    for font in Inter-{Regular,Bold}.otf; do
+        test -r "$inter/$font" || { echo "Missing desktop font: $inter/$font" >&2; exit 1; }
+        install_file "$inter/$font" "/System/Library/Fonts/$font" 0100644
+    done
+    test -r "$inter_notice" || { echo "Missing Inter license: $inter_notice" >&2; exit 1; }
+    install_file "$inter_notice" /usr/share/licenses/inter/copyright 0100644
+    fonts=${PEAROS_DEJAVU_DIR:-/usr/share/fonts/truetype/dejavu}
+    notice=${PEAROS_DEJAVU_LICENSE:-/usr/share/doc/fonts-dejavu-core/copyright}
+    for font in DejaVuSans{,Mono}{,-Bold}.ttf; do
+        test -r "$fonts/$font" || { echo "Missing desktop font: $fonts/$font" >&2; exit 1; }
+        install_file "$fonts/$font" "/System/Library/Fonts/$font" 0100644
+    done
+    test -r "$notice" || { echo "Missing DejaVu license: $notice" >&2; exit 1; }
+    install_file "$notice" /usr/share/licenses/dejavu/copyright 0100644
+    install_file "$PREPARED_WALLPAPER" \
+        /Library/pearOS/Wallpapers/default.png 0100644
+    install_file "$ROOT/scripts/lib/pearos-dock.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.Dock.plist 0100644
+    install_file "$ROOT/scripts/lib/pearos-finder.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.Finder.plist 0100644
+    install_file "$ROOT/scripts/lib/pearos-terminal.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.Terminal.plist 0100644
 fi
 
 # The compatibility names: binaries link against these, libSystem provides them.
@@ -342,6 +545,22 @@ install_file "$CONSOLE_SESSION" /usr/libexec/pearos/pear-console-session 0100755
 if [ -f "$FRAMEBUFFER_TEST" ]; then
     install_file "$FRAMEBUFFER_TEST" \
         /usr/libexec/pearos/pear-framebuffer-test 0100755
+fi
+if [ -f "$WINDOWSERVER" ]; then
+    install_file "$WINDOWSERVER" /usr/libexec/pearos/WindowServer 0100755
+    install_file "$ROOT/scripts/lib/pearos-windowserver.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.WindowServer.plist 0100644
+fi
+if [ -f "$WINDOWSERVER_SMOKE" ]; then
+    install_file "$WINDOWSERVER_SMOKE" \
+        /usr/libexec/pearos/windowserver-smoke 0100755
+fi
+if [ -f "$SKYLIGHT_CLIENT" ]; then
+    SKY_FRAMEWORK=/System/Library/PrivateFrameworks/SkyLight.framework
+    install_file "$SKYLIGHT_CLIENT" \
+        "$SKY_FRAMEWORK/Versions/A/SkyLight" 0100755
+    install_link A "$SKY_FRAMEWORK/Versions/Current"
+    install_link Versions/Current/SkyLight "$SKY_FRAMEWORK/SkyLight"
 fi
 install_file "$ROOT/scripts/lib/pearos-console-inputrc" /etc/inputrc 0100644
 install_file "$ROOT/scripts/lib/pearos-console-shell.plist" \
@@ -390,8 +609,27 @@ if [ -n "${TOYBOX_BIN:-}" ]; then
 fi
 echo "  /sbin/launchd (pearOS d)"
 echo "  /usr/libexec/pearos/pear-console-session (+ console job and inputrc)"
+if [ -f "$SKYLIGHT_CLIENT" ]; then
+    echo "  /System/Library/PrivateFrameworks/SkyLight.framework"
+fi
 if [ -f "$FRAMEBUFFER_TEST" ]; then
     echo "  /usr/libexec/pearos/pear-framebuffer-test"
+fi
+if [ -f "$WINDOWSERVER" ]; then
+    echo "  /usr/libexec/pearos/WindowServer (+ PearFramebuffer/PearHID job)"
+fi
+if [ -f "$WINDOWSERVER_SMOKE" ]; then
+    echo "  /usr/libexec/pearos/windowserver-smoke"
+fi
+if [ -f "$APPKIT_FRAMEWORK/Versions/A/AppKit" ] &&
+    [ -f "$QUARTZCORE_FRAMEWORK/Versions/A/QuartzCore" ]; then
+    echo "  /System/Library/Frameworks/{AppKit,QuartzCore}.framework"
+fi
+if [ -f "$APPKIT_SMOKE" ]; then
+    echo "  /usr/libexec/pearos/appkit-smoke"
+fi
+if [ -d "$DOCK_APP" ] && [ -d "$FINDER_APP" ] && [ -d "$TERMINAL_APP" ]; then
+    echo "  upstream Dock.app, Finder.app, Terminal.app (+ bundled wallpaper and launchd jobs)"
 fi
 if [ -f "$NOTIFYD" ]; then
     echo "  /usr/sbin/notifyd"

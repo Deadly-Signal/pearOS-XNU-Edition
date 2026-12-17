@@ -1082,14 +1082,26 @@ main(int argc, char **argv)
 
 	listener = xpc_connection_create_mach_service(role == ROLE_DAEMON ? svc_daemon : svc_agent, q, XPC_CONNECTION_MACH_SERVICE_LISTENER);
 	xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
-		if (xpc_get_type(peer) == &_xpc_type_connection) new_peer(peer);
+		if (xpc_get_type(peer) == &_xpc_type_connection) {
+			if (verbose) dprintf(2, "cfprefsd: listener accepted pid %d\n",
+			    xpc_connection_get_pid(peer));
+			new_peer(peer);
+		} else if (verbose) {
+			char *description = xpc_copy_description(peer);
+			dprintf(2, "cfprefsd: listener event: %s\n", description);
+			free(description);
+		}
 	});
 	xpc_connection_resume(listener);
 	if (role == ROLE_AGENT) {
 		int tok;
 		dispatch_async(q, ^{ checkin(); });
 		notify_register_dispatch("CFPreferencesAgentsShouldCheckIn", &tok, q, ^(int t) { (void)t; checkin(); });
-	} else notify_post("CFPreferencesAgentsShouldCheckIn");
+	} else {
+		dprintf(2, "cfprefsd: agent check-in notification begin\n");
+		uint32_t notify_status = notify_post("CFPreferencesAgentsShouldCheckIn");
+		dprintf(2, "cfprefsd: agent check-in notification finished, status %u\n", notify_status);
+	}
 	logf_("cfprefsd: serving %s (shared memory %s)\n", role == ROLE_DAEMON ? svc_daemon : svc_agent, shmem_name);
 	dispatch_main();
 }

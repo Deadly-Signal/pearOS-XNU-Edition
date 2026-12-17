@@ -1,0 +1,9 @@
+diff --git a/AppKit.h b/AppKit.h
+--- a/AppKit.h
++++ b/AppKit.h
+@@ -100,3 +100,4 @@
+ #import <AppKit/NSOpenPanel.h>
+-#import <AppKit/NSOpenGL.h>
++/* The XNU desktop uses the software compositor; OpenGL.framework is not
++ * staged. Keep every other upstream public AppKit declaration available. */
+ #import <AppKit/NSOutlineView.h>

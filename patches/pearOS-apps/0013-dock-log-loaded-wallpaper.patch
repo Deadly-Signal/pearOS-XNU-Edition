@@ -1,0 +1,6 @@
+diff --git a/DockWallpaper.m b/DockWallpaper.m
+--- a/DockWallpaper.m
++++ b/DockWallpaper.m
+@@ -46,1 +46,1 @@
+-	for (NSString *path in candidates) { CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath: path], NULL); if (src) { img = CGImageSourceCreateImageAtIndex(src, 0, NULL); CFRelease(src); } if (img) break; }
++	for (NSString *path in candidates) { CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath: path], NULL); if (src) { img = CGImageSourceCreateImageAtIndex(src, 0, NULL); CFRelease(src); } if (img) { if (getenv("DOCK_LOG")) NSLog(@"dock: wallpaper loaded %@", path); break; } }

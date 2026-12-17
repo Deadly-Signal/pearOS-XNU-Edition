@@ -1,0 +1,37 @@
+diff --git a/decompiled/src/NSWindow.h b/decompiled/src/NSWindow.h
+--- a/decompiled/src/NSWindow.h
++++ b/decompiled/src/NSWindow.h
+@@ -30,1 +30,3 @@
+ };
++
++@class NSScreen;
+@@ -37,1 +39,7 @@
+                               defer:(BOOL)flag;
++
++- (instancetype)initWithContentRect:(CGRect)contentRect
++                          styleMask:(NSWindowStyleMask)style
++                            backing:(NSBackingStoreType)backingStoreType
++                              defer:(BOOL)flag
++                             screen:(nullable NSScreen *)screen;
+ 
+ @property (copy) NSString *title;
+diff --git a/decompiled/src/NSWindow.m b/decompiled/src/NSWindow.m
+--- a/decompiled/src/NSWindow.m
++++ b/decompiled/src/NSWindow.m
+@@ -42,1 +42,16 @@
+ }
++
++/*
++ * The current WindowServer adapter has one display. Accept AppKit's screen-
++ * selecting initializer and use the same validated single-display backend.
++ */
++- (instancetype)initWithContentRect:(CGRect)contentRect
++                          styleMask:(NSWindowStyleMask)style
++                            backing:(NSBackingStoreType)backingStoreType
++                              defer:(BOOL)flag
++                             screen:(NSScreen *)screen
++{
++    (void)screen;
++    return [self initWithContentRect:contentRect styleMask:style
++        backing:backingStoreType defer:flag];
++}

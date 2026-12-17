@@ -1,0 +1,10 @@
+diff --git a/DockServer.m b/DockServer.m
+index 35c48bc..9b3cbee 100644
+--- a/DockServer.m
++++ b/DockServer.m
+@@ -77 +77 @@
+-			mach_port_t client = clients[@(((uint64_t)psn[0] << 32) | psn[1])].unsignedIntValue;
++			mach_port_t client = [(NSNumber *)clients[@(((uint64_t)psn[0] << 32) | psn[1])] unsignedIntValue];
+@@ -87 +87 @@
+-				mach_port_t client = clients[@(((uint64_t)psn[0] << 32) | psn[1])].unsignedIntValue;
++				mach_port_t client = [(NSNumber *)clients[@(((uint64_t)psn[0] << 32) | psn[1])] unsignedIntValue];

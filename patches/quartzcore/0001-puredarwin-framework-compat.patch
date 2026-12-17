@@ -1,0 +1,83 @@
+--- a/src/CAAnimation.m
++++ b/src/CAAnimation.m
+@@ -353,2 +353,14 @@
+-- (void)_copyInto:(CAAnimation *)c { ((CAAnimationGroup *)c)->_animations = [[NSArray alloc] initWithArray:_animations copyItems:YES]; }
++- (void)_copyInto:(CAAnimation *)c
++{
++	if (!_animations) {
++		((CAAnimationGroup *)c)->_animations = nil;
++		return;
++	}
++
++	/* Preserve deep-copy semantics without relying on a newer Foundation API. */
++	NSMutableArray *copies = [NSMutableArray arrayWithCapacity:_animations.count];
++	for (CAAnimation *animation in _animations)
++		[copies addObject:[animation copy]];
++	((CAAnimationGroup *)c)->_animations = [copies copy];
++}
+ - (void)setDefaultDuration:(CFTimeInterval)d
+--- a/src/CAInternal.h
++++ b/src/CAInternal.h
+@@ -60,2 +60,2 @@
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(PEAROS_COREGRAPHICS_OBJC_TYPES)
+ static inline BOOL CAIsColor(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == CGColorGetTypeID(); }
+@@ -67,3 +67,3 @@
+-static inline BOOL CAIsColor(id v) { return CAIsKind(v, "CGColor"); }
+-static inline BOOL CAIsPath(id v) { return CAIsKind(v, "CGPath"); }
+-static inline BOOL CAIsImage(id v) { return CAIsKind(v, "CGImage"); }
++static inline BOOL CAIsColor(id v) { return CAIsKind(v, "O2Color"); }
++static inline BOOL CAIsPath(id v) { return CAIsKind(v, "O2Path"); }
++static inline BOOL CAIsImage(id v) { return CAIsKind(v, "O2Image"); }
+--- a/src/CALayer.m
++++ b/src/CALayer.m
+@@ -38,3 +38,17 @@
+ static CGColorRef CALayerWhiteColor(void) { static CGColorRef c; if (!c) { CGFloat v[4] = { 1, 1, 1, 1 }; CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); c = CGColorCreate(cs, v); CGColorSpaceRelease(cs); } return c; }
+ 
++/* Normalize rectangles locally when a CoreGraphics shim omits this helper. */
++static CGRect CAStandardizeRect(CGRect rect)
++{
++	if (rect.size.width < 0) {
++		rect.origin.x += rect.size.width;
++		rect.size.width = -rect.size.width;
++	}
++	if (rect.size.height < 0) {
++		rect.origin.y += rect.size.height;
++		rect.size.height = -rect.size.height;
++	}
++	return rect;
++}
++
+ #include "CALayerProps.inc"
+@@ -219,1 +233,1 @@
+-	if (i == CAP_bounds) { memcpy(&std, p, sizeof std); std = CGRectStandardize(std); p = &std; }          /* bounds are kept standardized, also in presentation layers */
++	if (i == CAP_bounds) { memcpy(&std, p, sizeof std); std = CAStandardizeRect(std); p = &std; }          /* bounds are kept standardized, also in presentation layers */
+@@ -410,1 +424,1 @@
+-		f = CGRectStandardize(f);
++		f = CAStandardizeRect(f);
+--- a/src/CARender.m
++++ b/src/CARender.m
+@@ -348,10 +348,22 @@
+ 	if ([str isKindOfClass:[NSAttributedString class]]) as = [str mutableCopy];
+ 	else {
+ 		CGColorRef fg = [l foregroundColor]; CTFontRef font = (CTFontRef)[l font];
++#if defined(PEAROS_CORETEXT_OBJC_TYPES)
++		/* PureDarwin's CoreText exposes CTFontRef as its KTFont Objective-C
++		 * class. ARC owns this local; Apple CoreText uses the CF path below. */
++		id fontObject = (id)font;
++		CTFontRef f = fontObject ? (CTFontRef)fontObject : CTFontCreateWithName(CFSTR("Helvetica"), fs, NULL);
++		if (fontObject && CTFontGetSize(f) != fs) f = CTFontCreateCopyWithAttributes(f, fs, NULL, NULL);
++		id fontAttribute = (id)f;
++#else
+ 		CTFontRef f = font ? (CTFontRef)CFRetain(font) : CTFontCreateWithName(CFSTR("Helvetica"), fs, NULL);
+ 		if (font && CTFontGetSize(f) != fs) { CTFontRef f2 = CTFontCreateCopyWithAttributes(f, fs, NULL, NULL); CFRelease(f); f = f2; }
+-		as = [[NSMutableAttributedString alloc] initWithString:[str description] attributes:@{ (__bridge id)kCTFontAttributeName: (__bridge id)f, (__bridge id)kCTForegroundColorAttributeName: (__bridge id)(fg ?: CALayerWhiteForText()) }];
++		id fontAttribute = (__bridge id)f;
++#endif
++		as = [[NSMutableAttributedString alloc] initWithString:[str description] attributes:@{ (__bridge id)kCTFontAttributeName: fontAttribute, (__bridge id)kCTForegroundColorAttributeName: (__bridge id)(fg ?: CALayerWhiteForText()) }];
++#if !defined(PEAROS_CORETEXT_OBJC_TYPES)
+ 		CFRelease(f);
++#endif
+ 	}
+ 	NSString *am = [l alignmentMode]; CTTextAlignment ta = [am isEqualToString:kCAAlignmentCenter] ? kCTTextAlignmentCenter : ([am isEqualToString:kCAAlignmentRight] ? kCTTextAlignmentRight : ([am isEqualToString:kCAAlignmentJustified] ? kCTTextAlignmentJustified : kCTTextAlignmentNatural));
+ 	CTLineBreakMode lb = [l isWrapped] ? kCTLineBreakByWordWrapping : kCTLineBreakByClipping;

@@ -1,0 +1,47 @@
+diff --git a/decompiled/src/NSMenuItem.h b/decompiled/src/NSMenuItem.h
+--- a/decompiled/src/NSMenuItem.h
++++ b/decompiled/src/NSMenuItem.h
+@@ -13,1 +13,2 @@
+ @class NSMenu;
++@class NSImage;
+@@ -31,3 +32,8 @@
+ @property (copy) NSString *keyEquivalent;
++@property NSUInteger keyEquivalentModifierMask;
++@property (getter=isAlternate) BOOL alternate;
++@property (getter=isHidden) BOOL hidden;
++@property (nullable, strong) NSImage *image;
++@property (nullable, strong) id representedObject;
+ @property (nullable, strong) NSMenu *submenu;
+ @property (readonly) BOOL isSeparatorItem;
+diff --git a/decompiled/src/NSMenuItem.m b/decompiled/src/NSMenuItem.m
+--- a/decompiled/src/NSMenuItem.m
++++ b/decompiled/src/NSMenuItem.m
+@@ -28,1 +28,6 @@
+-    BOOL _separator;          /* 0x5d bit 1 */
++    BOOL _separator;          /* 0x5d bit 1 */
++    NSUInteger _keyEquivalentModifierMask;
++    BOOL _alternate;
++    BOOL _hidden;
++    NSImage *_image;
++    id _representedObject;
+@@ -96,6 +101,20 @@
+ - (NSString *)keyEquivalent { return _keyEquivalent; }
+ - (void)setKeyEquivalent:(NSString *)keyEquivalent { _keyEquivalent = [keyEquivalent copy] ?: @""; }
+ 
++- (NSUInteger)keyEquivalentModifierMask { return _keyEquivalentModifierMask; }
++- (void)setKeyEquivalentModifierMask:(NSUInteger)mask
++{
++    _keyEquivalentModifierMask = mask;
++}
++- (BOOL)isAlternate { return _alternate; }
++- (void)setAlternate:(BOOL)alternate { _alternate = alternate; }
++- (BOOL)isHidden { return _hidden; }
++- (void)setHidden:(BOOL)hidden { _hidden = hidden; }
++- (NSImage *)image { return _image; }
++- (void)setImage:(NSImage *)image { _image = image; }
++- (id)representedObject { return _representedObject; }
++- (void)setRepresentedObject:(id)object { _representedObject = object; }
++
+ /* -[NSMenuItem submenu] 0x184eda7c4 / setSubmenu: 0x184ed9474
+  * The binary requires the submenu isKindOfClass:NSMenu and wires the parent —
+  * TODO(stage2) once NSMenu exists; here we store it. */

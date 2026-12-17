@@ -1,0 +1,12 @@
+diff --git a/decompiled/src/NSApplication.h b/decompiled/src/NSApplication.h
+index 8f5f7a4..4514976 100644
+--- a/decompiled/src/NSApplication.h
++++ b/decompiled/src/NSApplication.h
+@@ -32,2 +32,6 @@
+ /* The process-wide application instance (set by +sharedApplication). */
+-extern __weak NSApplication *NSApp;
++#if __has_feature(objc_arc)
++extern __weak NSApplication *NSApp;
++#else
++extern NSApplication *NSApp;
++#endif

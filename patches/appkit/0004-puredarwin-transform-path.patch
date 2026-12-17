@@ -1,0 +1,14 @@
+--- a/decompiled/src/NSBezierPath.m
++++ b/decompiled/src/NSBezierPath.m
+@@ -138,7 +138,10 @@
+ {
+     NSAffineTransformStruct s = transform.transformStruct;
+     CGAffineTransform t = CGAffineTransformMake(s.m11, s.m12, s.m21, s.m22, s.tX, s.tY);
+-    CGMutablePathRef np = CGPathCreateMutableCopyByTransformingPath(_path, &t);
++    /* PureDarwin lacks Apple's mutable transform-copy convenience function. */
++    CGMutablePathRef np = CGPathCreateMutable();
++    if (np)
++        CGPathAddPath(np, &t, _path);
+     CGPathRelease(_path);
+     _path = np;
+ }

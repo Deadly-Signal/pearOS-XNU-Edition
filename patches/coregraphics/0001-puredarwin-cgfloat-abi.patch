@@ -1,0 +1,111 @@
+--- a/CGContext.m
++++ b/CGContext.m
+@@ -66,1 +66,1 @@
+-void CGContextMoveToPoint(CGContextRef context,float x,float y) {
++void CGContextMoveToPoint(CGContextRef context,CGFloat x,CGFloat y) {
+@@ -70,1 +70,1 @@
+-void CGContextAddLineToPoint(CGContextRef context,float x,float y) {
++void CGContextAddLineToPoint(CGContextRef context,CGFloat x,CGFloat y) {
+@@ -74,1 +74,1 @@
+-void CGContextAddCurveToPoint(CGContextRef context,float cx1,float cy1,float cx2,float cy2,float x,float y) {
++void CGContextAddCurveToPoint(CGContextRef context,CGFloat cx1,CGFloat cy1,CGFloat cx2,CGFloat cy2,CGFloat x,CGFloat y) {
+@@ -78,1 +78,1 @@
+-void CGContextAddQuadCurveToPoint(CGContextRef context,float cx1,float cy1,float x,float y) {
++void CGContextAddQuadCurveToPoint(CGContextRef context,CGFloat cx1,CGFloat cy1,CGFloat x,CGFloat y) {
+@@ -94,1 +94,1 @@
+-void CGContextAddArc(CGContextRef context,float x,float y,float radius,float startRadian,float endRadian,bool clockwise) {
++void CGContextAddArc(CGContextRef context,CGFloat x,CGFloat y,CGFloat radius,CGFloat startRadian,CGFloat endRadian,bool clockwise) {
+@@ -98,1 +98,1 @@
+-void CGContextAddArcToPoint(CGContextRef context,float x1,float y1,float x2,float y2,float radius) {
++void CGContextAddArcToPoint(CGContextRef context,CGFloat x1,CGFloat y1,CGFloat x2,CGFloat y2,CGFloat radius) {
+@@ -183,1 +183,1 @@
+-void CGContextTranslateCTM(CGContextRef context,float tx,float ty){
++void CGContextTranslateCTM(CGContextRef context,CGFloat tx,CGFloat ty){
+@@ -187,1 +187,1 @@
+-void CGContextScaleCTM(CGContextRef context,float scalex,float scaley){
++void CGContextScaleCTM(CGContextRef context,CGFloat scalex,CGFloat scaley){
+@@ -191,1 +191,1 @@
+-void CGContextRotateCTM(CGContextRef context,float radians) {
++void CGContextRotateCTM(CGContextRef context,CGFloat radians) {
+@@ -223,1 +223,1 @@
+-void CGContextSetStrokeColor(CGContextRef context,const float *components) {
++void CGContextSetStrokeColor(CGContextRef context,const CGFloat *components) {
+@@ -231,1 +231,1 @@
+-void CGContextSetGrayStrokeColor(CGContextRef context,float gray,float alpha) {
++void CGContextSetGrayStrokeColor(CGContextRef context,CGFloat gray,CGFloat alpha) {
+@@ -235,1 +235,1 @@
+-void CGContextSetRGBStrokeColor(CGContextRef context,float r,float g,float b,float alpha) {
++void CGContextSetRGBStrokeColor(CGContextRef context,CGFloat r,CGFloat g,CGFloat b,CGFloat alpha) {
+@@ -239,1 +239,1 @@
+-void CGContextSetCMYKStrokeColor(CGContextRef context,float c,float m,float y,float k,float alpha) {
++void CGContextSetCMYKStrokeColor(CGContextRef context,CGFloat c,CGFloat m,CGFloat y,CGFloat k,CGFloat alpha) {
+@@ -243,1 +243,1 @@
+-void CGContextSetFillColor(CGContextRef context,const float *components) {
++void CGContextSetFillColor(CGContextRef context,const CGFloat *components) {
+@@ -251,1 +251,1 @@
+-void CGContextSetGrayFillColor(CGContextRef context,float gray,float alpha) {
++void CGContextSetGrayFillColor(CGContextRef context,CGFloat gray,CGFloat alpha) {
+@@ -255,1 +255,1 @@
+-void CGContextSetRGBFillColor(CGContextRef context,float r,float g,float b,float alpha) {
++void CGContextSetRGBFillColor(CGContextRef context,CGFloat r,CGFloat g,CGFloat b,CGFloat alpha) {
+@@ -259,1 +259,1 @@
+-void CGContextSetCMYKFillColor(CGContextRef context,float c,float m,float y,float k,float alpha) {
++void CGContextSetCMYKFillColor(CGContextRef context,CGFloat c,CGFloat m,CGFloat y,CGFloat k,CGFloat alpha) {
+@@ -263,1 +263,1 @@
+-void CGContextSetAlpha(CGContextRef context,float alpha) {
++void CGContextSetAlpha(CGContextRef context,CGFloat alpha) {
+@@ -271,1 +271,1 @@
+-void CGContextSetStrokePattern(CGContextRef context,CGPatternRef pattern,const float *components) {
++void CGContextSetStrokePattern(CGContextRef context,CGPatternRef pattern,const CGFloat *components) {
+@@ -275,1 +275,1 @@
+-void CGContextSetFillPattern(CGContextRef context,CGPatternRef pattern,const float *components) {
++void CGContextSetFillPattern(CGContextRef context,CGPatternRef pattern,const CGFloat *components) {
+@@ -283,1 +283,1 @@
+-void CGContextSetTextPosition(CGContextRef context,float x,float y) {
++void CGContextSetTextPosition(CGContextRef context,CGFloat x,CGFloat y) {
+@@ -287,1 +287,1 @@
+-void CGContextSetCharacterSpacing(CGContextRef context,float spacing) {
++void CGContextSetCharacterSpacing(CGContextRef context,CGFloat spacing) {
+@@ -299,1 +299,1 @@
+-void CGContextSetFontSize(CGContextRef context,float size) {
++void CGContextSetFontSize(CGContextRef context,CGFloat size) {
+@@ -303,1 +303,1 @@
+-void CGContextSelectFont(CGContextRef context,const char *name,float size,CGTextEncoding encoding) {
++void CGContextSelectFont(CGContextRef context,const char *name,CGFloat size,CGTextEncoding encoding) {
+@@ -311,1 +311,1 @@
+-void CGContextSetLineWidth(CGContextRef context,float width) {
++void CGContextSetLineWidth(CGContextRef context,CGFloat width) {
+@@ -323,1 +323,1 @@
+-void CGContextSetMiterLimit(CGContextRef context,float miterLimit) {
++void CGContextSetMiterLimit(CGContextRef context,CGFloat miterLimit) {
+@@ -327,1 +327,1 @@
+-void CGContextSetLineDash(CGContextRef context,float phase,const float *lengths,unsigned count) {
++void CGContextSetLineDash(CGContextRef context,CGFloat phase,const CGFloat *lengths,size_t count) {
+@@ -339,1 +339,1 @@
+-void CGContextSetFlatness(CGContextRef context,float flatness) {
++void CGContextSetFlatness(CGContextRef context,CGFloat flatness) {
+@@ -347,1 +347,1 @@
+-void CGContextSetShadowWithColor(CGContextRef context,CGSize offset,float blur,CGColorRef color) {
++void CGContextSetShadowWithColor(CGContextRef context,CGSize offset,CGFloat blur,CGColorRef color) {
+@@ -351,1 +351,1 @@
+-void CGContextSetShadow(CGContextRef context,CGSize offset,float blur) {
++void CGContextSetShadow(CGContextRef context,CGSize offset,CGFloat blur) {
+@@ -367,1 +367,1 @@
+-void CGContextStrokeRectWithWidth(CGContextRef context,CGRect rect,float width) {
++void CGContextStrokeRectWithWidth(CGContextRef context,CGRect rect,CGFloat width) {
+@@ -411,1 +411,1 @@
+-void CGContextShowGlyphsAtPoint(CGContextRef context,float x,float y,const CGGlyph *glyphs,unsigned count) {
++void CGContextShowGlyphsAtPoint(CGContextRef context,CGFloat x,CGFloat y,const CGGlyph *glyphs,unsigned count) {
+@@ -423,1 +423,1 @@
+-void CGContextShowTextAtPoint(CGContextRef context,float x,float y,const char *text,unsigned count) {
++void CGContextShowTextAtPoint(CGContextRef context,CGFloat x,CGFloat y,const char *text,unsigned count) {
+--- a/CGLayer.m
++++ b/CGLayer.m
+@@ -20,1 +20,1 @@
+-CGLayerRef CGLayerCreateWithContext(CGContextRef context,CGSize size,id unused) {
++CGLayerRef CGLayerCreateWithContext(CGContextRef context,CGSize size,CFDictionaryRef unused) {
+--- a/CGShading.m
++++ b/CGShading.m
+@@ -24,1 +24,1 @@
+-CGShadingRef CGShadingCreateRadial(CGColorSpaceRef colorSpace,CGPoint startPoint,float startRadius,CGPoint endPoint,float endRadius,CGFunctionRef function,bool extendStart,bool extendEnd) {
++CGShadingRef CGShadingCreateRadial(CGColorSpaceRef colorSpace,CGPoint startPoint,CGFloat startRadius,CGPoint endPoint,CGFloat endRadius,CGFunctionRef function,bool extendStart,bool extendEnd) {

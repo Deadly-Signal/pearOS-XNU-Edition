@@ -11,7 +11,8 @@
 # Output: the store paths are printed and recorded in $OUT/store-paths.env, the
 # format scripts/stage-darwin-userland.sh reads through PEAROS_PD_STORE.
 #
-# Requirements: nix with flakes, and network access to hydra.lab004.dev.
+# Requirements: curl and network access. If Nix is missing, setup-nix.sh
+# installs the official single-user Nix CLI and enables flakes automatically.
 #
 # Usage:
 #   scripts/fetch-puredarwin-userland.sh [--force]
@@ -22,7 +23,6 @@
 #
 # Environment:
 #   PEAROS_PD_FLAKE   PureDarwin checkout (default: third_party/PureDarwin)
-#   PEAROS_NIX_STORE  store the artifacts land in (default: /nix/store)
 #   PEAROS_PD_OUT     where to write store-paths.env (default: build/darwin-pd)
 #   PEAROS_PD_CACHE   binary cache URL (default: https://hydra.lab004.dev)
 
@@ -30,7 +30,6 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FLAKE=${PEAROS_PD_FLAKE:-$ROOT/third_party/PureDarwin}
-STORE=${PEAROS_NIX_STORE:-/nix/store}
 OUT=${PEAROS_PD_OUT:-$ROOT/build/darwin-pd}
 CACHE_URL=${PEAROS_PD_CACHE:-https://hydra.lab004.dev}
 FORCE=0
@@ -84,17 +83,25 @@ if [ "$FORCE" != 1 ] && [ -f "$ENVFILE" ]; then
     exit 0
 fi
 
-if ! command -v nix >/dev/null 2>&1; then
-    echo "fetch-puredarwin-userland.sh: nix not found" >&2
-    echo "  install it from https://nixos.org/download (flakes enabled)" >&2
-    exit 1
-fi
-
 if ! command -v curl >/dev/null 2>&1; then
     echo "fetch-puredarwin-userland.sh: curl not found (needed for cache probe)" >&2
     exit 1
 fi
 check_cache
+
+# PureDarwin outputs contain absolute /nix/store references. Always use the
+# canonical machine-wide store; local per-project stores break those links.
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/nix-toolchain.sh"
+NIX=$(find_supported_nix || true)
+if [ -z "$NIX" ]; then
+    "$ROOT/scripts/setup-nix.sh"
+    NIX=$(find_supported_nix || true)
+fi
+if [ -z "$NIX" ]; then
+    echo "fetch-puredarwin-userland.sh: no supported Nix CLI using the shared /nix store" >&2
+    exit 1
+fi
 
 if [ ! -f "$FLAKE/flake.nix" ]; then
     echo "fetch-puredarwin-userland.sh: no PureDarwin flake at $FLAKE" >&2
@@ -125,6 +132,18 @@ ATTRS=(
     "pd.x86_64.corefoundation:PD_COREF"
     "pd.x86_64.foundation:PD_FOUNDATION"
     "pd.x86_64.icu:PD_ICU"
+    "pd.x86_64.onyx2d:PD_ONYX2D"
+    # TAPI link stub for source-built Darwin dylibs; the runtime libSystem
+    # output is a Mach-O dylib, not a link-time export stub.
+    "pd.x86_64.libSystemLink:PD_LIBSYSTEM_LINK"
+    "pd.x86_64.coretext:PD_CORETEXT"
+    "pd.x86_64.coregraphics:PD_COREGRAPHICS"
+    "pd.x86_64.freetype2:PD_FREETYPE"
+    "pd.x86_64.libpng:PD_LIBPNG"
+    "pd.x86_64.libjpeg:PD_LIBJPEG"
+    "pd.x86_64.zlib:PD_ZLIB"
+    "pd.x86_64.fontconfig:PD_FONTCONFIG"
+    "pd.x86_64.expat:PD_EXPAT"
 )
 
 echo "==> substituting from the PureDarwin binary cache"
@@ -141,12 +160,6 @@ NIX_OPTS=(
     --option stalled-download-timeout 60
     --option filetransfer-retry-attempts 1
 )
-# The default Nix store uses the configured daemon. An absolute --store
-# argument denotes a rooted local store, not the daemon's /nix/store path.
-if [ "$STORE" != /nix/store ]; then
-    NIX_OPTS+=(--store "$STORE")
-fi
-
 # Write only after every package succeeded: a partial fetch must not replace
 # an existing store-paths.env with an incomplete one.
 TMPFILE=$(mktemp "$OUT/.store-paths.XXXXXX")
@@ -157,20 +170,23 @@ for entry in "${ATTRS[@]}"; do
     attr=${entry%%:*}
     var=${entry#*:}
     echo "    $attr"
-    path=$(nix build --no-link "${NIX_OPTS[@]}" --print-out-paths "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1)
-    # The path Nix prints is the store path *inside* $STORE; with a custom
-    # --store it is not literally $path on this filesystem.
+    path=$("$NIX" build --no-link "${NIX_OPTS[@]}" --print-out-paths "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1)
     if [ -z "$path" ]; then
         echo "fetch-puredarwin-userland.sh: could not fetch $attr" >&2
         tail -20 "$NIX_ERROR" >&2
         exit 1
     fi
-    # A custom --store is a different root: /nix/store/<hash>-name there is
-    # $STORE/nix/store/<hash>-name on the host. Record the real location so the
-    # staging script can read the files.
-    local_path=${path/#\/nix\/store/$STORE/nix/store}
-    if [ -d "$local_path" ]; then
-        path=$local_path
+    case "$path" in
+        /nix/store/*) ;;
+        *)
+            echo "fetch-puredarwin-userland.sh: Nix returned a noncanonical store path: $path" >&2
+            echo "  Configure Nix to use its standard /nix/store." >&2
+            exit 1
+            ;;
+    esac
+    if [ ! -d "$path" ]; then
+        echo "fetch-puredarwin-userland.sh: Nix output is missing from the shared store: $path" >&2
+        exit 1
     fi
     echo "$var=$path" >> "$TMPFILE"
 done

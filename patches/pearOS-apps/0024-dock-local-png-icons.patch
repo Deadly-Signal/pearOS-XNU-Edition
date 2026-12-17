@@ -1,0 +1,82 @@
+--- a/DockIcons.m
++++ b/DockIcons.m
+@@ -1,4 +1,5 @@
+ #import "DockIcons.h"
++#import <ImageIO/ImageIO.h>
+ #import <objc/message.h>
+ #import <dlfcn.h>
+ #import <unistd.h>
+@@ -21,15 +22,45 @@
+ 	CGImageRef im = ((CGImageRef (*)(id, SEL, id))objc_msgSend)(icon, s, d);
+ 	return im ? CGImageRetain(im) : NULL;
+ }
++/* On systems without IconServices, ImageIO can decode the PNG rendition
++ * directly. Keep the application artwork in the owning bundle. */
++static CGImageRef copyPNG(NSString *path)
++{
++	if (!path.length) return NULL;
++	NSURL *url = [NSURL fileURLWithPath: path];
++	CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
++	if (!src) return NULL;
++	CGImageRef image = CGImageSourceCreateImageAtIndex(src, 0, NULL);
++	CFRelease(src);
++	return image;
++}
++
++static void completeLocal(DockIconCompletion done, CGImageRef image)
++{
++	/* Like the IconServices callback, lend the image only during done(). */
++	done(image);
++	if (image) CGImageRelease(image);
++}
++
+ CGImageRef DockCopyBundleIcon(NSString *path, CGFloat points, CGFloat scale)
+ {
+-	load(); Class B = NSClassFromString(@"ISBundleIcon"); if (!B || !path) return NULL;
++	if (!path.length) return NULL;
++	load(); Class B = NSClassFromString(@"ISBundleIcon");
++	if (!B) return copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
+ 	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path]));
+ 	return render(icon, points, scale);
+ }
+ CGImageRef DockCopyTypeIcon(NSString *uti, CGFloat points, CGFloat scale)
+ {
+-	load(); Class T = NSClassFromString(@"ISTypeIcon"); if (!T || !uti) return NULL;
++	if (!uti) return NULL;
++	load(); Class T = NSClassFromString(@"ISTypeIcon");
++	if (!T) {
++		NSString *name = nil;
++		if ([uti isEqualToString: @"com.apple.trash-empty"]) name = @"TrashIcon";
++		else if ([uti isEqualToString: @"com.apple.downloads-folder"]) name = @"DownloadsFolder";
++		else if ([uti isEqualToString: @"public.folder"]) name = @"GenericFolderIcon";
++		return name ? copyPNG([[NSBundle mainBundle] pathForResource: name ofType: @"png"]) : NULL;
++	}
+ 	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti));       /* ISTypeIcon initWithType: gives the folder icon for public.folder (checked on 26.7.2) */
+ 	return render(icon, points, scale);
+ }
+@@ -63,12 +94,14 @@
+ }
+ void DockLoadBundleIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {
+-	load(); Class B = NSClassFromString(@"ISBundleIcon"); if (!B || !path) { done(NULL); return; }
++	load(); Class B = NSClassFromString(@"ISBundleIcon");
++	if (!B || !path) { completeLocal(done, DockCopyBundleIcon(path, points, scale)); return; }
+ 	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path])), points, scale, done);
+ }
+ void DockLoadTypeIcon(NSString *uti, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {
+-	load(); Class T = NSClassFromString(@"ISTypeIcon"); if (!T || !uti) { done(NULL); return; }
++	load(); Class T = NSClassFromString(@"ISTypeIcon");
++	if (!T || !uti) { completeLocal(done, DockCopyTypeIcon(uti, points, scale)); return; }
+ 	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti)), points, scale, done);
+ }
+ void DockLoadIcnsIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
+@@ -81,6 +114,8 @@
+ void DockIconsAnswered(void) { @synchronized (@"DockIcons") { firstFailure = 0; } }
+ void DockIconsFailed(void)
+ {
++	/* A missing local resource cannot be repaired by reconnecting an agent. */
++	if (!NSClassFromString(@"ISImageDescriptor")) return;
+ 	@synchronized (@"DockIcons") {
+ 		time_t now = time(NULL);
+ 		if (!firstFailure) firstFailure = now;

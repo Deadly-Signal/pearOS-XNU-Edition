@@ -240,6 +240,19 @@ fn rdtsc() -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
+/// Read VMware's generic timing CPUID leaf only after confirming that the
+/// hypervisor advertises it. This avoids touching the LAPIC timer on platforms
+/// that already provide authoritative virtual TSC and bus frequencies.
+fn read_hypervisor_timing() -> Option<(u64, u64)> {
+    let maximum = core::arch::x86_64::__cpuid(0x4000_0000).eax;
+    if maximum < pearboot_core::clock::HYPERVISOR_TIMING_LEAF {
+        return None;
+    }
+
+    let timing = core::arch::x86_64::__cpuid(pearboot_core::clock::HYPERVISOR_TIMING_LEAF);
+    pearboot_core::clock::hypervisor_frequencies(maximum, timing.eax, timing.ebx)
+}
+
 /// How the boot loader can reach the local APIC timer registers.
 #[derive(Clone, Copy)]
 enum ApicAccess {
@@ -924,6 +937,50 @@ fn collect_config_tables(st: *mut efi::SystemTable) -> ([ConfigTable; MAX_CONFIG
     (tables, n)
 }
 
+/// Read the SMBIOS Type 1 UUID while UEFI firmware owns and maps its tables.
+/// XNU's platform expert uses `/efi/platform/system-id` to publish its host
+/// UUID; without it, CoreFoundation's by-host preferences can wait forever for
+/// `gethostuuid()` on platforms that do not synthesize an identity themselves.
+fn firmware_system_uuid(tables: &[ConfigTable]) -> Option<[u8; 16]> {
+    for version in [devtree::SmbiosVersion::V3, devtree::SmbiosVersion::V2] {
+        let Some(table) = tables.iter().find(|table| table.guid == *version.guid()) else {
+            continue;
+        };
+        let Ok(entrypoint_address) = usize::try_from(table.table) else {
+            continue;
+        };
+        if entrypoint_address == 0 {
+            continue;
+        }
+        let entrypoint_ptr = entrypoint_address as *const u8;
+
+        // UEFI configuration-table pointers remain firmware-owned and mapped
+        // until ExitBootServices. Read the short prefix first so the complete
+        // entry point is only accessed after its advertised length is bounded.
+        let prefix = unsafe { core::slice::from_raw_parts(entrypoint_ptr, 8) };
+        let Some(entrypoint_len) = devtree::smbios_entrypoint_length(prefix, version) else {
+            continue;
+        };
+        let entrypoint = unsafe { core::slice::from_raw_parts(entrypoint_ptr, entrypoint_len) };
+        let Some((table_address, table_len)) = devtree::smbios_table_location(entrypoint, version)
+        else {
+            continue;
+        };
+        let Ok(table_address) = usize::try_from(table_address) else {
+            continue;
+        };
+        if table_address == 0 {
+            continue;
+        }
+
+        let smbios = unsafe { core::slice::from_raw_parts(table_address as *const u8, table_len) };
+        if let Some(uuid) = devtree::smbios_system_uuid(smbios) {
+            return Some(uuid);
+        }
+    }
+    None
+}
+
 /// Copy the UEFI root bridge's bounded ACPI resource template into owned
 /// storage. `Configuration()` returns a pool allocation terminated by EndTag;
 /// this reads no more than the fixed descriptor limit before requiring it.
@@ -1133,6 +1190,12 @@ fn try_load(
     // The device tree is written in place once the image run is reserved, so
     // its size is not known before planning; reserve its maximum instead.
     let (tables, ntables) = collect_config_tables(st);
+    let system_id = firmware_system_uuid(&tables[..ntables]);
+    if system_id.is_some() {
+        console.puts("pearboot: SMBIOS system UUID available\n");
+    } else {
+        console.puts("pearboot: SMBIOS system UUID unavailable\n");
+    }
     let mut mcfg_allocations = [McfgAllocation {
         base: 0,
         segment: 0,
@@ -1169,7 +1232,14 @@ fn try_load(
     // fire at the wrong time.
     let bs = unsafe { &mut *(*st).boot_services };
     let initial_tsc = rdtsc();
-    let tsc_hz = measure_tsc(console, bs).unwrap_or(0);
+    let hypervisor_clock = read_hypervisor_timing();
+    if hypervisor_clock.is_some() {
+        console.puts("pearboot: using hypervisor CPUID timing\n");
+    }
+    let tsc_hz = hypervisor_clock
+        .map(|(tsc_hz, _)| tsc_hz)
+        .or_else(|| measure_tsc(console, bs))
+        .unwrap_or(0);
     let mut pci_root_resources = [PciRootResource {
         segment: 0,
         root_start_bus: 0,
@@ -1264,7 +1334,10 @@ fn try_load(
     } else {
         console.puts("pearboot: no supported GOP framebuffer; using serial\n");
     }
-    let bus_hz = measure_bus(console, bs).unwrap_or(0);
+    let bus_hz = hypervisor_clock
+        .map(|(_, bus_hz)| bus_hz)
+        .or_else(|| measure_bus(console, bs))
+        .unwrap_or(0);
     if tsc_hz != 0 {
         console.hex("pearboot: TSC frequency ", tsc_hz);
     }
@@ -1372,7 +1445,10 @@ fn try_load(
 
     // Write the final device tree at its planned physical address. The plan
     // reserved `devtree_capacity` bytes for it.
-    let mut vtd = [0u8; if cfg!(feature = "vtd-remap") { pearboot_core::dmar::Topology::IR_HANDOFF_MAX } else { 0 }];
+    #[cfg(feature = "vtd-remap")]
+    let mut vtd = [0u8; pearboot_core::dmar::Topology::IR_HANDOFF_MAX];
+    #[cfg(not(feature = "vtd-remap"))]
+    let vtd = [];
     #[cfg(feature = "vtd-remap")]
     let vtd_size = {
         let ptr = layout.memory_map as *mut u8;
@@ -1396,7 +1472,7 @@ fn try_load(
         console.hex("pearboot: validated VT-d interrupt-remapping handoff bytes ",
             vtd_size as u64);
     }
-    let dt = devtree::build_with_platform(
+    let dt = devtree::build_with_platform_id(
         // SAFETY: the page range was allocated as part of the image run and is
         // `devtree_capacity` bytes long.
         unsafe {
@@ -1414,6 +1490,7 @@ fn try_load(
         &routes[..n_routes],
         aml_tables,
         &vtd[..vtd_size],
+        system_id.as_ref(),
     )
     .map_err(|_| efi::Status::LOAD_ERROR)?;
     drop(snapshot);

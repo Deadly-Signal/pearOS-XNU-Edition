@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Type one lowercase shell command into QEMU through its QMP keyboard."""
+"""Type a shell command into QEMU through its QMP keyboard."""
 import json
 import socket
 import sys
@@ -20,17 +20,26 @@ def reply(sock, stream, command, arguments=None):
     raise RuntimeError("QMP disconnected before replying")
 
 
-def qcode(character):
+def qcodes(character):
+    if character == "&":
+        # QMP sends a chord as simultaneous key values, not a combined name.
+        return ("shift", "7")
+    if character == "_":
+        return ("shift", "minus")
+    if character == "=":
+        return ("equal",)
     if character == "/":
-        return "slash"
+        return ("slash",)
     if character == "-":
-        return "minus"
+        return ("minus",)
     if character == " ":
-        return "spc"
+        return ("spc",)
     if character == "\n":
-        return "ret"
+        return ("ret",)
+    if character.isascii() and character.isupper():
+        return ("shift", character.lower())
     if character.isascii() and (character.islower() or character.isdigit()):
-        return character
+        return (character,)
     raise ValueError(f"unsupported QMP key character: {character!r}")
 
 
@@ -47,7 +56,10 @@ def main():
             reply(sock, stream, "qmp_capabilities")
             for character in command:
                 reply(sock, stream, "send-key", {
-                    "keys": [{"type": "qcode", "data": qcode(character)}],
+                    "keys": [
+                        {"type": "qcode", "data": code}
+                        for code in qcodes(character)
+                    ],
                     "hold-time": 25,
                 })
 

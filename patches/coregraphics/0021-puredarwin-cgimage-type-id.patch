@@ -1,0 +1,6 @@
+diff --git a/CGImage.h b/CGImage.h
+--- a/CGImage.h
++++ b/CGImage.h
+@@ -82,1 +82,2 @@
+ COREGRAPHICS_EXPORT CGColorRenderingIntent CGImageGetRenderingIntent(CGImageRef self);
++COREGRAPHICS_EXPORT CFTypeID CGImageGetTypeID(void);

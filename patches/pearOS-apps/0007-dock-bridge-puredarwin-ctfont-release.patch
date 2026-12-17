@@ -1,0 +1,39 @@
+diff --git a/DockView.m b/DockView.m
+index c944aa1..97586e3 100644
+--- a/DockView.m
++++ b/DockView.m
+@@ -102 +102 @@
+-			CTFontRef bf = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, 12, NULL); tx.font = bf; CFRelease(bf);
++			CTFontRef __unsafe_unretained bf = CTFontCreateUIFontForLanguage(kCTFontUIFontEmphasizedSystem, 12, NULL); tx.font = (__bridge CFTypeRef)bf; CFRelease((__bridge CFTypeRef)bf);
+diff --git a/DockMenu.m b/DockMenu.m
+index 45e7301..56859fe 100644
+--- a/DockMenu.m
++++ b/DockMenu.m
+@@ -15 +15 @@
+-	CTFontRef f = CTFontCreateUIFontForLanguage(b ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, 13, NULL); t.font = f; CFRelease(f); return t;
++	CTFontRef __unsafe_unretained f = CTFontCreateUIFontForLanguage(b ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, 13, NULL); t.font = (__bridge CFTypeRef)f; CFRelease((__bridge CFTypeRef)f); return t;
+@@ -19 +19 @@
+-	CTFontRef f = CTFontCreateUIFontForLanguage(b ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, 13, NULL);
++	CTFontRef __unsafe_unretained f = CTFontCreateUIFontForLanguage(b ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, 13, NULL);
+@@ -20 +20 @@
+-	CTLineRef l = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString: s attributes: @{ (__bridge id)kCTFontAttributeName: (__bridge id)f }]);
++	CTLineRef l = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString: s attributes: @{ (__bridge id)kCTFontAttributeName: (id)f }]);
+@@ -21 +21 @@
+-	double w = CTLineGetTypographicBounds(l, NULL, NULL, NULL); CFRelease(l); CFRelease(f); return ceil(w);
++	double w = CTLineGetTypographicBounds(l, NULL, NULL, NULL); CFRelease(l); CFRelease((__bridge CFTypeRef)f); return ceil(w);
+diff --git a/DockHover.m b/DockHover.m
+index ed756cb..ac4db09 100644
+--- a/DockHover.m
++++ b/DockHover.m
+@@ -27 +27 @@
+-	CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontToolTip, 14, NULL);
++	CTFontRef __unsafe_unretained font = CTFontCreateUIFontForLanguage(kCTFontUIFontToolTip, 14, NULL);
+@@ -28 +28 @@
+-	NSDictionary *attr = @{ (__bridge id)kCTFontAttributeName: (__bridge id)font, (__bridge id)kCTForegroundColorFromContextAttributeName: @YES };
++	NSDictionary *attr = @{ (__bridge id)kCTFontAttributeName: (id)font, (__bridge id)kCTForegroundColorFromContextAttributeName: @YES };
+@@ -50 +50 @@
+-	CATextLayer *tl = [CATextLayer layer]; tl.string = text; tl.font = font; tl.fontSize = 14; tl.alignmentMode = kCAAlignmentCenter; tl.contentsScale = 1;
++	CATextLayer *tl = [CATextLayer layer]; tl.string = text; tl.font = (__bridge CFTypeRef)font; tl.fontSize = 14; tl.alignmentMode = kCAAlignmentCenter; tl.contentsScale = 1;
+@@ -53 +53 @@
+-	CFRelease(font);
++	CFRelease((__bridge CFTypeRef)font);

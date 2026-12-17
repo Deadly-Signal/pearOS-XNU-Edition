@@ -1,0 +1,7 @@
+--- a/CGWindow.m
++++ b/CGWindow.m
+@@ -8,1 +8,4 @@
+ #import <CoreGraphics/CGWindow.h>
++/* The software WindowServer has no CGL implementation; CGWindow's CGL hooks
++ * are deliberate no-ops below, so only the opaque ABI type is needed here. */
++typedef struct __CGLContextObject *CGLContextObj;

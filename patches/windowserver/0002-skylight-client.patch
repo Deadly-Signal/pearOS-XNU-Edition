@@ -1,0 +1,242 @@
+diff --git a/client/skylight.c b/client/skylight.c
+index f6d1705..0a97c2a 100644
+--- a/client/skylight.c
++++ b/client/skylight.c
+@@ -16,6 +16,18 @@ static ws_win *handle(CGSWindowID wid, ws_win *tmp) { int s = slot_of(wid); if (
+ 
+ struct CGSRegion { SLRect r; };
+ 
++/* Query the compositor after mode changes, rather than using boot GOP size. */
++uint32_t SLSMainDisplayID(void) { return 1; }
++CGError SLSGetDisplayBounds(uint32_t display, SLRect *bounds)
++{
++	int width, height;
++	ws_conn *c = get_conn();
++	if (!bounds || display != SLSMainDisplayID()) return 1001;
++	if (!c || ws_conn_screen(c, &width, &height)) return 1000;
++	*bounds = (SLRect){0, 0, width, height};
++	return 0;
++}
++
+ int SLSMainConnectionID(void) { ws_conn *c = get_conn(); return c ? ws_conn_id(c) : 0; }
+ CGError SLSNewConnection(int unused, CGSConnectionID *cid) { (void)unused; ws_conn *c = get_conn(); if (!c) return 1000; *cid = ws_conn_id(c); return 0; }
+ CGError SLSReleaseConnection(CGSConnectionID cid) { (void)cid; return 0; }
+@@ -45,6 +57,61 @@ CGError SLSNewWindow(CGSConnectionID cid, int type, float x, float y, CGSRegionR
+ 	return 0;
+ }
+ 
++/*
++ * The real Dock uses the extended entry point. The socket compositor's
++ * window primitive has the same geometry/ownership contract; layer hosting is
++ * bound separately once CAContext has exported its surface.
++ */
++CGError SLSNewWindowWithOpaqueShapeAndContext(CGSConnectionID cid, int type,
++	CGSRegionRef region, CGSRegionRef opaque, int options, uint64_t *tags,
++	float x, float y, int tag_size, CGSWindowID *wid, void *context)
++{
++	(void)opaque;
++	(void)options;
++	(void)tags;
++	(void)tag_size;
++	(void)context;
++	return SLSNewWindow(cid, type, x, y, region, wid);
++}
++
++CGError SLSSetWindowLayerContext(CGSConnectionID cid, CGSWindowID wid,
++	uint32_t context_id)
++{
++	(void)cid;
++	ws_conn *c = get_conn();
++	if (!c) return 1000;
++	uint8_t request[0x28] = { 0 };
++	ws_raw_header(request, sizeof request, SLS_MSG_SetWindowLayerContext);
++	memcpy(request + 0x18, &WS_NDR, sizeof WS_NDR);
++	memcpy(request + 0x20, &wid, sizeof wid);
++	memcpy(request + 0x24, &context_id, sizeof context_id);
++	return ws_raw_simple(c, request, sizeof request);
++}
++
++CGError SLSGetWindowBacking(CGSConnectionID cid, CGSWindowID wid,
++	uint8_t **pixels, int *width, int *height, size_t *stride)
++{
++	(void)cid;
++	int slot = slot_of(wid);
++	if (slot < 0 || !pixels || !width || !height || !stride ||
++	    !wins[slot].w.px || !wins[slot].w.px->px)
++		return 1001;
++	*pixels = wins[slot].w.px->px;
++	*width = wins[slot].w.px->w;
++	*height = wins[slot].w.px->h;
++	*stride = wins[slot].w.px->stride;
++	return 0;
++}
++
++CGError SLSFlushWindowBacking(CGSConnectionID cid, CGSWindowID wid)
++{
++	(void)cid;
++	int slot = slot_of(wid);
++	if (slot < 0)
++		return 1001;
++	return ws_win_flush(get_conn(), &wins[slot].w);
++}
++
+ CGError SLSReleaseWindow(CGSConnectionID cid, CGSWindowID wid)
+ {
+ 	(void)cid;
+@@ -205,3 +272,108 @@ CGError WSCaptureWindowPixels(CGSConnectionID cid, CGSWindowID wid, int *w, int
+ 	ws_surface_free(s);
+ 	return 0;
+ }
++
++/*
++ * Event taps use a private connection rather than the process-wide SkyLight
++ * connection. The latter also carries AppKit window events and notifications,
++ * which must not be consumed by CoreGraphics' tap run-loop source.
++ */
++int WSEventTapCreate(uint32_t location, uint32_t placement, uint32_t options,
++	uint32_t mask, void **connection, uint32_t *tap_id)
++{
++	if (!connection || !tap_id || location > 2 || placement > 1 || options > 1)
++		return 1001;
++	*connection = NULL;
++	*tap_id = 0;
++
++	ws_conn *c = ws_connect(NULL);
++	if (!c) return 1000;
++
++	/* PlaceTap's port descriptor is part of the recorded MIG ABI. In this
++	 * server's socket-compatible request, the word at 0x30 is the tap point;
++	 * placement is retained for ABI compatibility but currently follows
++	 * registration order. The server identifies the owner from this connection
++	 * and delivers listen-only data through its event channel. */
++	uint8_t req[0x44] = { 0 };
++	ws_raw_header(req, sizeof req, SLS_MSG_PlaceTap);
++	((mach_msg_header_t *)req)->msgh_bits |= MACH_MSGH_BITS_COMPLEX;
++	uint32_t one = 1;
++	memcpy(req + 0x18, &one, sizeof one);
++	req[0x26] = MACH_MSG_TYPE_MOVE_SEND;
++	req[0x27] = MACH_MSG_PORT_DESCRIPTOR;
++	memcpy(req + 0x28, &WS_NDR, sizeof WS_NDR);
++	memcpy(req + 0x30, &location, sizeof location);
++	memcpy(req + 0x34, &(uint64_t){ 0 }, sizeof(uint64_t));
++	memcpy(req + 0x3c, &options, sizeof options);
++	memcpy(req + 0x40, &mask, sizeof mask);
++
++	uint8_t rep[0x2c] = { 0 };
++	int rc = ws_raw_call(c, req, sizeof req, rep, sizeof rep);
++	if (rc) {
++		ws_disconnect(c);
++		return rc;
++	}
++
++	memcpy(tap_id, rep + 0x24, sizeof *tap_id);
++	*connection = c;
++	return 0;
++}
++
++int WSEventTapEventFD(void *connection)
++{
++	return connection ? ws_conn_event_fd((ws_conn *)connection) : -1;
++}
++
++int WSEventTapNextNotification(void *connection, int timeout_ms,
++	uint32_t *type, uint8_t *data, uint32_t *len)
++{
++	if (!connection || !type || !len) return -1;
++	return ws_conn_next_notification((ws_conn *)connection, timeout_ms,
++		type, data, len);
++}
++
++int WSEventTapAcknowledge(void *connection, uint32_t tap_id, uint32_t sequence)
++{
++	if (!connection) return 1001;
++	uint8_t req[0x2c] = { 0 };
++	ws_raw_header(req, sizeof req, SLS_MSG_EventTapSendDataProcessedAck);
++	memcpy(req + 0x24, &sequence, sizeof sequence);
++	memcpy(req + 0x28, &tap_id, sizeof tap_id);
++	return ws_raw_simple((ws_conn *)connection, req, sizeof req);
++}
++
++int WSEventTapEnable(void *connection, uint32_t tap_id, bool enable)
++{
++	if (!connection) return 1001;
++	uint8_t req[0x28] = { 0 };
++	ws_raw_header(req, sizeof req, SLS_MSG_EnableEventTap);
++	memcpy(req + 0x20, &tap_id, sizeof tap_id);
++	uint32_t value = enable ? 1 : 0;
++	memcpy(req + 0x24, &value, sizeof value);
++	return ws_raw_simple((ws_conn *)connection, req, sizeof req);
++}
++
++int WSEventTapIsEnabled(void *connection, uint32_t tap_id, bool *enabled)
++{
++	if (!connection || !enabled) return 1001;
++	uint8_t req[0x24] = { 0 }, rep[0x28] = { 0 };
++	ws_raw_header(req, sizeof req, SLS_MSG_EventTapIsEnabled);
++	memcpy(req + 0x20, &tap_id, sizeof tap_id);
++	int rc = ws_raw_call((ws_conn *)connection, req, sizeof req, rep, sizeof rep);
++	if (!rc) {
++		uint32_t value;
++		memcpy(&value, rep + 0x24, sizeof value);
++		*enabled = value != 0;
++	}
++	return rc;
++}
++
++void WSEventTapDestroy(void *connection, uint32_t tap_id)
++{
++	if (!connection) return;
++	uint8_t req[0x24] = { 0 };
++	ws_raw_header(req, sizeof req, SLS_MSG_ReleaseEventTap);
++	memcpy(req + 0x20, &tap_id, sizeof tap_id);
++	(void)ws_raw_simple((ws_conn *)connection, req, sizeof req);
++	ws_disconnect((ws_conn *)connection);
++}
+diff --git a/include/SkyLight.h b/include/SkyLight.h
+index 3c64866..03aec8e 100644
+--- a/include/SkyLight.h
++++ b/include/SkyLight.h
+@@ -2,6 +2,8 @@
+  * the implementation (shim/skylight.c) speaks the SkyLight MIG protocol to WindowServer. */
+ #ifndef WSBSD_SKYLIGHT_H
+ #define WSBSD_SKYLIGHT_H
++#include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+ 
+ typedef int CGError;
+@@ -20,6 +22,14 @@ CGError SLSNewRegionWithRect(const SLRect *rect, CGSRegionRef *out);
+ CGError CGSReleaseRegion(CGSRegionRef region);
+ 
+ CGError SLSNewWindow(CGSConnectionID cid, int type, float x, float y, CGSRegionRef region, CGSWindowID *wid);
++CGError SLSNewWindowWithOpaqueShapeAndContext(CGSConnectionID cid, int type,
++    CGSRegionRef region, CGSRegionRef opaque, int options, uint64_t *tags,
++    float x, float y, int tag_size, CGSWindowID *wid, void *context);
++CGError SLSSetWindowLayerContext(CGSConnectionID cid, CGSWindowID wid,
++    uint32_t context_id);
++CGError SLSGetWindowBacking(CGSConnectionID cid, CGSWindowID wid,
++    uint8_t **pixels, int *width, int *height, size_t *stride);
++CGError SLSFlushWindowBacking(CGSConnectionID cid, CGSWindowID wid);
+ CGError SLSReleaseWindow(CGSConnectionID cid, CGSWindowID wid);
+ CGError SLSOrderWindow(CGSConnectionID cid, CGSWindowID wid, int mode, CGSWindowID relative);   /* mode: 1 above, -1 below, 0 out */
+ CGError SLSMoveWindow(CGSConnectionID cid, CGSWindowID wid, const SLPoint *origin);
+@@ -51,4 +61,19 @@ CGError SLSGetWindowResolution(CGSConnectionID cid, CGSWindowID wid, double *sca
+ CGError SLSSetWindowResolution(CGSConnectionID cid, CGSWindowID wid, double scale);
+ CGError SLSSetWindowListAlpha(CGSConnectionID cid, const CGSWindowID *list, int count, float alpha);
+ CGError WSCaptureWindowPixels(CGSConnectionID cid, CGSWindowID wid, int *w, int *h, uint8_t **bgra);   /* wsbsd extension: composed pixels of a window / the screen */
++
++/*
++ * Socket-backed CoreGraphics event taps. A tap owns a dedicated WindowServer
++ * connection so consuming tap notifications never drains AppKit window events
++ * or unrelated SkyLight broadcasts from the application's main connection.
++ */
++int WSEventTapCreate(uint32_t location, uint32_t placement, uint32_t options,
++    uint32_t mask, void **connection, uint32_t *tap_id);
++int WSEventTapEventFD(void *connection);
++int WSEventTapNextNotification(void *connection, int timeout_ms,
++    uint32_t *type, uint8_t *data, uint32_t *len);
++int WSEventTapAcknowledge(void *connection, uint32_t tap_id, uint32_t sequence);
++int WSEventTapEnable(void *connection, uint32_t tap_id, bool enable);
++int WSEventTapIsEnabled(void *connection, uint32_t tap_id, bool *enabled);
++void WSEventTapDestroy(void *connection, uint32_t tap_id);
+ #endif

@@ -26,6 +26,8 @@ required+=(
 )
 
 optional+=(
+    "curl:automatic Nix/PureDarwin setup"
+    "nix:Nix package/cache client (auto-installed for PureDarwin)"
     "qemu-system-x86_64:QEMU x86_64 XNU target"
     "qemu-system-aarch64:QEMU arm64 smoke test"
     "file:Mach-O artifact inspection"

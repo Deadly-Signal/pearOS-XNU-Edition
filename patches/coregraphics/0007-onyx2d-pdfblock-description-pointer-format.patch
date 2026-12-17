@@ -1,0 +1,5 @@
+--- a/O2PDFBlock.m
++++ b/O2PDFBlock.m
+@@ -33,1 +33,1 @@
+-   return [NSString stringWithFormat:@"<%@ %x> { %@ }",object_getClass(self),self,_objects];
++   return [NSString stringWithFormat:@"<%@ %p> { %@ }",NSStringFromClass([self class]),self,_objects];

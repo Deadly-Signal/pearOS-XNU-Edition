@@ -4,15 +4,20 @@ pearOS on the Darwin/XNU kernel: a real macOS kernel underneath an open pearOS
 desktop, instead of a Linux or FreeBSD kernel. Target: **x86-64** (`ARM64` planned for future).
 
 > **Status: kernel boots under QEMU, mounts a root filesystem, and runs an
-> interactive shell.** XNU is pinned, the Linux cross-toolchain and fakeroot are
+> interactive shell and the [basic desktop](docs/DARWIN-DESKTOP.md).** XNU is
+> pinned, the Linux cross-toolchain and fakeroot are
 > built, and a `DEVELOPMENT` x86_64 Mach-O kernel links (`__TEXT` at
 > `0xffffff8000200000`). The MIT `pearBoot` UEFI loader boots that kernel
 > through `pstart`, `vstart`, ACPI discovery and BSD init; Apple's
 > IOStorageFamily and PureDarwin's ext4 kext load as booter kexts and mount the
 > RAM disk as root. From there the static bootstrap `pearinit` (installed as
-> `/sbin/launchd`) execs `pearsh` at `/bin/sh` on the serial console. A real
-> Darwin userland (dyld, libSystem, launchd), desktop and a bootable ISO are
-> still ahead; see [todo.md](todo.md) and [docs/](docs/README.md).
+> `/sbin/launchd`) execs `pearsh` at `/bin/sh` on the serial console. The real
+> Darwin userland boots, and WindowServer/SkyLight passes QEMU window-pixel
+> and keyboard-input checks. A fresh QEMU run also verifies AppKit drawing,
+> QuartzCore layer rendering, and AppKit keyboard delivery using the
+> source-built graphics stack. The Darwin image runs the upstream Dock,
+> Finder, Terminal and TopBar with a bundled wallpaper. See
+> [todo.md](todo.md) and [docs/](docs/README.md).
 
 ## Layout
 
@@ -127,6 +132,7 @@ See [docs/DARWIN-USERLAND.md](docs/DARWIN-USERLAND.md).
 - [docs/PEARBOOT.md](docs/PEARBOOT.md) — the UEFI boot loader
 - [docs/QEMU.md](docs/QEMU.md) — smoke test and XNU boot plan
 - [docs/USERSPACE.md](docs/USERSPACE.md) — bootstrap init, shell and syscall ABI
+- [docs/DARWIN-DESKTOP.md](docs/DARWIN-DESKTOP.md) — WindowServer, SkyLight and GUI integration
 - [docs/DECISIONS.md](docs/DECISIONS.md) — ADRs
 
 ## License

@@ -1,0 +1,20 @@
+diff --git a/FCHeapWatch.m b/FCHeapWatch.m
+--- a/FCHeapWatch.m
++++ b/FCHeapWatch.m
+@@ -19,1 +19,2 @@
+-extern int malloc_zone_check(void *zone);
++typedef int (*FCMallocZoneCheck)(void *zone);
++static FCMallocZoneCheck gMallocZoneCheck;
+@@ -39,1 +40,1 @@
+-		int ok = malloc_zone_check(NULL);
++		int ok = gMallocZoneCheck(NULL);
+@@ -50,1 +51,9 @@
+ 	if (!getenv("FC_HEAPWATCH") || gRun) return;
++	if (!gMallocZoneCheck) {
++		gMallocZoneCheck = (FCMallocZoneCheck)dlsym(RTLD_DEFAULT,
++		    "malloc_zone_check");
++		if (!gMallocZoneCheck) {
++			FCDebug(@"heapwatch: malloc_zone_check is unavailable; heap watch disabled");
++			return;
++		}
++	}

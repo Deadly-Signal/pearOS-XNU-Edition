@@ -3,13 +3,13 @@
 //! Host tests for pearBoot's pure core. These exercise Mach-O parsing against a
 //! synthetic kernel and the exact `boot_args`/device-tree offsets.
 
-use pearboot_core::bootargs::{BootArgs, BOOT_ARGS_SIZE, BOOT_LINE_LENGTH};
 use pearboot_core::acpi::{
     McfgAllocation, PciRootResource, MCFG_ALLOCATION_SIZE, PCI_ROOT_RESOURCE_RECORD_SIZE,
 };
+use pearboot_core::bootargs::{BootArgs, BOOT_ARGS_SIZE, BOOT_LINE_LENGTH};
 use pearboot_core::clock::Clocks;
 use pearboot_core::devtree::{
-    self, ConfigTable, MemoryMapEntry, ACPI_10_GUID, ACPI_20_GUID,
+    self, ConfigTable, MemoryMapEntry, SmbiosVersion, ACPI_10_GUID, ACPI_20_GUID,
 };
 use pearboot_core::macho::{
     MachO, CPU_TYPE_X86_64, LC_SEGMENT_64, LC_UNIXTHREAD, MH_EXECUTE, MH_MAGIC_64,
@@ -273,6 +273,133 @@ fn devtree_names_are_nul_terminated_and_lookup_works() {
         property_value(tree, platform, "InitialTSC").unwrap(),
         &0x1234u64.to_le_bytes()
     );
+}
+
+#[test]
+fn devtree_publishes_smbios_platform_identity() {
+    let system_id = [
+        0x72, 0x64, 0x3a, 0x12, 0x44, 0x16, 0x4c, 0x97, 0x80, 0x1f, 0x55, 0x12, 0x20, 0xab, 0x7c,
+        0x03,
+    ];
+    let mut buf = [0u8; 16384];
+    let len = devtree::build_with_platform_id(
+        &mut buf,
+        b"OVMF\0",
+        0,
+        Clocks::default(),
+        &[],
+        &[],
+        0,
+        None,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        Some(&system_id),
+    )
+    .expect("build");
+    let tree = &buf[..len];
+    let efi = find_child(tree, 0, "efi").expect("/efi");
+    let platform = find_child(tree, efi, "platform").expect("/efi/platform");
+    assert_eq!(
+        property_value(tree, platform, "system-id").unwrap(),
+        &system_id
+    );
+}
+
+#[test]
+fn smbios_entry_points_are_bounded_and_checksum_validated() {
+    let mut v3 = [0u8; 24];
+    v3[..5].copy_from_slice(b"_SM3_");
+    v3[6] = 24;
+    v3[7] = 3;
+    v3[8] = 5;
+    v3[12..16].copy_from_slice(&128u32.to_le_bytes());
+    v3[16..24].copy_from_slice(&0x1234_5000u64.to_le_bytes());
+    set_checksum(&mut v3, 5);
+    assert_eq!(
+        devtree::smbios_entrypoint_length(&v3[..8], SmbiosVersion::V3),
+        Some(24)
+    );
+    assert_eq!(
+        devtree::smbios_table_location(&v3, SmbiosVersion::V3),
+        Some((0x1234_5000, 128))
+    );
+
+    let mut v2 = [0u8; 31];
+    v2[..4].copy_from_slice(b"_SM_");
+    v2[5] = 31;
+    v2[6] = 2;
+    v2[7] = 8;
+    v2[16..21].copy_from_slice(b"_DMI_");
+    v2[22..24].copy_from_slice(&64u16.to_le_bytes());
+    v2[24..28].copy_from_slice(&0x000f_0000u32.to_le_bytes());
+    set_checksum(&mut v2[16..31], 5);
+    set_checksum(&mut v2, 4);
+    assert_eq!(
+        devtree::smbios_table_location(&v2, SmbiosVersion::V2),
+        Some((0x000f_0000, 64))
+    );
+
+    v3[5] = v3[5].wrapping_add(1);
+    assert_eq!(
+        devtree::smbios_table_location(&v3, SmbiosVersion::V3),
+        None
+    );
+    assert_eq!(
+        devtree::smbios_table_location(&[0; 32], SmbiosVersion::V2),
+        None
+    );
+}
+
+#[test]
+fn smbios_configuration_table_guids_match_uefi_specification() {
+    assert_eq!(
+        pearboot_core::devtree::SMBIOS_2_GUID,
+        [
+            0x31, 0x2d, 0x9d, 0xeb, 0x88, 0x2d, 0xd3, 0x11, 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f,
+            0xc1, 0x4d,
+        ]
+    );
+    assert_eq!(
+        pearboot_core::devtree::SMBIOS_3_GUID,
+        [
+            0x44, 0x15, 0xfd, 0xf2, 0x94, 0x97, 0x2c, 0x4a, 0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20,
+            0xe3, 0x94,
+        ]
+    );
+}
+
+#[test]
+fn smbios_system_uuid_skips_unavailable_and_malformed_records() {
+    let uuid = [
+        0x72, 0x64, 0x3a, 0x12, 0x44, 0x16, 0x4c, 0x97, 0x80, 0x1f, 0x55, 0x12, 0x20, 0xab, 0x7c,
+        0x03,
+    ];
+    let mut table = Vec::new();
+    table.extend_from_slice(&[1, 24, 1, 0, 0, 0, 0, 0]);
+    table.extend_from_slice(&[0; 16]);
+    table.extend_from_slice(&[0, 0]);
+    table.extend_from_slice(&[1, 24, 2, 0, 0, 0, 0, 0]);
+    table.extend_from_slice(&uuid);
+    table.extend_from_slice(&[0, 0]);
+    table.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+    assert_eq!(devtree::smbios_system_uuid(&table), Some(uuid));
+
+    assert_eq!(devtree::smbios_system_uuid(&[1, 24, 0, 0]), None);
+    assert_eq!(
+        devtree::smbios_system_uuid(&[
+            1, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]),
+        None
+    );
+}
+
+fn set_checksum(bytes: &mut [u8], checksum_index: usize) {
+    bytes[checksum_index] = 0;
+    let sum = bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    bytes[checksum_index] = 0u8.wrapping_sub(sum);
 }
 
 #[test]

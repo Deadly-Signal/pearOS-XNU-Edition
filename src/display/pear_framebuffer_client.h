@@ -23,6 +23,12 @@ typedef struct PearFBClient {
 /* Open PearFramebuffer, query its active mode and map its writable scanout. */
 int32_t pear_fb_client_open(PearFBClient *client);
 
+/* Drain the console renderer before writing pixels; close returns the display. */
+int32_t pear_fb_client_acquire_display(PearFBClient *client);
+
+/* Query the active mode without mapping scanout memory. */
+int32_t pear_fb_client_get_info(PearFBClientInfo *info);
+
 /* Refresh mode information and remap if another client changed the mode. */
 int32_t pear_fb_client_refresh(PearFBClient *client);
 

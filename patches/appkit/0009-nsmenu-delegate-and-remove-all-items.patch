@@ -1,0 +1,21 @@
+diff --git a/decompiled/src/NSMenu.h b/decompiled/src/NSMenu.h
+--- a/decompiled/src/NSMenu.h
++++ b/decompiled/src/NSMenu.h
+@@ -22,1 +25,3 @@
+ @property (readonly) NSInteger numberOfItems;
++@property (nullable, weak) id delegate;
++- (void)removeAllItems;
+diff --git a/decompiled/src/NSMenu.m b/decompiled/src/NSMenu.m
+--- a/decompiled/src/NSMenu.m
++++ b/decompiled/src/NSMenu.m
+@@ -13,1 +13,2 @@
+     BOOL _autoenablesItems;
++    __weak id _delegate;
+@@ -111,3 +117,7 @@
+ }
+ 
++- (id)delegate { return _delegate; }
++- (void)setDelegate:(id)delegate { _delegate = delegate; }
++/* Delegate notifications are emitted by the full menu backend, not this core model. */
++- (void)removeAllItems { [_items removeAllObjects]; }
+ @end

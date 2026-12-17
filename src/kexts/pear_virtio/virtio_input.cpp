@@ -120,7 +120,6 @@ bool submit(IOService *provider, uint16_t type, uint16_t code, int32_t value)
 	event.value = value;
 	switch (type) {
 	case kEventKey:
-		event.source = kPearHIDSourceVirtIOKeyboard;
 		if (code >= kKeyBtnLeft && code <= kKeyBtnTask) {
 			event.type = kPearHIDButton;
 			event.usagePage = kPearHIDButtonPage;
@@ -130,6 +129,7 @@ bool submit(IOService *provider, uint16_t type, uint16_t code, int32_t value)
 			if (!usage) {
 				return false;
 			}
+			event.source = kPearHIDSourceVirtIOKeyboard;
 			event.type = kPearHIDKey;
 			event.usagePage = kPearHIDKeyboardPage;
 			event.code = usage;
@@ -154,8 +154,27 @@ bool submit(IOService *provider, uint16_t type, uint16_t code, int32_t value)
 	return result == kIOReturnSuccess;
 }
 
-bool translate(IOService *provider, const VirtIOInputEvent &event)
+struct AxisRange {
+	int32_t minimum;
+	int32_t maximum;
+};
+
+bool translate(IOService *provider, const VirtIOInputEvent &event,
+    const AxisRange (&axes)[2])
 {
+	if (event.type == kEventAbsolute && event.code < 2) {
+		// PearHID carries no device range. Normalize X/Y to unsigned
+		// 15-bit coordinates, retaining native QEMU tablet precision.
+		const auto &axis = axes[event.code];
+		const int64_t span = (int64_t)axis.maximum - axis.minimum;
+		if (span <= 0) {
+			return false;
+		}
+		int64_t position = (int64_t)event.value - axis.minimum;
+		position = position < 0 ? 0 : (position > span ? span : position);
+		return submit(provider, event.type, event.code,
+		    (int32_t)((position * INT16_MAX + span / 2) / span));
+	}
 	if (event.type == kEventSyn && event.code == kSynReport) {
 		return false;
 	}
@@ -172,6 +191,7 @@ class PearVirtIOInput : public IOService {
 	OSDeclareDefaultStructors(PearVirtIOInput);
 	Transport transport;
 	InputQueue input{};
+	AxisRange axes[2]{};
 	IOLock *lock = NULL;
 	bool stopping = false;
 	bool running = false;
@@ -211,6 +231,22 @@ PearVirtIOInput::configure(IOService *provider)
 	    !transport.allocateQueue(0, &input.queue, kEventSlots)) {
 		IOLog("PearVirtIOInput: event queue allocation failed\n");
 		return false;
+	}
+	// VIRTIO_INPUT_CFG_ABS_INFO: select/subsel, size, five reserved
+	// bytes, then little-endian min/max. Unsupported axes return size 0.
+	if (transport.deviceConfigLength() >= 16) {
+		auto *config = transport.deviceConfig();
+		for (uint8_t axis = 0; axis < 2; ++axis) {
+			config[0] = 0x12;
+			config[1] = axis;
+			uint8_t data[16];
+			if (transport.readDeviceConfig(0, data, sizeof(data)) &&
+			    data[2] >= sizeof(AxisRange)) {
+				memcpy(&axes[axis], data + 8, sizeof(AxisRange));
+				IOLog("PearVirtIOInput: absolute axis %u range %d..%d\n",
+				    axis, axes[axis].minimum, axes[axis].maximum);
+			}
+		}
 	}
 	if (!transport.allocatePage(&input.events)) {
 		return false;
@@ -277,7 +313,8 @@ PearVirtIOInput::worker(void *argument, wait_result_t)
 						absoluteReceived = true;
 					}
 				}
-				const bool delivered = translate(self->getProvider(), event);
+				const bool delivered = translate(self->getProvider(), event,
+				    self->axes);
 				if (delivered && !reported) {
 					IOLog("PearVirtIOInput: first input event delivered\n");
 					reported = true;

@@ -1,0 +1,8 @@
+diff --git a/CGPath.h b/CGPath.h
+--- a/CGPath.h
++++ b/CGPath.h
+@@ -44,2 +44,3 @@
+ COREGRAPHICS_EXPORT CGMutablePathRef CGPathCreateMutable(void);
++COREGRAPHICS_EXPORT void CGPathAddRoundedRect(CGMutablePathRef self, const CGAffineTransform *xform, CGRect rect, CGFloat cornerWidth, CGFloat cornerHeight);
+ 
+ COREGRAPHICS_EXPORT void CGPathMoveToPoint(CGMutablePathRef self, const CGAffineTransform *xform, CGFloat x, CGFloat y);

@@ -1,0 +1,23 @@
+diff --git a/decompiled/src/NSScrollView.h b/decompiled/src/NSScrollView.h
+--- a/decompiled/src/NSScrollView.h
++++ b/decompiled/src/NSScrollView.h
+@@ -14,1 +14,2 @@
+ @interface NSScrollView : NSView
++@property BOOL drawsBackground;
+ @property (strong) NSClipView *contentView;
+diff --git a/decompiled/src/NSScrollView.m b/decompiled/src/NSScrollView.m
+--- a/decompiled/src/NSScrollView.m
++++ b/decompiled/src/NSScrollView.m
+@@ -14,1 +14,2 @@
+     BOOL _hasHorizontalScroller;
++    BOOL _drawsBackground;
+@@ -22,3 +23,4 @@
+                                         frameRect.size.width, frameRect.size.height)];
+         [self addSubview:_contentView];
++        _drawsBackground = YES;
+     }
+@@ -41,2 +43,4 @@
+ - (BOOL)hasVerticalScroller { return _hasVerticalScroller; }
+ - (void)setHasVerticalScroller:(BOOL)v { _hasVerticalScroller = v; }
++- (BOOL)drawsBackground { return _drawsBackground; }
++- (void)setDrawsBackground:(BOOL)drawsBackground { _drawsBackground = drawsBackground; }

@@ -1,0 +1,18 @@
+diff --git a/CGEvent.h b/CGEvent.h
+--- a/CGEvent.h
++++ b/CGEvent.h
+@@ -24,1 +24,2 @@
+ #import <CoreFoundation/CoreFoundation.h>
++#import <CoreGraphics/CGGeometry.h>
+@@ -28,1 +28,1 @@
+-#define CGEventMaskBit(eventType) eventType
++#define CGEventMaskBit(eventType) ((CGEventMask)1ULL << (eventType))
+@@ -272,2 +272,8 @@
+ COREGRAPHICS_EXPORT bool CGEventTapIsEnabled(CFMachPortRef tap);
++/*
++ * pearOS extension: event taps use the WindowServer socket transport rather
++ * than a Mach port, so their run-loop source is backed by CFFileDescriptor.
++ */
++COREGRAPHICS_EXPORT CFRunLoopSourceRef CGEventTapCreateRunLoopSource(
++    CFAllocatorRef allocator, CFMachPortRef tap, CFIndex order);
+ COREGRAPHICS_EXPORT void CGEventTapPostEvent(CGEventTapProxy proxy, CGEventRef event);

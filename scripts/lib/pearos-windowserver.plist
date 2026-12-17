@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.pearos.WindowServer</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/WindowServer</string>
+		<string>-b</string>
+		<string>kms</string>
+		<string>-c</string>
+		<string>PearFramebuffer</string>
+	</array>
+	<!-- The pinned AppKit ws_tx_menu_bars client emits SetMenuBars opcode 96. -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>WSD_OPSET</key>
+		<string>26</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+</dict>
+</plist>

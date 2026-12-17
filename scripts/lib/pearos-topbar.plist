@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.pearos.TopBar</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/TopBar</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>2</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>FONTCONFIG_FILE</key>
+		<string>/etc/fonts/fonts.conf</string>
+		<key>FONTCONFIG_PATH</key>
+		<string>/etc/fonts</string>
+		<key>HOME</key>
+		<string>/var/root</string>
+	</dict>
+</dict>
+</plist>

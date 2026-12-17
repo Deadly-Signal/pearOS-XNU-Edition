@@ -1,0 +1,29 @@
+diff --git a/main.m b/main.m
+--- a/main.m
++++ b/main.m
+@@ -116,7 +116,8 @@
+ - (void)applicationDidFinishLaunching:(NSNotification *)n
+ {
+ 	(void)n; TermProfile *p = getenv("TERMINAL_PROFILE") ? [TermProfile profileNamed:[NSString stringWithUTF8String:getenv("TERMINAL_PROFILE")]] : nil;
+ 	TermWindowController *c = [[TermWindowController alloc] initWithProfile:p command:nil];
++	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: ready window=%@", [c window]);
+ 	const char *init = getenv("TERMINAL_INITIAL_INPUT"), *quitAfter = getenv("TERMINAL_EXIT_AFTER");
+ 	if (getenv("TERMINAL_SETTINGS")) [TermSettings show];
+ 	if (getenv("TERMINAL_INSPECTOR")) [TermInspector showForTerm:[c term]];
+@@ -141,5 +142,6 @@
+ int main(int argc, char **argv)
+ {
+ 	(void)argc; (void)argv;
+ 	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
++	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase main entered");
+ 	NSApplication *app = [NSApplication sharedApplication];
+@@ -205,7 +207,9 @@
+ 	m = SUB(bar, @"Help"); if ([app respondsToSelector:@selector(setHelpMenu:)]) [app performSelector:@selector(setHelpMenu:) withObject:m];
+ 	M(m, @"Terminal Help", @selector(showHelp:), @"?", CMD, d);
+ 	[app setMainMenu:bar];
++	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase main menu installed");
+ 	[app run];
++	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase application run returned");
+ 	[pool release];
+ 	return 0;
+ }

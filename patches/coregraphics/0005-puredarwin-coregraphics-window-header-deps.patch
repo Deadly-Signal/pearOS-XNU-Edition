@@ -1,0 +1,18 @@
+--- a/CGWindow.h
++++ b/CGWindow.h
+@@ -9,1 +9,3 @@
+ #import <CoreGraphics/CGWindowLevel.h>
++#import <CoreGraphics/CGGeometry.h>
++#include <stdint.h>
+--- a/CGWindowLevel.h
++++ b/CGWindowLevel.h
+@@ -24,2 +24,3 @@
+ #define kCGNumReservedWindowLevels 16 // tested on Sonoma
++#include <stdint.h>
+ typedef int32_t CGWindowLevel;
+--- a/CGWindow.m
++++ b/CGWindow.m
+@@ -8,2 +8,3 @@
+ #import <CoreGraphics/CGWindow.h>
++#import <Foundation/NSGeometry.h>
+ #import <Onyx2D/O2Exceptions.h>

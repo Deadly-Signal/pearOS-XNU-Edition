@@ -34,7 +34,14 @@ PACKAGES=(
     ninja-build
     meson
     git
+    ripgrep
     python3
+    python3-cairo
+    python3-numpy
+    python3-pil
+    fonts-dejavu-core
+    fonts-inter
+    curl
     iproute2
     flex
     bison

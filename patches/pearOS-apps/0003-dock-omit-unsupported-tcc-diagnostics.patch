@@ -1,0 +1,13 @@
+diff --git a/DockInput.m b/DockInput.m
+index 3ba1278..d3122fe 100644
+--- a/DockInput.m
++++ b/DockInput.m
+@@ -25,7 +25,7 @@
+ 	for (size_t i = 0; i < sizeof types / sizeof *types; i++) mask |= CGEventMaskBit(types[i]);
+ 	tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, getenv("DOCK_TAP_LISTEN") ? kCGEventTapOptionListenOnly : kCGEventTapOptionDefault, mask, onEvent, (__bridge void *)self);
+ 	if (!tap) tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, onEvent, (__bridge void *)self);       /* second try: the annotated session tap point */
+-	if (!tap) { NSLog(@"dock: no event tap (AXIsProcessTrusted %d, listen access %d, post access %d): the Dock will not react to the mouse", AXIsProcessTrusted(), CGPreflightListenEventAccess(), CGPreflightPostEventAccess()); return self; }
++	if (!tap) { NSLog(@"dock: no event tap: the Dock will not react to the mouse"); return self; }
+ 	CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, tap, 0); CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes); CFRelease(src); CGEventTapEnable(tap, true);
+ 	return self;
+ }

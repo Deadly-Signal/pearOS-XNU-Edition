@@ -1,0 +1,88 @@
+diff --git a/pty.c b/pty.c
+--- a/pty.c
++++ b/pty.c
+@@ -32,20 +32,41 @@
+ int pty_spawn(const char *shell, int cols, int rows, pid_t *pid)
+ {
++	/* Resolve the account before fork: Darwin directory lookups may use IPC.
++	 * The image's root passwd entry points at the bootstrap pearsh, not a
++	 * job-control shell. Prefer the staged console shell for that default. */
++	int login = !shell || !*shell;
++	if (login) {
++		shell = getenv("SHELL");
++		if (!shell || !*shell) {
++			struct passwd *pw = getpwuid(getuid());
++			shell = pw ? pw->pw_shell : NULL;
++			if ((!shell || !*shell || !strcmp(shell, "/bin/sh")) && access("/bin/bash", X_OK) == 0)
++				shell = "/bin/bash";
++		}
++		if (!shell || !*shell) shell = "/bin/sh";
++	}
+ 	struct winsize ws; memset(&ws, 0, sizeof ws); ws.ws_col = (unsigned short)cols; ws.ws_row = (unsigned short)rows;
+ 	int master;
+ 	pid_t p = forkpty(&master, NULL, NULL, &ws);
+-	if (p < 0) return -1;
++	if (p < 0) { perror("terminal: forkpty"); return -1; }
+ 	if (p == 0) {
+-		{ const char *cwd = getenv("TERMINAL_CWD"); if (cwd && *cwd) { if (chdir(cwd) == 0) setenv("PWD", cwd, 1); unsetenv("TERMINAL_CWD"); } }       /* a window opened for a folder (Finder: New Terminal at Folder) */
++		if (login && setenv("SHELL", shell, 1) < 0) {
++			perror("terminal: SHELL"); _exit(127);
++		}
++		const char *cwd = getenv("TERMINAL_CWD");
++		if (!cwd || !*cwd) cwd = getenv("HOME");
++		if (cwd && *cwd && chdir(cwd) == 0) setenv("PWD", cwd, 1);
++		unsetenv("TERMINAL_CWD");
+ 		setenv("TERM", "xterm-256color", 1); setenv("COLORTERM", "truecolor", 1);
+-		if (!shell || !*shell) { struct passwd *pw = getpwuid(getuid()); if (pw && pw->pw_shell && *pw->pw_shell) shell = pw->pw_shell; }      /* the user's login shell, as the Mac's Terminal does */
+-		if (!shell || !*shell) shell = getenv("SHELL");
+-		if (!shell || !*shell) shell = "/bin/sh";
++		if (login) shell = getenv("SHELL");
+ 		const char *base = strrchr(shell, '/'); base = base ? base + 1 : shell;
+ 		char arg0[128]; snprintf(arg0, sizeof arg0, "-%s", base);          /* a login shell */
+ 		execl(shell, arg0, (char *)NULL);
++		perror(shell);
+ 		_exit(127);
+ 	}
++	/* A subsequent tab's shell must not keep this PTY alive. */
++	fcntl(master, F_SETFD, FD_CLOEXEC);
+ 	fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+ 	*pid = p;
+ 	return master;
+diff --git a/TermView.m b/TermView.m
+--- a/TermView.m
++++ b/TermView.m
+@@ -227,8 +227,32 @@
+ - (void)keyDown:(NSEvent *)e
+ {
+-	NSString *chars = [e characters]; if (![chars length]) return;
+-	unichar c = [chars characterAtIndex:0];
++	NSString *chars = [e characters];
++	unichar c = [chars length] ? [chars characterAtIndex:0] : 0;
++	/* OpenBackend supplies empty text for Darwin navigation key codes. */
++	if (![chars length]) {
++		switch ([e keyCode]) {
++		case 123: c = NSLeftArrowFunctionKey; break;
++		case 124: c = NSRightArrowFunctionKey; break;
++		case 125: c = NSDownArrowFunctionKey; break;
++		case 126: c = NSUpArrowFunctionKey; break;
++		case 115: c = NSHomeFunctionKey; break;
++		case 119: c = NSEndFunctionKey; break;
++		case 116: c = NSPageUpFunctionKey; break;
++		case 121: c = NSPageDownFunctionKey; break;
++		case 117: c = NSDeleteFunctionKey; break;
++		default: return;
++		}
++	}
+ 	NSUInteger mods = [e modifierFlags];
++	/* OpenBackend leaves Control as a modifier. Send the actual C0 byte
++	 * (including NUL) so the tty line discipline can signal the job. */
++	if ((mods & NSControlKeyMask) && !(mods & NSCommandKeyMask) &&
++	    ((c >= 'a' && c <= 'z') || (c >= '@' && c <= '_') || c == ' ')) {
++		char control = (char)(c & 31);
++		scrollOffset = 0; hasSel = NO;
++		if (master >= 0 && !exited) (void)write(master, &control, 1);
++		return;
++	}
+ 	BOOL app = vt_app_cursor_keys(term);
+ 	const char *seq = NULL;
+ 	switch (c) {

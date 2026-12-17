@@ -165,6 +165,8 @@ class PearVirtIOGpu : public IOService {
 	uint16_t fUsedSeen;
 	IOService *fDisplay;   /* published PearFramebuffer service, not retained */
 	PearGpuConsole fConsole;
+	/* Serialized with mode changes by PearFramebuffer::fClientLock. */
+	IOUserClient *fDisplayOwner = nullptr;
 	/* One control queue: console refreshes and display-client calls serialize. */
 	IOLock *fControlLock;
 
@@ -201,6 +203,7 @@ public:
 	uint32_t modeCount() const;
 	bool mode(uint32_t index, PearFBMode *out) const;
 	bool setMode(uint32_t width, uint32_t height);
+	IOReturn setDisplayOwner(IOUserClient *client, bool acquire);
 	uint8_t *pixels(uint32_t *length, uint32_t *stride) const;
 	IOMemoryDescriptor *copyFramebufferMemory() const;
 	bool present(const PearFBRect &rect);
@@ -235,6 +238,7 @@ public:
 	IOReturn userPlatformFunction(const char *name, void *param1, void *param2,
 	    void *param3, void *param4, uint32_t *modeGeneration = NULL);
 	IOReturn userPresent(const PearFBRect *rect, uint32_t modeGeneration);
+	IOReturn setDisplayOwner(IOUserClient *client, bool acquire);
 	IOMemoryDescriptor *copyFramebufferMemory(uint32_t *modeGeneration);
 };
 
@@ -266,6 +270,10 @@ public:
 	IOReturn getModeCount(IOExternalMethodArguments *arguments);
 	IOReturn getMode(IOExternalMethodArguments *arguments);
 	IOReturn setMode(IOExternalMethodArguments *arguments);
+	IOReturn acquireDisplay() {
+		return fService && fMappedGeneration
+		    ? fService->setDisplayOwner(this, true) : kIOReturnNotReady;
+	}
 	IOReturn present(IOExternalMethodArguments *arguments);
 };
 
@@ -435,13 +443,22 @@ PearVirtIOGpu::submitLocked(DmaBuffer *request, uint32_t requestLength,
 		return false;
 	}
 
+	/*
+	 * A device error is still a completed queue element. Retire its available
+	 * slot before interpreting the response, or the next submission republishes
+	 * the same avail index and the device will stop consuming this queue.
+	 */
+	++fAvailIndex;
 	const GpuCtrlHeader *header = (const GpuCtrlHeader *)response->bytes;
 	if (header->type != expectedType) {
-		IOLog("PearVirtIOGpu: expected response 0x%x, got 0x%x\n",
-		    (unsigned)expectedType, (unsigned)header->type);
+		const GpuCtrlHeader *command =
+		    (const GpuCtrlHeader *)request->bytes;
+		IOLog("PearVirtIOGpu: command 0x%x expected response 0x%x, "
+		    "got 0x%x (fence=%llu)\n",
+		    (unsigned)command->type, (unsigned)expectedType,
+		    (unsigned)header->type, (unsigned long long)command->fenceId);
 		return false;
 	}
-	++fAvailIndex;
 	if (fTransport.hasInterrupt() && fAvailIndex == 1) {
 		IOLog("PearVirtIOGpu: %s control completion\n", fTransport.interruptMode());
 	}
@@ -745,6 +762,25 @@ PearVirtIOGpu::mode(uint32_t index, PearFBMode *out) const
 	return true;
 }
 
+IOReturn
+PearVirtIOGpu::setDisplayOwner(IOUserClient *client, bool acquire)
+{
+	if (acquire) {
+		if (fDisplayOwner) {
+			return fDisplayOwner == client ? kIOReturnSuccess : kIOReturnBusy;
+		}
+		/* Wait for both glyph rendering and the outstanding flush. */
+		fConsole.suspend();
+		fDisplayOwner = client;
+		IOLog("PearVirtIOGpu: compositor acquired scanout\n");
+	} else if (fDisplayOwner == client) {
+		fDisplayOwner = nullptr;
+		fConsole.resume();
+		IOLog("PearVirtIOGpu: compositor released scanout\n");
+	}
+	return kIOReturnSuccess;
+}
+
 bool
 PearVirtIOGpu::setMode(uint32_t width, uint32_t height)
 {
@@ -772,7 +808,10 @@ PearVirtIOGpu::setMode(uint32_t width, uint32_t height)
 		fTransport.synchronize(true);
 		switched = present({0, 0, fWidth, fHeight});
 	}
-	fConsole.resume();
+	/* A compositor lease spans scanout replacements and failed switches. */
+	if (!fDisplayOwner) {
+		fConsole.resume();
+	}
 	if (!switched) {
 		IOLog("PearVirtIOGpu: mode change to %ux%u failed\n",
 		    (unsigned)width, (unsigned)height);
@@ -1124,6 +1163,16 @@ PearFramebuffer::copyFramebufferMemory(uint32_t *generation)
 	return memory;
 }
 
+IOReturn
+PearFramebuffer::setDisplayOwner(IOUserClient *client, bool acquire)
+{
+	IOLockLock(fClientLock);
+	IOReturn result = fDevice ? fDevice->setDisplayOwner(client, acquire)
+	    : kIOReturnOffline;
+	IOLockUnlock(fClientLock);
+	return result;
+}
+
 bool
 PearFramebufferUserClient::initWithTask(task_t owningTask, void *securityID,
     UInt32 type, OSDictionary *properties)
@@ -1164,6 +1213,10 @@ PearFramebufferUserClient::start(IOService *provider)
 void
 PearFramebufferUserClient::stop(IOService *provider)
 {
+	/* Also reached on task death; only the owner's teardown resumes text. */
+	if (fService) {
+		fService->setDisplayOwner(this, false);
+	}
 	fService = NULL;
 	fMappedGeneration = 0;
 	IOService::stop(provider);
@@ -1345,6 +1398,14 @@ pearFBUserClientPresent(OSObject *target, void *,
 	return client ? client->present(arguments) : kIOReturnBadArgument;
 }
 
+static IOReturn
+pearFBUserClientAcquireDisplay(OSObject *target, void *, IOExternalMethodArguments *)
+{
+	PearFramebufferUserClient *client =
+	    OSDynamicCast(PearFramebufferUserClient, target);
+	return client ? client->acquireDisplay() : kIOReturnBadArgument;
+}
+
 IOReturn
 PearFramebufferUserClient::externalMethod(uint32_t selector,
     IOExternalMethodArguments *arguments, IOExternalMethodDispatch *,
@@ -1386,6 +1447,7 @@ PearFramebufferUserClient::externalMethod(uint32_t selector,
 			.checkScalarOutputCount = 0,
 			.checkStructureOutputSize = 0,
 		},
+		{ .function = pearFBUserClientAcquireDisplay },
 	};
 	if (!arguments || selector >= sizeof(dispatch) / sizeof(dispatch[0])) {
 		return kIOReturnBadArgument;

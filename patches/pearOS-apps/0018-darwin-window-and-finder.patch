@@ -1,0 +1,180 @@
+diff --git a/dock-cocoa/DockWindow.m b/dock-cocoa/DockWindow.m
+index a30f360..c779392 100644
+--- a/dock-cocoa/DockWindow.m
++++ b/dock-cocoa/DockWindow.m
+@@ -1,8 +1,7 @@
+ #import "DockWindow.h"
+ #import "SkyLightAPI.h"
+-#import <objc/message.h>
+ @implementation DockWindow
+-{ const SkyLightAPI *sl; SLCid cid; int _level; id context; }
++{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; }
+ - (instancetype)initWithFrame:(CGRect)frame level:(int)level { return [self initWithFrame: frame level: level options: 0]; }
+ - (instancetype)initWithFrame:(CGRect)frame level:(int)level options:(int)options
+ {
+@@ -10,14 +9,12 @@
+ 	sl = SkyLightLoad(); if (getenv("DOCK_LOG")) NSLog(@"dock: skylight %p newwindow %p region %p", sl, sl ? sl->NewWindowWithOpaqueShapeAndContext : 0, sl ? sl->NewRegionWithRect : 0);
+ 	if (!sl || !sl->NewWindowWithOpaqueShapeAndContext || !sl->NewRegionWithRect) return nil;
+ 	cid = sl->MainConnectionID();
+-	/* the layer context first, then the window that carries it (the order of the real Dock: CAContext contextWithCGSConnection:options: -> SLSNewWindowWithOpaqueShapeAndContext), CAContext is a private class of QuartzCore */
+-	Class C = NSClassFromString(@"CAContext"); if (!C) return nil;
+-	context = ((id (*)(Class, SEL, int, id))objc_msgSend)(C, sel_registerName("contextWithCGSConnection:options:"), cid, @{});
+-	if (!context) return nil;
++	/* The pearOS SkyLight client exposes its window-backed pixel surface; the
++	 * upstream Dock still owns and draws the same QuartzCore layer trees. */
+ 	CFTypeRef region = NULL, opaque = NULL; CGRect local = CGRectMake(0, 0, frame.size.width, frame.size.height);
+ 	sl->NewRegionWithRect(&local, &region); sl->NewRegionWithRect(&local, &opaque);
+ 	uint64_t tags[1] = { 0 }; SLWid wid = 0;
+-	CGError e = sl->NewWindowWithOpaqueShapeAndContext(cid, 5 /* the real Dock passes type 5 (dtrace); 0 and 1 fail with error 1000, 2 makes a window without content */, region, opaque, options, tags, (float)frame.origin.x, (float)frame.origin.y, 0x40, &wid, (__bridge void *)context);
++	CGError e = sl->NewWindowWithOpaqueShapeAndContext(cid, 5 /* the real Dock passes type 5 (dtrace); 0 and 1 fail with error 1000, 2 makes a window without content */, region, opaque, options, tags, (float)frame.origin.x, (float)frame.origin.y, 0x40, &wid, NULL);
+ 	if (getenv("DOCK_LOG")) NSLog(@"dock: NewWindow cid %d error %d wid %u region %p", cid, e, wid, region);
+ 	if (region) CFRelease(region); if (opaque) CFRelease(opaque);
+ 	if (e != kCGErrorSuccess || !wid) return nil;
+@@ -42,14 +39,29 @@
+ /* level and order through a transaction, like the real Dock (SLSTransactionCreate, SetWindowLevel, OrderWindow, Commit) */
+ - (void)setRootLayer:(CALayer *)layer
+ {
+-	if (!context) return;
+-	((void (*)(id, SEL, id))objc_msgSend)(context, sel_registerName("setLayer:"), layer);          /* after the window exists, like the real Dock */
++	if (!layer || !sl || !sl->GetWindowBacking || !sl->FlushWindowBacking ||
++	    !_windowID) return;
++	uint8_t *pixels = NULL; int width = 0, height = 0; size_t stride = 0;
++	if (sl->GetWindowBacking(cid, _windowID, &pixels, &width, &height,
++	    &stride) != kCGErrorSuccess || !pixels) return;
++	CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++	CGContextRef context = colorSpace ? CGBitmapContextCreate(pixels, width,
++	    height, 8, stride, colorSpace,
++	    kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst) : NULL;
++	if (context) {
++		rootLayer = layer;
++		CGContextClearRect(context, CGRectMake(0, 0, width, height));
++		[layer renderInContext:context];
++		CGContextRelease(context);
++		sl->FlushWindowBacking(cid, _windowID);
++	}
++	if (colorSpace) CGColorSpaceRelease(colorSpace);
+ 	[CATransaction flush];
+ }
+-- (id)caContext { return context; }
++- (id)caContext { return nil; }
+ - (void)close
+ {
+-	if (context) { ((void (*)(id, SEL, id))objc_msgSend)(context, sel_registerName("setLayer:"), nil); [CATransaction flush]; ((void (*)(id, SEL))objc_msgSend)(context, sel_registerName("invalidate")); context = nil; }
++	rootLayer = nil;
+ 	if (sl && sl->ReleaseWindow && _windowID) sl->ReleaseWindow(cid, _windowID);
+ 	_windowID = 0;
+ }
+diff --git a/dock-cocoa/SkyLightAPI.h b/dock-cocoa/SkyLightAPI.h
+index ec9b48c..1daab11 100644
+--- a/dock-cocoa/SkyLightAPI.h
++++ b/dock-cocoa/SkyLightAPI.h
+@@ -10,6 +10,10 @@ typedef struct {
+ 	CGError (*NewRegionWithRect)(const CGRect *rect, CFTypeRef *region);                                                /* symbol CGSNewRegionWithRect (there is no SLS name: checked with dlsym on 26.7.2); prototype UNVERIFIED */
+ 	CGError (*NewWindowWithOpaqueShapeAndContext)(SLCid cid, int type, CFTypeRef region, CFTypeRef opaque, int options, uint64_t *tags,
+ 		float x, float y, int tagSize, SLWid *wid, void *context);                                                      /* argument order verified on the call site; semantics of type/options UNVERIFIED */
++	CGError (*SetWindowLayerContext)(SLCid cid, SLWid wid, uint32_t contextID);
++	CGError (*GetWindowBacking)(SLCid cid, SLWid wid, uint8_t **pixels,
++		int *width, int *height, size_t *stride);
++	CGError (*FlushWindowBacking)(SLCid cid, SLWid wid);
+ 	CGError (*SetWindowLevel)(SLCid cid, SLWid wid, int level);                                                         /* same shape as in our SkyLight/include/SkyLight.h */
+ 	CGError (*OrderWindow)(SLCid cid, SLWid wid, int mode, SLWid relativeTo);                                           /* UNVERIFIED prototype */
+ 	CGError (*ReleaseWindow)(SLCid cid, SLWid wid);                                                                     /* UNVERIFIED prototype */
+diff --git a/dock-cocoa/SkyLightAPI.m b/dock-cocoa/SkyLightAPI.m
+index d17e3c5..da5ffa6 100644
+--- a/dock-cocoa/SkyLightAPI.m
++++ b/dock-cocoa/SkyLightAPI.m
+@@ -11,6 +11,9 @@ const SkyLightAPI *SkyLightLoad(void)
+ 	api.MainConnectionID = dlsym(h, "SLSMainConnectionID");
+ 	api.NewRegionWithRect = dlsym(h, "CGSNewRegionWithRect");
+ 	api.NewWindowWithOpaqueShapeAndContext = dlsym(h, "SLSNewWindowWithOpaqueShapeAndContext");
++	api.SetWindowLayerContext = dlsym(h, "SLSSetWindowLayerContext");
++	api.GetWindowBacking = dlsym(h, "SLSGetWindowBacking");
++	api.FlushWindowBacking = dlsym(h, "SLSFlushWindowBacking");
+ 	api.SetWindowLevel = dlsym(h, "SLSSetWindowLevel");
+ 	api.OrderWindow = dlsym(h, "SLSOrderWindow");
+ 	api.ReleaseWindow = dlsym(h, "SLSReleaseWindow");
+diff --git a/finder-cocoa/FCListView.m b/finder-cocoa/FCListView.m
+index 75b1ae0..b538311 100644
+--- a/finder-cocoa/FCListView.m
++++ b/finder-cocoa/FCListView.m
+@@ -135,7 +135,7 @@ static NSString *ListText(FCEntry *e, NSString *k) { if ([k isEqualToString: @"k
+ 	NSTableCellView *cv = [table viewAtColumn: 0 row: r makeIfNecessary: NO]; NSRect ir = cv.imageView ? [table convertRect: cv.imageView.bounds fromView: cv.imageView] : NSMakeRect(NSMinX([table frameOfCellAtColumn: 0 row: r]) + 2, NSMinY([table rectOfRow: r]) + 2, 16, 16);
+ 	return NSIntersectsRect(ir, table.visibleRect) ? [table convertRect: ir toView: nil] : NSZeroRect;
+ }
+-- (NSImage *)quickLookImageForPath:(NSString *)p { return byPath[p]->icon; }
++- (NSImage *)quickLookImageForPath:(NSString *)p { return ((FCEntry *)byPath[p])->icon; }
+ - (void)selectAll { [table selectAll: nil]; }
+ - (void)deselectAll { [table deselectAll: nil]; }
+ - (void)beginRename
+diff --git a/finder-cocoa/FCSidebar.m b/finder-cocoa/FCSidebar.m
+index 1f97f5f..bb9b758 100644
+--- a/finder-cocoa/FCSidebar.m
++++ b/finder-cocoa/FCSidebar.m
+@@ -60,9 +60,10 @@ void FCSidebarSetShows(NSString *key, BOOL on)
+ /* The selected row of the sidebar is never emphasized: the Finder's sidebar shows a light (Dark: lighter grey) rounded pill with the normal text and glyph colours, also while the sidebar has the key focus.
+  * An emphasized row (the table is the first responder after a click) takes the accent material of the selection (a backdrop with a colorMonochrome filter, a softLight tint and a fill) with white text, which
+  * pearOS painted as a SOLID BLACK pill (the dark glyph on it was invisible): the glass e2e shots s07-documents and s23-tab.  The grey, unemphasized material is a fill with a plus-lighter layer. */
+-#if !__has_include(<AppKit/NSTableRowView.h>)
++#if !__has_include(<AppKit/NSTableRowView.h>) || defined(PEAROS_PUREDARWIN_OPEN_HEADERS)
+ @interface NSTableRowView : NSView      /* not in the open AppKit headers the Finder is built with: the class is AppKit's own, found at run time */
+ @property (getter=isEmphasized) BOOL emphasized;
++- (void)setEmphasized:(BOOL)emphasized;
+ @end
+ #endif
+ @interface FCSidebarRow : NSTableRowView
+diff --git a/finder-cocoa/compat/FCAppKit.h b/finder-cocoa/compat/FCAppKit.h
+index ca859f7..1604cee 100644
+--- a/finder-cocoa/compat/FCAppKit.h
++++ b/finder-cocoa/compat/FCAppKit.h
+@@ -93,6 +93,9 @@ extern NSString *const NSPasteboardURLReadingFileURLsOnlyKey;
+ @end
+ /* Foundation parts that the open Foundation headers lack */
+ extern NSString *const NSURLIsDirectoryKey, *const NSURLIsPackageKey;
++@interface NSString (FCFoundationFormatting)
++- (NSString *)stringByAppendingFormat:(NSString *)format, ...;
++@end
+ @interface NSString (FCFoundation) - (NSComparisonResult)localizedStandardCompare:(NSString *)s; - (BOOL)containsString:(NSString *)s; @end
+ #import <ImageIO/ImageIO.h>
+ extern const CFStringRef kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize;
+diff --git a/finder-cocoa/compat/FCChrome.h b/finder-cocoa/compat/FCChrome.h
+index f693218..1037582 100644
+--- a/finder-cocoa/compat/FCChrome.h
++++ b/finder-cocoa/compat/FCChrome.h
+@@ -4,6 +4,13 @@
+ #import <Foundation/Foundation.h>
+ #import <CoreGraphics/CoreGraphics.h>
+ 
++#if defined(PEAROS_PUREDARWIN_OPEN_HEADERS)
++/* PureDarwin's public AppKit declarations are not part of FC_OPEN_HEADERS. */
++typedef struct {
++	CGFloat top, left, bottom, right;
++} NSEdgeInsets;
++#endif
++
+ enum { NSWindowStyleMaskFullSizeContentView = 1 << 15 };
+ typedef NS_ENUM(NSInteger, NSWindowToolbarStyle) { NSWindowToolbarStyleAutomatic = 0, NSWindowToolbarStyleExpanded, NSWindowToolbarStylePreference, NSWindowToolbarStyleUnified, NSWindowToolbarStyleUnifiedCompact };
+ typedef NS_ENUM(NSInteger, NSWindowTitleVisibility) { NSWindowTitleVisible = 0, NSWindowTitleHidden = 1 };
+@@ -90,7 +97,9 @@ void NSRectFill(NSRect r);
+ @interface NSToolbarItem (FCChromeEnable) @end
+ @protocol FCChromeWindowDelegate <NSObject> @optional - (void)windowDidResize:(NSNotification *)n; - (void)windowDidEndLiveResize:(NSNotification *)n; @end
+ enum { NSLineBreakByTruncatingTail = 4 };
++#if !defined(PEAROS_PUREDARWIN_OPEN_HEADERS)
+ enum { NSDataReadingMappedIfSafe = 1 };
++#endif
+ @interface NSWorkspace (FCChromeOpenWith) - (NSURL *)URLForApplicationToOpenURL:(NSURL *)u; @end
+ @interface NSToolbar (FCChromeSelected) @property (copy) NSString *selectedItemIdentifier; @end
+ @interface NSWindow (FCChromeContentRect) - (NSRect)contentRectForFrameRect:(NSRect)f; @end
+diff --git a/finder-cocoa/compat/FCParity.h b/finder-cocoa/compat/FCParity.h
+index 68aba6e..a096666 100644
+--- a/finder-cocoa/compat/FCParity.h
++++ b/finder-cocoa/compat/FCParity.h
+@@ -15,7 +15,9 @@ typedef NS_ENUM(NSInteger, NSBoxType) { NSBoxPrimary = 0, NSBoxSeparator = 2 };
+ @interface NSColor (FCParityColor) + (NSColor *)colorWithSRGBRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a; - (NSColor *)colorUsingColorSpace:(id)cs; @property (readonly) CGFloat redComponent, greenComponent, blueComponent; @end
+ @interface NSColorSpace : NSObject + (NSColorSpace *)sRGBColorSpace; @end
+ enum { NSWindowStyleMaskUtilityWindow = 1 << 4 };
++#if !defined(PEAROS_PUREDARWIN_OPEN_HEADERS)
+ enum { NSCalendarUnitYear = 4, NSCalendarUnitMonth = 8, NSCalendarUnitDay = 16 };
++#endif
+ @interface NSCalendar (FCParityCal) - (NSDate *)startOfDayForDate:(NSDate *)d; @end
+ @interface NSString (FCParityDraw) - (void)drawInRect:(NSRect)r withAttributes:(NSDictionary *)a; @end
+ @interface NSURL (FCParityBookmark) + (NSURL *)URLByResolvingBookmarkData:(NSData *)d options:(NSUInteger)o relativeToURL:(NSURL *)r bookmarkDataIsStale:(BOOL *)st error:(NSError **)e; @end

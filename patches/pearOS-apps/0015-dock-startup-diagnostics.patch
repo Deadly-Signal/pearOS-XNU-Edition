@@ -1,0 +1,24 @@
+diff --git a/main.m b/main.m
+--- a/main.m
++++ b/main.m
+@@ -13,2 +13,3 @@
+ 		/* no AppKit: the real Dock does not link it (otool -L: Foundation, QuartzCore, SkyLight, CoreUI, IconServices, CoreServices ...); loading AppKit makes a process connect to pasteboard / runningboard / linkd */
++		if (getenv("DOCK_LOG")) NSLog(@"dock: startup begin");
+ 		[DockServices connectAll];
+@@ -14,1 +15,2 @@
+ 		[DockServices connectAll];
++		if (getenv("DOCK_LOG")) NSLog(@"dock: service connections ready");
+@@ -16,2 +18,3 @@
+-		(void)[[NSBundle mainBundle] localizedStringForKey: @"dock.options" value: @"Options" table: nil];
++		/* Labels are currently built in; defer bundle lookups until a translated UI needs them. */
++		if (getenv("DOCK_LOG")) NSLog(@"dock: built-in labels ready");
+ 		[DockPrefs seedDefaultsIfNeeded];
+@@ -17,1 +19,2 @@
+ 		[DockPrefs seedDefaultsIfNeeded];
++		if (getenv("DOCK_LOG")) NSLog(@"dock: preferences seeded");
+@@ -20,1 +24,2 @@
+ 		[DockServices checkInServer];
++		if (getenv("DOCK_LOG")) NSLog(@"dock: services checked in");
+@@ -22,1 +27,2 @@
+ 		DockController *dock = [DockController new]; [dock start]; (void)prefs;
++		if (getenv("DOCK_LOG")) NSLog(@"dock: controller started");

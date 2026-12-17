@@ -1,0 +1,7 @@
+diff --git a/DockController.m b/DockController.m
+--- a/DockController.m
++++ b/DockController.m
+@@ -36,1 +36,2 @@
+-	_model = [[DockModel alloc] initWithPrefs: _prefs displayBounds: _display];
++	_model = [[DockModel alloc] initWithPrefs: _prefs displayBounds: _display];
++	if (getenv("DOCK_LOG")) for (DockTile *t in _model.tiles) NSLog(@"dock: tile path=%@ center=%.0f,%.0f", t.path ?: @"", CGRectGetMidX(t.frame), CGRectGetMidY(t.frame));

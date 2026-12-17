@@ -26,12 +26,18 @@ scripts/fetch-puredarwin-userland.sh   # download; writes build/darwin-pd/store-
 scripts/stage-darwin-userland.sh       # install into the root image
 ```
 
-`fetch-puredarwin-userland.sh` needs a Nix with flakes and a PureDarwin checkout
-at `third_party/PureDarwin` (override with `PEAROS_PD_FLAKE`). Substitution is
-passed with `--option substituters` on the command line, because Nix ignores a
-`substituters` line in `nix.conf` for an untrusted user. A custom store
-(`PEAROS_NIX_STORE`) works and needs no root — but see the broken-symlink note
-under path 2 before using one for a from-source build.
+`fetch-puredarwin-userland.sh` needs a PureDarwin checkout at
+`third_party/PureDarwin` (override with `PEAROS_PD_FLAKE`). The project uses one
+machine-wide Nix store at `/nix/store`; do not set a custom `--store` or create
+per-project Nix stores. PureDarwin toolchain outputs contain absolute references
+to this canonical path, so separate stores leave dependencies dangling and waste
+disk space. `scripts/lib/nix-toolchain.sh` prefers the supported Nix CLI from the
+system profile, even when an older Nix is earlier on `PATH`. If no supported
+CLI is available, `scripts/setup-nix.sh` installs the official single-user
+client and enables flakes plus the PureDarwin cache in the user's Nix
+configuration. Nix setup can also be run explicitly. Substitution is passed with
+`--option substituters` on the command line, because Nix ignores a
+`substituters` line in `nix.conf` for an untrusted user.
 
 The script first probes `$PEAROS_PD_CACHE/nix-cache-info` (default
 `https://hydra.lab004.dev`) with a bounded timeout. On an upstream outage it
@@ -112,9 +118,8 @@ What did **not** work locally, and why CI is unaffected:
 - GNU and GitHub tarball mirrors are unreachable from the development host, so a
   dependency fetch timed out. Both caches have those tarballs, and CI has normal
   network access.
-- An untrusted Nix user cannot substitute fixed-output derivations, and a custom
-  `--store` leaves the cross-toolchain's absolute `/nix/store/...` symlinks
-  dangling. CI runs as root with the default store, so neither applies.
+- An untrusted Nix user cannot substitute fixed-output derivations. CI runs as
+  root with the standard store, so that restriction does not apply there.
 
 | Path in the image | What |
 | --- | --- |

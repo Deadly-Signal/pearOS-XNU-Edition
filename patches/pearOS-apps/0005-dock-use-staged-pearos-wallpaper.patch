@@ -1,0 +1,26 @@
+diff --git a/DockWallpaper.m b/DockWallpaper.m
+index 4b2450f..0f55978 100644
+--- a/DockWallpaper.m
++++ b/DockWallpaper.m
+@@ -2,5 +2,6 @@
+ #import <ImageIO/ImageIO.h>
+ #include <pwd.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ /* A coarse grid of the picture's colours, 64 cells wide, for the programs that colour themselves by what is behind them (the Control Center colours the text of the menu bar by the picture
+  * under the bar: the rule of the real menu bar is 30 rows under the bar < 194 = light text; measured on the Mac VM, the
+@@ -38,11 +39,14 @@ static CGImageRef PictureToShow(void)
+ 	CGImageRef img = NULL; NSString *chosen = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("DesktopPicture"), CFSTR("com.apple.finder")));
+ 	NSMutableArray *candidates = [NSMutableArray array]; if ([chosen isKindOfClass: [NSString class]] && chosen.length) [candidates addObject: chosen];
+ 	NSString *idx = [NSHomeDirectory() stringByAppendingPathComponent: @"Library/Application Support/com.apple.wallpaper/Store/Index.plist"]; NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile: idx];
+ 	NSDictionary *content = d[@"AllSpacesAndDisplays"][@"Linked"][@"Content"] ?: d[@"SystemDefault"][@"Linked"][@"Content"]; NSDictionary *choice = [content[@"Choices"] firstObject];
+ 	NSString *file = [[choice[@"Files"] firstObject] isKindOfClass: [NSDictionary class]] ? [choice[@"Files"] firstObject][@"relative"] : nil;      /* shape of a file entry: UNVERIFIED (none on this Mac) */
+ 	if (file.length) { NSURL *fu = [NSURL URLWithString: file]; [candidates addObject: fu ? [fu path] : file]; }
++	const char *configured = getenv("PEAROS_DESKTOP_WALLPAPER");
++	if (configured && configured[0]) [candidates addObject: @(configured)];
++	[candidates addObject: @"/Library/pearOS/Wallpapers/default.png"];
+ 	BOOL dark = [[[NSUserDefaults standardUserDefaults] stringForKey: @"AppleInterfaceStyle"] isEqualToString: @"Dark"];
+ 	[candidates addObject: [@"/System/Library/Desktop Pictures" stringByAppendingPathComponent: dark ? @"dark-mode.jpg" : @"light-mode.jpg"]]; [candidates addObject: @"/System/Library/Desktop Pictures/dark-mode.jpg"];
+ 	for (NSString *path in candidates) { CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath: path], NULL); if (src) { img = CGImageSourceCreateImageAtIndex(src, 0, NULL); CFRelease(src); } if (img) break; }
+ 	return img;
+ }

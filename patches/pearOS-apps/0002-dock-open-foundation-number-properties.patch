@@ -1,0 +1,20 @@
+diff --git a/DockServer.m b/DockServer.m
+index 8c33069..e0fb9ce 100644
+--- a/DockServer.m
++++ b/DockServer.m
+@@ -77,1 +77,1 @@
+-			mach_port_t client = clients[@(((uint64_t)psn[0] << 32) | psn[1])].unsignedIntValue;
++			mach_port_t client = [(NSNumber *)clients[@(((uint64_t)psn[0] << 32) | psn[1])] unsignedIntValue];
+@@ -87,1 +87,1 @@
+-				mach_port_t client = clients[@(((uint64_t)psn[0] << 32) | psn[1])].unsignedIntValue;
++				mach_port_t client = [(NSNumber *)clients[@(((uint64_t)psn[0] << 32) | psn[1])] unsignedIntValue];
+diff --git a/DockFullScreen.m b/DockFullScreen.m
+index 281c214..950112a 100644
+--- a/DockFullScreen.m
++++ b/DockFullScreen.m
+@@ -64,1 +64,1 @@
+-		sid = name ? spaceByName[name].unsignedLongLongValue : 0; if (!sid) sid = makeSpace(name ?: [NSString stringWithFormat: @"fs-%lld", (long long)wid], nil);
++		sid = name ? [(NSNumber *)spaceByName[name] unsignedLongLongValue] : 0; if (!sid) sid = makeSpace(name ?: [NSString stringWithFormat: @"fs-%lld", (long long)wid], nil);
+@@ -78,1 +78,1 @@
+-	case 7: { sid = uuid ? spaceByUUID[uuid].unsignedLongLongValue : 0; if (sid && fDestroy) { fDestroy(cid, sid); [windowsOfSpace removeObjectForKey: @(sid)]; } xpc_dictionary_set_bool(r, "success", true); break; }
++	case 7: { sid = uuid ? [(NSNumber *)spaceByUUID[uuid] unsignedLongLongValue] : 0; if (sid && fDestroy) { fDestroy(cid, sid); [windowsOfSpace removeObjectForKey: @(sid)]; } xpc_dictionary_set_bool(r, "success", true); break; }

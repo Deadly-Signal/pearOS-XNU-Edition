@@ -1,0 +1,153 @@
+--- a/CGContext.h
++++ b/CGContext.h
+@@ -18,3 +18,4 @@
+ #import <CoreGraphics/CGColor.h>
+ #import <CoreGraphics/CGPath.h>
++#import <CoreGraphics/CGGradient.h>
+ #import <CoreGraphics/CGPattern.h>
+@@ -193,1 +194,2 @@
+ COREGRAPHICS_EXPORT void CGContextSetShouldSmoothFonts(CGContextRef context, bool yesOrNo);
++COREGRAPHICS_EXPORT void CGContextSetAllowsFontSmoothing(CGContextRef context, bool allowsFontSmoothing);
+@@ -238,1 +239,3 @@
++COREGRAPHICS_EXPORT void CGContextDrawLinearGradient(CGContextRef context, CGGradientRef gradient, CGPoint startPoint, CGPoint endPoint, uint32_t options);
++COREGRAPHICS_EXPORT void CGContextDrawRadialGradient(CGContextRef context, CGGradientRef gradient, CGPoint startCenter, CGFloat startRadius, CGPoint endCenter, CGFloat endRadius, uint32_t options);
+ COREGRAPHICS_EXPORT void CGContextDrawShading(CGContextRef context, CGShadingRef shading);
+--- a/CGContext.m
++++ b/CGContext.m
+@@ -311,1 +311,4 @@
++void CGContextSetAllowsFontSmoothing(CGContextRef context, bool allowsFontSmoothing) {
++   O2ContextSetShouldSmoothFonts(context, allowsFontSmoothing);
++}
+ void CGContextSetLineWidth(CGContextRef context,float width) {
+--- a/CGGradient.m
++++ b/CGGradient.m
+@@ -1,8 +1,77 @@
+ #import <CoreFoundation/CFArray.h>
+ #import <CoreGraphics/CGGradient.h>
+ #import <CoreGraphics/CGColor.h>
++#import <CoreGraphics/CGContext.h>
++#import <Foundation/NSObject.h>
+ #import <Foundation/NSString.h>
++#import <Onyx2D/O2ColorSpace.h>
++#import <Onyx2D/O2Context.h>
++#import <Onyx2D/O2Function.h>
++#import <Onyx2D/O2Shading.h>
++#include <stdint.h>
++#include <stdlib.h>
++
++typedef struct {
++   size_t count, componentsPerStop;
++   CGFloat *locations, *components;
++} CGGradientStops;
++
++@interface O2PearGradient : NSObject {
++@public O2ColorSpaceRef colorSpace; O2FunctionRef function;
++}
++@end
++@implementation O2PearGradient
++- (void)dealloc {
++   O2FunctionRelease(function);
++   O2ColorSpaceRelease(colorSpace);
++   [super dealloc];
++}
++@end
++
++static void gradientEvaluate(void *info, const float *input, float *output) {
++   const CGGradientStops *s = info;
++   size_t right = 1;
++   while (right + 1 < s->count && input[0] > s->locations[right]) ++right;
++   size_t left = right - 1;
++   CGFloat span = s->locations[right] - s->locations[left];
++   CGFloat f = span > 0 ? (input[0] - s->locations[left]) / span : 1;
++   if (f < 0) f = 0; if (f > 1) f = 1;
++   for (size_t i = 0; i < s->componentsPerStop; ++i) {
++      CGFloat a = s->components[left * s->componentsPerStop + i];
++      CGFloat b = s->components[right * s->componentsPerStop + i];
++      output[i] = (float)(a + (b - a) * f);
++   }
++}
++
++static void gradientReleaseInfo(void *info) {
++   CGGradientStops *s = info;
++   free(s->locations); free(s->components); free(s);
++}
+ 
+ CGGradientRef CGGradientCreateWithColorComponents(CGColorSpaceRef colorSpace,const CGFloat components[],const CGFloat locations[],size_t count) {
+-   return NULL;
++   if (!colorSpace || !components || count < 2) return NULL;
++   size_t n = CGColorSpaceGetNumberOfComponents(colorSpace) + 1;
++   if (count > SIZE_MAX / n || count * n > SIZE_MAX / sizeof(CGFloat)) return NULL;
++   CGGradientStops *s = calloc(1, sizeof(*s));
++   if (!s) return NULL;
++   s->count = count; s->componentsPerStop = n;
++   s->locations = malloc(count * sizeof(*s->locations));
++   s->components = malloc(count * n * sizeof(*s->components));
++   if (!s->locations || !s->components) { gradientReleaseInfo(s); return NULL; }
++   for (size_t i = 0; i < count; ++i) {
++      s->locations[i] = locations ? locations[i] : (CGFloat)i / (count - 1);
++      if (s->locations[i] < 0 || s->locations[i] > 1 ||
++          (i && s->locations[i] < s->locations[i - 1])) {
++         gradientReleaseInfo(s); return NULL;
++      }
++   }
++   for (size_t i = 0; i < count * n; ++i) s->components[i] = components[i];
++   const O2Float domain[] = { 0, 1 };
++   O2FunctionCallbacks callbacks = { 0, gradientEvaluate, gradientReleaseInfo };
++   O2FunctionRef function = O2FunctionCreate(s, 1, domain, n, NULL, &callbacks);
++   if (!function) { gradientReleaseInfo(s); return NULL; }
++   O2PearGradient *g = [[O2PearGradient alloc] init];
++   if (!g) { O2FunctionRelease(function); return NULL; }
++   g->colorSpace = O2ColorSpaceRetain(colorSpace); g->function = function;
++   return (CGGradientRef)g;
+ }
+@@ -10,2 +79,3 @@
+ CGGradientRef CGGradientCreateWithColors(CGColorSpaceRef colorSpace,CFArrayRef colors,const CGFloat locations[]) {
++   if (colorSpace == NULL || colors == NULL || CFArrayGetCount(colors) < 2) return NULL;
+    CFIndex i,count=CFArrayGetCount(colors);
+@@ -24,1 +93,1 @@
+-      components[i*numberOfComponents+j]=components[j];
++      components[i*numberOfComponents+j]=copy[j];
+@@ -37,13 +106,35 @@
+ void CGGradientRelease(CGGradientRef self) {
+-   if(self==NULL)
+-    return;
+-   
+-   CFRelease(self);
++   if (self != NULL) CFRelease(self);
+ }
+ 
+ CGGradientRef CGGradientRetain(CGGradientRef self) {
+-   if(self==NULL)
+-    return NULL;
+-   
+-   return (CGGradientRef)CFRetain(self);
++   return self == NULL ? NULL : (CGGradientRef)CFRetain(self);
+ }
++
++static void drawGradient(CGContextRef context, CGGradientRef gradient,
++                         CGPoint start, CGFloat startRadius, CGPoint end,
++                         CGFloat endRadius, bool radial, uint32_t options) {
++   if (!context || !gradient) return;
++   O2PearGradient *g = (O2PearGradient *)gradient;
++   bool before = (options & kCGGradientDrawsBeforeStartLocation) != 0;
++   bool after = (options & kCGGradientDrawsAfterEndLocation) != 0;
++   O2ShadingRef shading = radial
++      ? O2ShadingCreateRadial(g->colorSpace, start, startRadius, end, endRadius,
++                              g->function, before, after)
++      : O2ShadingCreateAxial(g->colorSpace, start, end, g->function, before, after);
++   if (shading) { O2ContextDrawShading(context, shading); O2ShadingRelease(shading); }
++}
++
++void CGContextDrawLinearGradient(CGContextRef context, CGGradientRef gradient,
++                                 CGPoint startPoint, CGPoint endPoint,
++                                 uint32_t options) {
++   drawGradient(context, gradient, startPoint, 0, endPoint, 0, false, options);
++}
++
++void CGContextDrawRadialGradient(CGContextRef context, CGGradientRef gradient,
++                                 CGPoint startCenter, CGFloat startRadius,
++                                 CGPoint endCenter, CGFloat endRadius,
++                                 uint32_t options) {
++   drawGradient(context, gradient, startCenter, startRadius, endCenter, endRadius,
++                true, options);
++}

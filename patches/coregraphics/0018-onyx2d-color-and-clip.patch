@@ -1,0 +1,438 @@
+--- a/O2Color.h
++++ b/O2Color.h
+@@ -20,18 +20,18 @@
+ @interface O2Color : NSObject {
+     O2ColorSpaceRef _colorSpace;
+     unsigned _numberOfComponents;
+-    O2Float *_components;
++    CGFloat *_components;
+     O2Pattern *_pattern;
+ }
+ 
+ O2ColorRef O2ColorRetain(O2ColorRef self);
+ void O2ColorRelease(O2ColorRef self);
+ 
+-O2ColorRef O2ColorCreate(O2ColorSpaceRef colorSpace, const O2Float *components);
++O2ColorRef O2ColorCreate(O2ColorSpaceRef colorSpace, const CGFloat *components);
+ O2ColorRef O2ColorCreateGenericGray(O2Float gray, O2Float a);
+ O2ColorRef O2ColorCreateGenericRGB(O2Float r, O2Float g, O2Float b, O2Float a);
+ O2ColorRef O2ColorCreateGenericCMYK(O2Float c, O2Float m, O2Float y, O2Float k, O2Float a);
+-O2ColorRef O2ColorCreateWithPattern(O2ColorSpaceRef colorSpace, O2PatternRef pattern, const O2Float *components);
++O2ColorRef O2ColorCreateWithPattern(O2ColorSpaceRef colorSpace, O2PatternRef pattern, const CGFloat *components);
+ 
+ O2ColorRef O2ColorCreateCopy(O2ColorRef self);
+ O2ColorRef O2ColorCreateCopyWithAlpha(O2ColorRef self, O2Float a);
+@@ -40,12 +40,12 @@
+ 
+ O2ColorSpaceRef O2ColorGetColorSpace(O2ColorRef self);
+ size_t O2ColorGetNumberOfComponents(O2ColorRef self);
+-const O2Float *O2ColorGetComponents(O2ColorRef self);
++const CGFloat *O2ColorGetComponents(O2ColorRef self);
+ O2Float O2ColorGetAlpha(O2ColorRef self);
+ 
+ O2PatternRef O2ColorGetPattern(O2ColorRef self);
+ 
+-int O2ColorConvertComponentsToDeviceRGB(O2ColorSpaceRef inputSpace, const O2Float *input, O2Float *output);
++int O2ColorConvertComponentsToDeviceRGB(O2ColorSpaceRef inputSpace, const CGFloat *input, CGFloat *output);
+ O2ColorRef O2ColorConvertToDeviceRGB(O2ColorRef self);
+ 
+ @end
+--- a/O2Color.m
++++ b/O2Color.m
+@@ -11,26 +11,26 @@
+ 
+ @implementation O2Color
+ 
+--initWithColorSpace:(O2ColorSpaceRef)colorSpace pattern:(O2Pattern *)pattern components:(const O2Float *)components {
++-initWithColorSpace:(O2ColorSpaceRef)colorSpace pattern:(O2Pattern *)pattern components:(const CGFloat *)components {
+    int i;
+    
+    _colorSpace=[colorSpace retain];
+    _pattern=[pattern retain];
+    _numberOfComponents=O2ColorSpaceGetNumberOfComponents(_colorSpace)+1;
+-   _components=NSZoneMalloc([self zone],sizeof(O2Float)*_numberOfComponents);
++   _components=NSZoneMalloc([self zone],sizeof(CGFloat)*_numberOfComponents);
+    for(i=0;i<_numberOfComponents;i++)
+     _components[i]=components[i];
+     
+    return self;
+ }
+ 
+-O2ColorRef O2ColorInitWithColorSpace(O2ColorRef self,O2ColorSpaceRef colorSpace,const O2Float *components) {
++O2ColorRef O2ColorInitWithColorSpace(O2ColorRef self,O2ColorSpaceRef colorSpace,const CGFloat *components) {
+    int i;
+    
+    self->_colorSpace=[colorSpace retain];
+    self->_pattern=nil;
+    self->_numberOfComponents=O2ColorSpaceGetNumberOfComponents(self->_colorSpace)+1;
+-   self->_components=NSZoneMalloc([self zone],sizeof(O2Float)*self->_numberOfComponents);
++   self->_components=NSZoneMalloc([self zone],sizeof(CGFloat)*self->_numberOfComponents);
+    for(i=0;i<self->_numberOfComponents;i++)
+     self->_components[i]=components[i];
+     
+@@ -38,7 +38,7 @@
+ }
+ 
+ -initWithDeviceGray:(O2Float)gray alpha:(O2Float)alpha {
+-   O2Float components[2]={gray,alpha};
++   CGFloat components[2]={gray,alpha};
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceGray();
+    O2ColorInitWithColorSpace(self,colorSpace,components);
+    [colorSpace release];
+@@ -46,7 +46,7 @@
+ }
+ 
+ -initWithDeviceRed:(O2Float)red green:(O2Float)green blue:(O2Float)blue alpha:(O2Float)alpha {
+-   O2Float components[4]={red,green,blue,alpha};
++   CGFloat components[4]={red,green,blue,alpha};
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceRGB();
+    O2ColorInitWithColorSpace(self,colorSpace,components);
+    [colorSpace release];
+@@ -54,14 +54,14 @@
+ }
+ 
+ -initWithDeviceCyan:(O2Float)cyan magenta:(O2Float)magenta yellow:(O2Float)yellow black:(O2Float)black alpha:(O2Float)alpha {
+-   O2Float components[5]={cyan,magenta,yellow,black,alpha};
++   CGFloat components[5]={cyan,magenta,yellow,black,alpha};
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceCMYK();
+    O2ColorInitWithColorSpace(self,colorSpace,components);
+    [colorSpace release];
+    return self;
+ }
+ 
+-O2ColorRef O2ColorCreate(O2ColorSpaceRef colorSpace,const O2Float *components) {
++O2ColorRef O2ColorCreate(O2ColorSpaceRef colorSpace,const CGFloat *components) {
+    return O2ColorInitWithColorSpace([O2Color alloc],colorSpace,components);
+ }
+ 
+@@ -77,13 +77,13 @@
+    return [[O2Color alloc] initWithDeviceCyan:c magenta:m yellow:y black:k alpha:a];
+ }
+ 
+-O2ColorRef O2ColorCreateWithPattern(O2ColorSpaceRef colorSpace,O2PatternRef pattern,const O2Float *components) {
++O2ColorRef O2ColorCreateWithPattern(O2ColorSpaceRef colorSpace,O2PatternRef pattern,const CGFloat *components) {
+    return [[O2Color alloc] initWithColorSpace:colorSpace pattern:pattern components:components];
+ }
+ 
+ -init {
+    O2ColorSpaceRef gray=O2ColorSpaceCreateDeviceGray();
+-   O2Float       components[2]={0,1};
++   CGFloat       components[2]={0,1};
+    
+    O2ColorInitWithColorSpace(self,gray,components);
+    [gray release];
+@@ -103,22 +103,21 @@
+ 
+ O2ColorRef O2ColorCreateCopyWithAlpha(O2ColorRef self,O2Float alpha) {
+    int   i;
+-   O2Float components[self->_numberOfComponents];
++   CGFloat components[self->_numberOfComponents];
+ 
+    for(i=0;i<self->_numberOfComponents-1;i++)
+     components[i]=self->_components[i];
+    components[i]=alpha;
+       
+-   return O2ColorInitWithColorSpace([object_getClass(self) alloc],self->_colorSpace,components);
++   return O2ColorInitWithColorSpace([[self class] alloc],self->_colorSpace,components);
+ }
+ 
+ O2ColorRef O2ColorRetain(O2ColorRef self) {
+-   return (self!=NULL)?(O2ColorRef)CFRetain(self):NULL;
++   return [self retain];
+ }
+ 
+ void O2ColorRelease(O2ColorRef self) {
+-   if(self!=NULL)
+-    CFRelease(self);
++   [self release];
+ }
+ 
+ O2ColorSpaceRef O2ColorGetColorSpace(O2ColorRef self) {
+@@ -129,7 +128,7 @@
+    return self->_numberOfComponents;
+ }
+ 
+-const O2Float *O2ColorGetComponents(O2ColorRef self) {
++const CGFloat *O2ColorGetComponents(O2ColorRef self) {
+    return self->_components;
+ }
+ 
+@@ -153,7 +152,7 @@
+    return YES;
+ }
+ 
+-int O2ColorConvertComponentsToDeviceRGB(O2ColorSpaceRef inputSpace,const O2Float *components,O2Float *rgbComponents){
++int O2ColorConvertComponentsToDeviceRGB(O2ColorSpaceRef inputSpace,const CGFloat *components,CGFloat *rgbComponents){
+    O2ColorSpaceModel model=O2ColorSpaceGetModel(inputSpace);
+    
+    switch(model){
+@@ -250,8 +249,8 @@
+         // No need for a conversion
+         return O2ColorRetain(self);
+     }
+-   const O2Float   *components=O2ColorGetComponents(self);
+-   O2Float         rgbComponents[4];
++   const CGFloat   *components=O2ColorGetComponents(self);
++   CGFloat         rgbComponents[4];
+    
+    if(!O2ColorConvertComponentsToDeviceRGB(colorSpace,components,rgbComponents))
+     return NULL;
+--- a/O2Context.m
++++ b/O2Context.m
+@@ -753,7 +753,7 @@
+     return;
+ 
+    int   i,length=O2ColorSpaceGetNumberOfComponents(colorSpace);
+-   O2Float components[length+1];
++   CGFloat components[length+1];
+    
+    for(i=0;i<length;i++)
+     components[i]=0;
+@@ -771,7 +771,7 @@
+     return;
+ 
+    int   i,length=O2ColorSpaceGetNumberOfComponents(colorSpace);
+-   O2Float components[length+1];
++   CGFloat components[length+1];
+    
+    for(i=0;i<length;i++)
+     components[i]=0;
+@@ -784,7 +784,7 @@
+    O2ColorRelease(color);
+ }
+ 
+-void O2ContextSetStrokeColor(O2ContextRef self,const O2Float *components) {
++void O2ContextSetStrokeColor(O2ContextRef self,const CGFloat *components) {
+    if(self==nil)
+     return;
+ 
+@@ -808,7 +808,7 @@
+     return;
+ 
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceGray();
+-   O2Float         components[2]={gray,alpha};
++   CGFloat         components[2]={gray,alpha};
+    O2ColorRef color=O2ColorCreate(colorSpace,components);
+    
+    O2ContextSetStrokeColorWithColor(self,color);
+@@ -822,7 +822,7 @@
+     return;
+ 
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceRGB();
+-   O2Float         components[4]={r,g,b,alpha};
++   CGFloat         components[4]={r,g,b,alpha};
+    O2ColorRef color=O2ColorCreate(colorSpace,components);
+    
+    O2ContextSetStrokeColorWithColor(self,color);
+@@ -836,7 +836,7 @@
+     return;
+ 
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceCMYK();
+-   O2Float         components[5]={c,m,y,k,alpha};
++   CGFloat         components[5]={c,m,y,k,alpha};
+    O2ColorRef color=O2ColorCreate(colorSpace,components);
+    
+    O2ContextSetStrokeColorWithColor(self,color);
+@@ -845,7 +845,7 @@
+    O2ColorSpaceRelease(colorSpace);
+ }
+ 
+-void O2ContextSetFillColor(O2ContextRef self,const O2Float *components) {
++void O2ContextSetFillColor(O2ContextRef self,const CGFloat *components) {
+    if(self==nil)
+     return;
+ 
+@@ -869,7 +869,7 @@
+     return;
+ 
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceGray();
+-   O2Float         components[2]={gray,alpha};
++   CGFloat         components[2]={gray,alpha};
+    O2ColorRef color=O2ColorCreate(colorSpace,components);
+    
+    O2ContextSetFillColorWithColor(self,color);
+@@ -883,7 +883,7 @@
+     return;
+ 
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceRGB();
+-   O2Float         components[4]={r,g,b,alpha};
++   CGFloat         components[4]={r,g,b,alpha};
+    O2ColorRef color=O2ColorCreate(colorSpace,components);
+    
+    O2ContextSetFillColorWithColor(self,color);
+@@ -897,7 +897,7 @@
+     return;
+ 
+    O2ColorSpaceRef colorSpace=O2ColorSpaceCreateDeviceCMYK();
+-   O2Float         components[5]={c,m,y,k,alpha};
++   CGFloat         components[5]={c,m,y,k,alpha};
+    O2ColorRef color=O2ColorCreate(colorSpace,components);
+    
+    O2ContextSetFillColorWithColor(self,color);
+@@ -920,14 +920,14 @@
+    O2GStateSetPatternPhase(O2ContextCurrentGState(self),phase);
+ }
+ 
+-void O2ContextSetStrokePattern(O2ContextRef self,O2PatternRef pattern,const O2Float *components) {
++void O2ContextSetStrokePattern(O2ContextRef self,O2PatternRef pattern,const CGFloat *components) {
+    if(self==nil)
+     return;
+ 
+    [O2ContextCurrentGState(self) setStrokePattern:pattern components:components];
+ }
+ 
+-void O2ContextSetFillPattern(O2ContextRef self,O2PatternRef pattern,const O2Float *components) {
++void O2ContextSetFillPattern(O2ContextRef self,O2PatternRef pattern,const CGFloat *components) {
+    if(self==nil)
+     return;
+ 
+--- a/O2Context.h
++++ b/O2Context.h
+@@ -259,13 +259,13 @@
+ void O2ContextSetStrokeColorSpace(O2ContextRef self, O2ColorSpaceRef colorSpace);
+ void O2ContextSetFillColorSpace(O2ContextRef self, O2ColorSpaceRef colorSpace);
+ 
+-void O2ContextSetStrokeColor(O2ContextRef self, const O2Float *components);
++void O2ContextSetStrokeColor(O2ContextRef self, const CGFloat *components);
+ void O2ContextSetStrokeColorWithColor(O2ContextRef self, O2ColorRef color);
+ void O2ContextSetGrayStrokeColor(O2ContextRef self, O2Float gray, O2Float alpha);
+ void O2ContextSetRGBStrokeColor(O2ContextRef self, O2Float r, O2Float g, O2Float b, O2Float alpha);
+ void O2ContextSetCMYKStrokeColor(O2ContextRef self, O2Float c, O2Float m, O2Float y, O2Float k, O2Float alpha);
+ 
+-void O2ContextSetFillColor(O2ContextRef self, const O2Float *components);
++void O2ContextSetFillColor(O2ContextRef self, const CGFloat *components);
+ void O2ContextSetFillColorWithColor(O2ContextRef self, O2ColorRef color);
+ void O2ContextSetGrayFillColor(O2ContextRef self, O2Float gray, O2Float alpha);
+ void O2ContextSetRGBFillColor(O2ContextRef self, O2Float r, O2Float g, O2Float b, O2Float alpha);
+@@ -276,8 +276,8 @@
+ void O2ContextSetAlpha(O2ContextRef self, O2Float alpha);
+ 
+ void O2ContextSetPatternPhase(O2ContextRef self, O2Size phase);
+-void O2ContextSetStrokePattern(O2ContextRef self, O2PatternRef pattern, const O2Float *components);
+-void O2ContextSetFillPattern(O2ContextRef self, O2PatternRef pattern, const O2Float *components);
++void O2ContextSetStrokePattern(O2ContextRef self, O2PatternRef pattern, const CGFloat *components);
++void O2ContextSetFillPattern(O2ContextRef self, O2PatternRef pattern, const CGFloat *components);
+ 
+ void O2ContextSetTextMatrix(O2ContextRef self, O2AffineTransform matrix);
+ 
+--- a/O2GraphicsState.m
++++ b/O2GraphicsState.m
+@@ -14,6 +14,8 @@
+ #import <Onyx2D/O2MutablePath.h>
+ #import <Onyx2D/O2Font.h>
+ #import <Onyx2D/O2ClipState.h>
++#import <Onyx2D/O2ClipPhase.h>
++#import <Onyx2D/O2Path.h>
+ #import <Foundation/NSArray.h>
+ #import <Onyx2D/O2Exceptions.h>
+ #import <Onyx2D/O2Surface.h>
+@@ -112,9 +114,51 @@
+    return self->_userSpaceTransform;
+ }
+ 
++// the box around a rect's four corners after the transform
++static O2Rect O2GStateTransformRectBounds(O2Rect rect,O2AffineTransform xform) {
++   O2Point corners[4]={
++    rect.origin,
++    O2PointMake(rect.origin.x+rect.size.width,rect.origin.y),
++    O2PointMake(rect.origin.x,rect.origin.y+rect.size.height),
++    O2PointMake(rect.origin.x+rect.size.width,rect.origin.y+rect.size.height),
++   };
++   O2Float minX,minY,maxX,maxY;
++   int i;
++
++   for(i=0;i<4;i++){
++    O2Point p=O2PointApplyAffineTransform(corners[i],xform);
++
++    if(i==0 || p.x<minX)
++     minX=p.x;
++    if(i==0 || p.y<minY)
++     minY=p.y;
++    if(i==0 || p.x>maxX)
++     maxX=p.x;
++    if(i==0 || p.y>maxY)
++     maxY=p.y;
++   }
++   return O2RectMake(minX,minY,maxX-minX,maxY-minY);
++}
++
++// the clip paths are kept in device space, so their boxes are intersected there and mapped back to user space
+ -(O2Rect)clipBoundingBox {
+-   O2UnimplementedMethod();
+-   return O2RectZero;
++   NSArray *phases=[_clipState clipPhases];
++   BOOL     bounded=NO;
++   O2Rect   box=O2RectZero;
++
++   for(O2ClipPhase *phase in phases){
++    O2Rect phaseBox;
++
++    if(O2ClipPhasePhaseType(phase)==O2ClipPhaseMask)
++     continue;
++    phaseBox=O2PathGetBoundingBox(O2ClipPhaseObject(phase));
++    box=bounded ? O2RectIntersection(box,phaseBox) : phaseBox;
++    bounded=YES;
++   }
++   // no clip yet, a box large enough for any device like the context's whole area
++   if(!bounded)
++    return O2RectMake(-1.0e9,-1.0e9,2.0e9,2.0e9);
++   return O2GStateTransformRectBounds(box,O2AffineTransformInvert(_deviceSpaceTransform));
+ }
+ 
+ -(O2InterpolationQuality)interpolationQuality {
+@@ -138,13 +182,11 @@
+ }
+ 
+ -(O2Rect)convertRectToDeviceSpace:(O2Rect)rect {
+-   O2UnimplementedMethod();
+-   return O2RectZero;
++   return O2GStateTransformRectBounds(rect,_deviceSpaceTransform);
+ }
+ 
+ -(O2Rect)convertRectToUserSpace:(O2Rect)rect {
+-   O2UnimplementedMethod();
+-   return O2RectZero;
++   return O2GStateTransformRectBounds(rect,O2AffineTransformInvert(_deviceSpaceTransform));
+ }
+ 
+ void O2GStateSetDeviceSpaceCTM(O2GState *self,O2AffineTransform transform){
+@@ -425,1 +467,1 @@
+-   float         components[4]={0,0,0,1.0/3.0};
++   CGFloat       components[4]={0,0,0,1.0/3.0};
+    [self setShadowOffset:offset blur:blur color:color];
+--- a/O2Context_builtin.m
++++ b/O2Context_builtin.m
+@@ -276 +276 @@
+-    const float *components=O2ColorGetComponents(color);
++    const CGFloat *components=O2ColorGetComponents(color);
+--- a/O2Surface.m
++++ b/O2Surface.m
+@@ -723,7 +723,7 @@
+ 
+ static O2argb32f argbFromColor(O2ColorRef color){   
+    size_t    count=O2ColorGetNumberOfComponents(color);
+-   const float *components=O2ColorGetComponents(color);
++   const CGFloat *components=O2ColorGetComponents(color);
+ 
+    if(count==2)
+     return O2argb32fInit(components[0],components[0],components[0],components[1]);
+--- a/O2PDFContext.m
++++ b/O2PDFContext.m
+@@ -365,7 +365,7 @@
+   O2GState *gState=O2ContextCurrentGState(self);
+ 
+   {
+-  const float *components=O2ColorGetComponents(gState->_strokeColor);
++  const CGFloat *components=O2ColorGetComponents(gState->_strokeColor);
+ 
+    switch([O2ColorGetColorSpace(gState->_strokeColor) type]){
+ 
+@@ -388,7 +388,7 @@
+   }
+ 
+   {
+-   const float *components=O2ColorGetComponents(gState->_fillColor);
++   const CGFloat *components=O2ColorGetComponents(gState->_fillColor);
+ 
+    switch([O2ColorGetColorSpace(gState->_fillColor) type]){
+ 

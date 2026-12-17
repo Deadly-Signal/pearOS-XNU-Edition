@@ -1,0 +1,30 @@
+diff --git a/decompiled/src/NSMenu.h b/decompiled/src/NSMenu.h
+--- a/decompiled/src/NSMenu.h
++++ b/decompiled/src/NSMenu.h
+@@ -18,1 +18,4 @@
+ - (instancetype)initWithTitle:(NSString *)title;
++- (BOOL)autoenablesItems;
++- (void)setAutoenablesItems:(BOOL)flag;
++
+diff --git a/decompiled/src/NSMenu.m b/decompiled/src/NSMenu.m
+--- a/decompiled/src/NSMenu.m
++++ b/decompiled/src/NSMenu.m
+@@ -10,4 +10,5 @@
+ @implementation NSMenu {
+     NSString *_title;                      /* 0x10 */
+     NSMutableArray<NSMenuItem *> *_items;   /* 0x18 */
++    BOOL _autoenablesItems;
+ }
+@@ -19,4 +20,5 @@
+     if (self) {
+         _title = [title copy] ?: @"";
+         _items = [NSMutableArray array];
++        _autoenablesItems = YES;
+     }
+@@ -35,2 +37,6 @@
+ }
+ 
++/* NSMenu defaults to automatic validation; callers may disable it. */
++- (BOOL)autoenablesItems { return _autoenablesItems; }
++- (void)setAutoenablesItems:(BOOL)flag { _autoenablesItems = flag; }
++

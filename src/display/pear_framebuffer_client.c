@@ -37,6 +37,33 @@ query_info(PearFBClient *client, PearFBClientInfo *info)
 	return kPearFBClientSuccess;
 }
 
+int32_t
+pear_fb_client_get_info(PearFBClientInfo *info)
+{
+	if (!info) {
+		return -1;
+	}
+	*info = (PearFBClientInfo){0};
+
+	PearIOService service = IOServiceGetMatchingService(0,
+	    IOServiceMatching("PearFramebuffer"));
+	if (!service) {
+		return -1;
+	}
+
+	PearIOConnect connection = 0;
+	int32_t result = IOServiceOpen(service, mach_task_self_, 0, &connection);
+	(void)IOObjectRelease(service);
+	if (result != kPearFBClientSuccess) {
+		return result;
+	}
+
+	PearFBClient client = {.connection = connection};
+	result = query_info(&client, info);
+	(void)IOServiceClose(connection);
+	return result;
+}
+
 static int32_t
 unmap_scanout(PearFBClient *client)
 {
@@ -192,6 +219,16 @@ pear_fb_client_set_mode(PearFBClient *client, uint32_t width,
 		result = map_scanout(client);
 	}
 	return result;
+}
+
+int32_t
+pear_fb_client_acquire_display(PearFBClient *client)
+{
+	if (!client || !client->connection || !client->pixels) {
+		return -1;
+	}
+	return IOConnectCallStructMethod(client->connection,
+	    kPearFBUserClientAcquireDisplay, NULL, 0, NULL, NULL);
 }
 
 int32_t

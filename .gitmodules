@@ -2,3 +2,34 @@
 	path = xnu
 	url = git@github.com:Deadly-Signal/xnu.git
 	branch = pearos
+[submodule "third_party/pearOS-WindowServer"]
+	path = third_party/pearOS-WindowServer
+	url = https://github.com/pearOS-bsd/WindowServer.git
+[submodule "third_party/pearOS-SkyLight"]
+	path = third_party/pearOS-SkyLight
+	url = https://github.com/pearOS-bsd/SkyLight.git
+[submodule "third_party/PureDarwin"]
+	path = third_party/PureDarwin
+	url = https://github.com/PureDarwin/PureDarwin.git
+[submodule "third_party/pearOS-AppKit"]
+	path = third_party/pearOS-AppKit
+	url = https://github.com/pearOS-bsd/AppKit.git
+[submodule "third_party/pearOS-QuartzCore"]
+	path = third_party/pearOS-QuartzCore
+	url = https://github.com/pearOS-bsd/QuartzCore.git
+[submodule "third_party/pearOS-CoreGraphics"]
+	path = third_party/pearOS-CoreGraphics
+	url = https://github.com/pearOS-bsd/CoreGraphics.git
+[submodule "third_party/pearOS-CoreUI"]
+	path = third_party/pearOS-CoreUI
+	url = https://github.com/pearOS-bsd/CoreUI.git
+[submodule "third_party/pearOS-apps"]
+	path = third_party/pearOS-apps
+	url = https://github.com/pearOS-bsd/apps.git
+	branch = main
+[submodule "third_party/pearOS-IconServices"]
+	path = third_party/pearOS-IconServices
+	url = https://github.com/pearOS-bsd/IconServices.git
+[submodule "third_party/pearOS-LaunchServices"]
+	path = third_party/pearOS-LaunchServices
+	url = https://github.com/pearOS-bsd/LaunchServices.git

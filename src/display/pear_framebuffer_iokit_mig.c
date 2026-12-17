@@ -21,6 +21,8 @@ extern PearMachPort mach_task_self_;
 
 static const char kPearFramebufferMatching[] =
     "<dict><key>IOProviderClass</key><string>PearFramebuffer</string></dict>";
+static const char kPearHIDServiceMatching[] =
+    "<dict><key>IOProviderClass</key><string>PearHIDService</string></dict>";
 
 static int32_t
 copy_main_port(PearMachPort requestedPort, PearMachPort *mainPort)
@@ -71,11 +73,17 @@ IOServiceGetMatchingService(PearMachPort masterPort, void *matching)
 void *
 IOServiceMatching(const char *name)
 {
-	/* This client intentionally exposes only the one display service it uses. */
-	if (!name || strcmp(name, "PearFramebuffer") != 0) {
+	/* Keep matching narrow: these are the two project-owned user clients. */
+	if (!name) {
 		return NULL;
 	}
-	return (void *)kPearFramebufferMatching;
+	if (strcmp(name, "PearFramebuffer") == 0) {
+		return (void *)kPearFramebufferMatching;
+	}
+	if (strcmp(name, "PearHIDService") == 0) {
+		return (void *)kPearHIDServiceMatching;
+	}
+	return NULL;
 }
 
 int32_t

@@ -101,6 +101,11 @@ ROOTFS_DIRS=(
     usr/sbin
     var
     var/log
+    var/root
+    var/root/Library
+    var/root/Library/Caches
+    var/root/Library/Preferences
+    var/empty
 )
 
 populate_with_debugfs() {
@@ -118,7 +123,9 @@ populate_with_debugfs() {
         done
         echo "cd /"
         # Darwin's /tmp is world-writable.
-        echo "sif /tmp mode 01777"
+        # debugfs's `sif mode` replaces the full inode mode, including the
+        # directory type bits. Keep S_IFDIR as well as sticky/world-writable.
+        echo "sif /tmp mode 041777"
     } | debugfs -w -f - "$IMAGE" >/dev/null 2>&1 || true
 }
 
@@ -153,11 +160,39 @@ install_binaries() {
     } | debugfs -w -f - "$IMAGE" >/dev/null 2>&1 || true
 }
 
+install_system_accounts() {
+    local dest src leaf entry
+    local entries=(
+        "/etc/passwd:$ROOT/scripts/lib/pearos-passwd"
+        "/etc/group:$ROOT/scripts/lib/pearos-group"
+    )
+    {
+        for entry in "${entries[@]}"; do
+            dest=${entry%%:*}
+            src=${entry#*:}
+            [ -f "$src" ] || continue
+            leaf=${dest##*/}
+            echo "cd /"
+            echo "cd /etc"
+            echo "rm $leaf"
+            echo "write $src $leaf"
+            echo "cd /etc"
+            echo "sif $leaf mode 0100644"
+        done
+    } | debugfs -w -f - "$IMAGE" >/dev/null 2>&1 || true
+}
+
 USERLAND_BIN=${USERLAND_BIN:-$ROOT/build/userspace/bin}
 
 if command -v debugfs >/dev/null 2>&1; then
     populate_with_debugfs
+    if ! debugfs -R 'stat /tmp' "$IMAGE" 2>/dev/null |
+        grep -q 'Type: directory'; then
+        echo "build-rootfs.sh: /tmp was not created as a directory" >&2
+        exit 1
+    fi
     echo "   (populated directories with debugfs)"
+    install_system_accounts
 else
     echo "   (debugfs not found; the image has no directories)"
 fi

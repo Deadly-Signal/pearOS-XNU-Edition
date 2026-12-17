@@ -1,0 +1,6 @@
+diff --git a/DockInput.m b/DockInput.m
+--- a/DockInput.m
++++ b/DockInput.m
+@@ -29,1 +29,1 @@
+-	CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, tap, 0); CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes); CFRelease(src); CGEventTapEnable(tap, true);
++	CFRunLoopSourceRef src = CGEventTapCreateRunLoopSource(NULL, tap, 0); if (!src) { NSLog(@"dock: event tap has no run-loop source"); CFRelease(tap); tap = NULL; return self; } CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes); CFRelease(src); CGEventTapEnable(tap, true);

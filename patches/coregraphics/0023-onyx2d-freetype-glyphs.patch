@@ -1,0 +1,141 @@
+--- a/O2Font_ttf.m
++++ b/O2Font_ttf.m
+@@ -1,2 +1,3 @@
+ #import <Onyx2D/O2Font_ttf.h>
++#import <Onyx2D/O2Font_freetype.h>
+ #import <Onyx2D/O2TTFDecoder.h>
+@@ -23,3 +24,4 @@
+ O2FontRef O2FontCreateWithDataProvider_platform(O2DataProviderRef provider) {
+-   return nil;
++   // CoreText supplies the matched font file; retain it for the FT memory face.
++   return provider ? [[O2Font_freetype alloc] initWithDataProvider:provider] : nil;
+ }
+--- a/O2Font.h
++++ b/O2Font.h
+@@ -85,2 +85,4 @@
+ O2FontRef O2FontCreateWithDataProvider(O2DataProviderRef provider);
++NSString *O2FontGetRequestedName(O2FontRef self);
++void O2FontGetGlyphsForUnicode(O2FontRef self, const uint16_t *codes, O2Glyph *glyphs, size_t count);
+ O2FontRef O2FontRetain(O2FontRef self);
+--- a/O2Font_freetype.m
++++ b/O2Font_freetype.m
+@@ -29,1 +29,4 @@
+-   int error=FT_New_Memory_Face(freeTypeLibrary,bytes,length,0,&_face);
++   // Filename providers expose a path rather than a resident byte buffer.
++   int error = bytes ? FT_New_Memory_Face(freeTypeLibrary, bytes, length, 0, &_face)
++                     : FT_New_Face(freeTypeLibrary, [[provider path] fileSystemRepresentation], 0, &_face);
++   if (!error && _face->family_name) _name = [[NSString alloc] initWithUTF8String:_face->family_name];
+@@ -55,3 +58,6 @@
+    else {
+-    NSLog(@"encoding=%c %c %c %c",_face->charmaps[i]->encoding>>24,_face->charmaps[i]->encoding>>16,_face->charmaps[i]->encoding>>8,_face->charmaps[i]->encoding);
++    if(!numberOfCharMaps){
++     [self release];
++     return nil;
++    }
+     _ftEncoding=_face->charmaps[0]->encoding;
+@@ -92,4 +98,20 @@
+    return self->_face;
+ }
++
++// PureDarwin CoreText uses these entry points for provider-backed fonts.
++NSString *O2FontGetRequestedName(O2FontRef font) {
++   if (![font isKindOfClass:[O2Font_freetype class]]) return nil;
++   const char *name = FT_Get_Postscript_Name(O2FontFreeTypeFace((O2Font_freetype *)font));
++   return name ? [NSString stringWithUTF8String:name] : nil;
++}
++
++void O2FontGetGlyphsForUnicode(O2FontRef font, const uint16_t *codes, O2Glyph *glyphs, size_t count) {
++   FT_Face face = [font isKindOfClass:[O2Font_freetype class]]
++       ? O2FontFreeTypeFace((O2Font_freetype *)font) : NULL;
++   @synchronized (font) {
++      for (size_t i = 0; i < count; ++i)
++         glyphs[i] = face ? FT_Get_Char_Index(face, codes[i]) : 0;
++   }
++}
+ 
+ -(void)fetchAdvances {
+--- a/O2Context_builtin.m
++++ b/O2Context_builtin.m
+@@ -25,2 +25,4 @@
+ #import <Onyx2D/O2MutablePath.h>
++#import <Onyx2D/O2Font_freetype.h>
++#include FT_OUTLINE_H
+ #import <Onyx2D/O2Image.h>
+@@ -343,11 +345,69 @@
++// Build a separate run path: text must not consume the caller's current path.
++typedef struct {
++   O2MutablePathRef path;
++   O2AffineTransform transform;
++} O2GlyphOutline;
++
++static int glyphMove(const FT_Vector *p, void *data) {
++   O2GlyphOutline *o = data;
++   if (!O2PathIsEmpty(o->path)) O2PathCloseSubpath(o->path);
++   O2PathMoveToPoint(o->path, &o->transform, p->x, p->y);
++   return 0;
++}
++
++static int glyphLine(const FT_Vector *p, void *data) {
++   O2GlyphOutline *o = data;
++   O2PathAddLineToPoint(o->path, &o->transform, p->x, p->y);
++   return 0;
++}
++
++static int glyphQuad(const FT_Vector *c, const FT_Vector *p, void *data) {
++   O2GlyphOutline *o = data;
++   O2PathAddQuadCurveToPoint(o->path, &o->transform, c->x, c->y, p->x, p->y);
++   return 0;
++}
++
++static int glyphCubic(const FT_Vector *a, const FT_Vector *b, const FT_Vector *p, void *data) {
++   O2GlyphOutline *o = data;
++   O2PathAddCurveToPoint(o->path, &o->transform, a->x, a->y, b->x, b->y, p->x, p->y);
++   return 0;
++}
++
+ -(void)showGlyphs:(const O2Glyph *)glyphs advances:(const O2Size *)advances count:(unsigned)count {
+-#if 0
+-   O2FontRef font=O2ContextCurrentGState(self)->_font;
+-   int i;
+-   
+-   for(i=0;i<count;i++){
+-    O2Glyph    glyph=glyphs[i];
+-    O2ImageRef stencil;
++   O2GState *state = O2ContextCurrentGState(self);
++   O2FontRef font = O2GStateFont(state);
++   if (!count || ![font isKindOfClass:[O2Font_freetype class]]) return;
++   FT_Face face = O2FontFreeTypeFace((O2Font_freetype *)font);
++   if (!face || !face->units_per_EM) return;
++
++   static const FT_Outline_Funcs callbacks = {glyphMove, glyphLine, glyphQuad, glyphCubic, 0, 0};
++   O2Float scale = O2GStatePointSize(state) / face->units_per_EM;
++   O2GlyphOutline outline = { .path = O2PathCreateMutable() };
++   // The face owns one mutable glyph slot. Read it before loading the next glyph.
++   @synchronized (font) {
++      for (unsigned i = 0; i < count; ++i) {
++         O2Size advance = advances ? advances[i] : O2SizeMake(0, 0);
++         if (!FT_Load_Glyph(face, glyphs[i], FT_LOAD_NO_SCALE | FT_LOAD_IGNORE_TRANSFORM)) {
++            if (!advances) advance.width = face->glyph->advance.x * scale;
++            if (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
++               O2AffineTransform text = O2AffineTransformScale(_textMatrix, scale, scale);
++               outline.transform = O2AffineTransformConcat(text, state->_userSpaceTransform);
++               FT_Outline_Decompose(&face->glyph->outline, &callbacks, &outline);
++            }
++         }
++         O2ContextConcatAdvancesToTextMatrix(self, &advance, 1);
++      }
++   }
++   if (!O2PathIsEmpty(outline.path)) {
++      O2PathCloseSubpath(outline.path);
++      O2MutablePathRef saved = _path;
++      _path = outline.path;
++      switch (state->_textDrawingMode) {
++         case kO2TextFill: case kO2TextFillClip: [self drawPath:kO2PathFill]; break;
++         case kO2TextStroke: case kO2TextStrokeClip: [self drawPath:kO2PathStroke]; break;
++         case kO2TextFillStroke: case kO2TextFillStrokeClip: [self drawPath:kO2PathFillStroke]; break;
++      }
++      _path = saved;
+    }
+-#endif
++   O2PathRelease(outline.path);
+ }

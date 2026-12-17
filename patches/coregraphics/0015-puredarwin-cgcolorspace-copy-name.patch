@@ -1,0 +1,16 @@
+--- a/CGColorSpace.h
++++ b/CGColorSpace.h
+@@ -40,3 +40,4 @@
+ COREGRAPHICS_EXPORT CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef name);
+ COREGRAPHICS_EXPORT CFStringRef CGColorSpaceGetName(CGColorSpaceRef space);
++COREGRAPHICS_EXPORT CFStringRef CGColorSpaceCopyName(CGColorSpaceRef space);
+ COREGRAPHICS_EXPORT const CFStringRef kCGColorSpaceGenericGray;
+--- a/CGColorSpace.m
++++ b/CGColorSpace.m
+@@ -97,1 +97,6 @@
++CFStringRef CGColorSpaceCopyName(CGColorSpaceRef space)
++{
++   CFStringRef name = CGColorSpaceGetName(space);
++   return name == NULL ? NULL : (CFStringRef)CFRetain(name);
++}
+ CGColorSpaceRef CGColorSpaceCreatePattern(CGColorSpaceRef baseSpace) {

@@ -1,0 +1,46 @@
+--- a/CGGeometry.h
++++ b/CGGeometry.h
+@@ -9,24 +9,11 @@
+ #import <CoreGraphics/CoreGraphicsExport.h>
+ #import <CoreFoundation/CFBase.h>
++#import <CoreFoundation/CFCGTypes.h>
+ #include <stdbool.h>
+ #include <math.h>
+ 
+-typedef float CGFloat;
+-#define CGFLOAT_MIN FLT_MIN
+-#define CGFLOAT_MAX FLT_MAX
+-#define CGFLOAT_SCAN "%g"
+-
+-typedef struct CGPoint {
+-    CGFloat x;
+-    CGFloat y;
+-} CGPoint;
+-
+-typedef struct CGSize {
+-    CGFloat width;
+-    CGFloat height;
+-} CGSize;
+-
+-typedef struct CGRect {
+-    CGPoint origin;
+-    CGSize size;
+-} CGRect;
++#if CGFLOAT_IS_DOUBLE
++#define CGFLOAT_SCAN "%lf"
++#else
++#define CGFLOAT_SCAN "%f"
++#endif
+--- a/CGAffineTransform.h
++++ b/CGAffineTransform.h
+@@ -13,8 +13,0 @@
+-typedef struct {
+-    CGFloat a;
+-    CGFloat b;
+-    CGFloat c;
+-    CGFloat d;
+-    CGFloat tx;
+-    CGFloat ty;
+-} CGAffineTransform;
+-
+ COREGRAPHICS_EXPORT const CGAffineTransform CGAffineTransformIdentity;

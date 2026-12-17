@@ -71,6 +71,7 @@ CFLAGS=(
     -include stdint.h
     -I"$ROOT/src/include"
     -I"$ROOT/src/display"
+    -I"$ROOT/xnu/EXTERNAL_HEADERS"
     -I"$ROOT/src/display/compat"
     -I"$OBJ"
     -I"$FAKEROOT/usr/include"
@@ -82,6 +83,7 @@ CFLAGS=(
 
 for source in \
     "$ROOT/src/display/pear_framebuffer_client.c" \
+    "$ROOT/src/display/pear_hid_client.c" \
     "$ROOT/src/display/pear_framebuffer_iokit_mig.c" \
     "$ROOT/src/display/pear_framebuffer_test.c" \
     "$OBJ/deviceUser.c"; do
@@ -93,6 +95,7 @@ done
 echo "==> archive libpearframebuffer.a"
 "$LIBTOOL" -static -o "$LIB" \
     "$OBJ/pear_framebuffer_client.o" \
+    "$OBJ/pear_hid_client.o" \
     "$OBJ/pear_framebuffer_iokit_mig.o" "$OBJ/deviceUser.o"
 
 echo "==> link pear-framebuffer-test"
