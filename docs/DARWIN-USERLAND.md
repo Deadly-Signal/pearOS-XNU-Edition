@@ -38,6 +38,9 @@ client and enables flakes plus the PureDarwin cache in the user's Nix
 configuration. Nix setup can also be run explicitly. Substitution is passed with
 `--option substituters` on the command line, because Nix ignores a
 `substituters` line in `nix.conf` for an untrusted user.
+Nix also needs PureDarwin's full Git history to compute the flake's `revCount`.
+If the submodule was initialized with `--depth 1`, run
+`git -C third_party/PureDarwin fetch --unshallow` before fetching the runtime.
 
 The script first probes `$PEAROS_PD_CACHE/nix-cache-info` (default
 `https://hydra.lab004.dev`) with a bounded timeout. On an upstream outage it
@@ -52,8 +55,10 @@ the cache is available again, the normal Darwin userland stage resumes.
 PureDarwin revision pinned by this repository's submodule, checks the outputs
 are x86_64 Mach-O, packages them as `darwin-userland-x86_64.tar.gz` and uploads
 it as a GitHub Actions artifact. The ISO and source-build workflows both use
-that gitlink, so their PureDarwin package sets cannot drift independently. The
-source workflow does not publish releases automatically.
+that gitlink, so their PureDarwin package sets cannot drift independently. Both
+clone the pinned revision with full history because Nix needs PureDarwin's
+`revCount` during flake evaluation; the source workflow does not publish
+releases automatically.
 Then:
 
 ```sh

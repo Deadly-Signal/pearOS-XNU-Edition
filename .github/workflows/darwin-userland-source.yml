@@ -78,6 +78,11 @@ jobs:
             "https://github.com/PureDarwin/PureDarwin" third_party/PureDarwin
           git -C third_party/PureDarwin -c advice.detachedHead=false \
             checkout --detach "$PUREDARWIN_REV"
+          PUREDARWIN_SHALLOW=$(git -C third_party/PureDarwin rev-parse --is-shallow-repository)
+          if [ "$PUREDARWIN_SHALLOW" != "false" ]; then
+            echo "PureDarwin flake clone must have full history for Nix revCount" >&2
+            exit 1
+          fi
           git -C third_party/PureDarwin submodule update --init --recursive --depth 1
 
       # The runner has ~14 GB free; a from-source userland needs more.
