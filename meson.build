@@ -26,3 +26,10 @@ if fs.is_file('xnu/osfmk/i386/pear_ps2_keymap.h')
     )
     test('ps2-keymap', ps2_keymap_test)
 endif
+
+svga2_geometry_test = executable(
+    'test-svga2-geometry',
+    'tests/test_svga2_geometry.c',
+    native: true,
+)
+test('svga2-geometry', svga2_geometry_test)

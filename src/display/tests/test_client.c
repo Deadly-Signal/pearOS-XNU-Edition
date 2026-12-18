@@ -4,6 +4,7 @@
 #include "../pear_hid_client.h"
 
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,6 +25,7 @@ static uint32_t unmap_count;
 static uint32_t present_count;
 static uint32_t active_mode;
 static uint32_t hid_read_count;
+static bool primary_framebuffer_available = true;
 PearMachPort mach_task_self_ = 1;
 
 PearIOService
@@ -31,7 +33,10 @@ IOServiceGetMatchingService(PearMachPort masterPort, void *matching)
 {
 	(void)masterPort;
 	assert(matching != NULL);
-	return matching == (void *)1 ? 1 : matching == (void *)2 ? 3 : 0;
+	if (matching == (void *)1) {
+		return primary_framebuffer_available ? 1 : 0;
+	}
+	return matching == (void *)2 ? 3 : matching == (void *)6 ? 1 : 0;
 }
 
 void *
@@ -39,6 +44,9 @@ IOServiceMatching(const char *name)
 {
 	if (strcmp(name, "PearFramebuffer") == 0) {
 		return (void *)1;
+	}
+	if (strcmp(name, "PearVGAFramebuffer") == 0) {
+		return (void *)6;
 	}
 	if (strcmp(name, "PearHIDService") == 0) {
 		return (void *)2;
@@ -221,6 +229,12 @@ main(void)
 	pear_fb_client_close(&client);
 	assert(client.connection == 0 && client.pixels == NULL);
 	assert(unmap_count == 3);
+	/* A VGA-only machine must fall back to its distinct display service. */
+	primary_framebuffer_available = false;
+	assert(pear_fb_client_open(&client) == 0);
+	assert(client.connection == 2 && client.pixels == fake_scanout);
+	pear_fb_client_close(&client);
+	primary_framebuffer_available = true;
 
 	PearHIDClient hid = {0};
 	assert(pear_hid_client_open(&hid) == 0);

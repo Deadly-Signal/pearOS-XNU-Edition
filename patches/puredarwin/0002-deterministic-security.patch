@@ -1,0 +1,159 @@
+diff --git a/src/Libraries/Security/apple-55471/libsecurity_cdsa_plugin/lib/generator.pl b/src/Libraries/Security/apple-55471/libsecurity_cdsa_plugin/lib/generator.pl
+index 585186b00..5e2083357 100644
+--- a/src/Libraries/Security/apple-55471/libsecurity_cdsa_plugin/lib/generator.pl
++++ b/src/Libraries/Security/apple-55471/libsecurity_cdsa_plugin/lib/generator.pl
+@@ -1,5 +1,24 @@
+ #!/usr/bin/perl
+ #
++# Portions Copyright (c) 1999-2007 Apple Inc. All Rights Reserved.
++#
++# This file contains Original Code and/or Modifications of Original Code as
++# defined in and that are subject to the Apple Public Source License Version
++# 2.0 (the 'License'). You may not use this file except in compliance with
++# the License. Please obtain a copy of the License at
++# http://www.opensource.apple.com/apsl/ and read it before using this file.
++#
++# The Original Code and all software distributed under the License are
++# distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++# EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++# INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++# FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++# Please see the License for the specific language governing rights and
++# limitations under the License.
++#
++# Modified by pearOS XNU Edition on 2026-12-19: sort generated declarations
++# for reproducible builds.
++#
+ # generator.pl - auto-generate code for the CSSM plugin interfaces
+ #
+ # Usage:
+@@ -41,7 +60,8 @@ close(APICFG);
+ #
+ # process one SPI at a time
+ #
+-while (($type, $header) = each %SPI_H) {
++for $type (sort keys %SPI_H) {
++  $header = $SPI_H{$type};
+   my(%functions, %methods, %actuals);
+   ($typelower = $type) =~ tr/A-Z/a-z/;	# lowercase version of type
+ 
+@@ -72,7 +92,8 @@ while (($type, $header) = each %SPI_H) {
+   #  actuals => actual expression forms for transition layer use
+   # and (by the way) massage them into a more palatable form...
+   $nFunctions = 0;
+-  while (($function, $_) = each %functions) {
++  for $function (sort keys %functions) {
++    $_ = $functions{$function};
+     #
+     # Turn CSSM SPI formal into method formal
+ 	#
+@@ -169,7 +190,8 @@ public:
+ HDRHEAD
+ 
+   $functionCount = 0;
+-  while (($function, $arglist) = each %methods) {
++  for $function (sort keys %methods) {
++    $arglist = $methods{$function};
+     # generate method declaration
+     print H "  virtual $returntype{$function} $function($arglist) = 0;\n";
+     $functionCount++;
+@@ -202,7 +224,8 @@ ${type}AbstractPluginSession::~${type}AbstractPluginSession()
+ BODY
+ 
+   # write transition layer functions
+-  while (($function, $arglist) = each %functions) {
++  for $function (sort keys %functions) {
++    $arglist = $functions{$function};
+     $lookupHandle = "${type}Handle";
+ 	$lookupHandle = "DLDBHandle.DLHandle" if $arglist =~ /DL_DB_HANDLE/;
+     print C <<SHIM;
+diff --git a/src/Libraries/Security/apple-55471/libsecurity_cssm/lib/generator.pl b/src/Libraries/Security/apple-55471/libsecurity_cssm/lib/generator.pl
+index db6ad204a..46669d16d 100644
+--- a/src/Libraries/Security/apple-55471/libsecurity_cssm/lib/generator.pl
++++ b/src/Libraries/Security/apple-55471/libsecurity_cssm/lib/generator.pl
+@@ -21,6 +21,25 @@
+ # 
+ # @APPLE_LICENSE_HEADER_END@
+ #
++# Portions Copyright (c) 1999-2007 Apple Inc. All Rights Reserved.
++#
++# This file contains Original Code and/or Modifications of Original Code as
++# defined in and that are subject to the Apple Public Source License Version
++# 2.0 (the 'License'). You may not use this file except in compliance with
++# the License. Please obtain a copy of the License at
++# http://www.opensource.apple.com/apsl/ and read it before using this file.
++#
++# The Original Code and all software distributed under the License are
++# distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++# EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++# INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++# FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++# Please see the License for the specific language governing rights and
++# limitations under the License.
++#
++# Modified by pearOS XNU Edition on 2026-12-19: sort generated declarations
++# and exported symbols for reproducible builds.
++#
+ # generator.pl - derive various and sundry C++ code from the CDSA header files
+ #
+ # Usage:
+@@ -31,6 +50,10 @@
+ @API_H=("cssmapi.h");
+ %SPI_H=("AC" => "cssmaci.h", "CSP" => "cssmcspi.h", "DL" => "cssmdli.h",
+         "CL" => "cssmcli.h", "TP"  => "cssmtpi.h");
++# Keep the table definitions in the order used by the published PureDarwin
++# binary. Perl hash iteration is randomized and otherwise changes the linked
++# Security image between builds.
++@SPI_ORDER=("TP", "CL", "AC", "CSP", "DL");
+ @OIDS_H=("oidscert.h", "oidscrl.h");
+ @OIDS_H2=("oidsattr.h", "oidsalg.h");
+ 
+@@ -59,7 +82,8 @@ foreach $_ (@API_H) {
+   open(API_H, "$SOURCEDIR/$_") or die "Cannot open $SOURCEDIR/$_: $^E";
+   $_ = <API_H>;		# glglgl... aaaaah
+   %formals = /CSSM_RETURN CSSMAPI\s*([A-Za-z_]+)\s+\(([^)]*)\)[^;]*;/gs;
+-  while (($name, $args) = each %formals) {
++  for $name (sort keys %formals) {
++    $args = $formals{$name};
+     $args =~ s/^.*[ *]([A-Za-z_]+,?)$/$tabs$1/gm;	# remove type declarators
+     $args =~ s/^$tabs//o;	# chop intial tabs		# so now we have...
+     $actuals{$name} = $args;						# ...an actual argument list
+@@ -72,7 +96,8 @@ close(API_H);
+ # Slurp SPI headers into memory for future use
+ #
+ $/=undef;	# slurp files
+-while (($key, $file) = each %SPI_H) {
++for $key (sort keys %SPI_H) {
++  $file = $SPI_H{$key};
+   open(SPI_H, "$SOURCEDIR/$file") or die "Cannot open $SOURCEDIR/$file: $^E";
+   $spi{$key} = <SPI_H>;
+ };
+@@ -191,7 +216,9 @@ print "//
+ // $warning
+ //
+ ";
+-while (($name, $_) = each %spi) {
++for $name (@SPI_ORDER) {
++  $_ = $spi{$name};
++  die "No SPI header loaded for $name" unless defined $_;
+   print "extern const char *const ${name}NameTable[] = {";
+   s/^.*struct cssm_spi.*{(.*)} CSSM_SPI.*$/$1/s
+     or die "bad format in $SPI_H{$name}";
+@@ -209,7 +236,7 @@ open(OUT, ">$EXPORTS") or die "Cannot write $EXPORTS: $^E";
+ select(OUT);
+ 
+ # entry point names (functions)
+-for $name (keys %formals) {
++for $name (sort keys %formals) {
+   $symbols{$name} = 1;
+ };
+ 
+@@ -237,7 +264,7 @@ foreach $_ (@OIDS_H2) {
+ };
+ close(OIDS_H2);
+ 
+-foreach $name (keys %symbols) {
++foreach $name (sort keys %symbols) {
+   print "_$name\n";
+ };
+ 

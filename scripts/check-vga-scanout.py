@@ -121,6 +121,28 @@ def contains_text(rows, font, text):
     return False
 
 
+def pixel(pixels, width, x, y):
+    offset = (y * width + x) * 3
+    return tuple(pixels[offset:offset + 3])
+
+
+def color_matches(actual, expected, tolerance=4):
+    return all(abs(channel - target) <= tolerance
+               for channel, target in zip(actual, expected))
+
+
+def desktop_color_count(width, height, pixels):
+    """Count wallpaper colors sampled away from the clock and Dock."""
+    return len({bytes(pixels[i:i + 3]) for i in range(48 * width * 3,
+                (height - 96) * width * 3, 39)})
+
+
+def desktop_marker_visible(width, height, pixels):
+    """Check the framebuffer client's green present marker in the capture."""
+    return color_matches(pixel(pixels, width, width - 12, height - 12),
+                         (0, 255, 0))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("qmp_port", type=int)
@@ -131,7 +153,30 @@ def main():
     parser.add_argument("--expect-any", action="append", default=[],
                         help="at least one of these strings must appear")
     parser.add_argument("--font", type=Path, default=FONT)
+    parser.add_argument("--desktop", action="store_true")
+    parser.add_argument("--present-marker", action="store_true",
+                        help="also require the client marker at bottom-right")
     args = parser.parse_args()
+    if args.present_marker and not args.desktop:
+        parser.error("--present-marker requires --desktop")
+    if args.desktop:
+        # The compositor now owns this scanout. Look for wallpaper away from
+        # both the clock and Dock, where the text console has only two colors.
+        qmp_check(args.qmp_port, args.screenshot, args.block_drive)
+        width, height, pixels = parse_ppm(args.screenshot)
+        color_count = desktop_color_count(width, height, pixels)
+        if color_count < 256:
+            sys.exit(f"FAIL: VGA desktop missing ({color_count} colors)")
+        if args.present_marker:
+            # Later compositor redraws may legitimately replace client pixels.
+            marker = pixel(pixels, width, width - 12, height - 12)
+            if not desktop_marker_visible(width, height, pixels):
+                sys.exit(f"FAIL: VGA framebuffer-client marker not visible: {marker}")
+            print(f"PASS: VGA desktop {width}x{height}, {color_count} colors, "
+                  "presented client marker visible")
+        else:
+            print(f"PASS: VGA desktop {width}x{height}, {color_count} colors")
+        return
     wanted = args.expect_text + args.expect_any
     if not wanted or any(not text or not text.isascii() for text in wanted):
         parser.error("supply non-empty ASCII --expect-text or --expect-any")

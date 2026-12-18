@@ -76,6 +76,18 @@ Interrupts are intentionally not set up here: `smp_init()` already configured
 the local APIC and the IPI handler before IOKit started. The IOAPIC and the
 platform interrupt-controller registration are separate work.
 
+## Incomplete virtual CPU topology
+
+Some hypervisors omit deterministic cache levels or report zero/inconsistent
+core and thread counts. Cache discovery falls back to the legacy L2 data when
+available, otherwise publishes only a size-zero scheduler-affinity node; the
+cache-line size still comes from deterministic data or CPUID's advertised
+CLFLUSH line size, and boot fails early if no usable CLFLUSH size exists.
+Non-integral or conflicting active and package core/thread ratios fall back
+to one core per logical CPU before legacy L2 sharing is calculated.
+These fallbacks do not imply support for additional CPU vendors; the current
+kernel still rejects unsupported CPU families.
+
 ## Notes for the next steps
 
 - A CPU above a `cpus=` boot-arg limit registers but stays offline;

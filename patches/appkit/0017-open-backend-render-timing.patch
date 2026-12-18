@@ -1,0 +1,79 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -17,2 +17,4 @@
+ #include <poll.h>
++#include <time.h>
++#include <unistd.h>
+ #include <stdlib.h>
+@@ -29,4 +31,13 @@
+ static int sScreenW = 1280, sScreenH = 800;
+ 
++/* Monotonic timing for opt-in diagnosis of synchronous AppKit repaint work. */
++static double OpenMonotonicMilliseconds(void)
++{
++    struct timespec ts;
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++        return 0.0;
++    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
++}
++
+ static ws_conn *OpenConn(void)
+ {
+@@ -153,10 +164,14 @@
+ void OpenWindowDisplay(NSWindow *w)
+ {
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display begin\n");
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window display begin\n");
+     static int dumped; if (getenv("OPEN_DEBUG") && dumped++ < 2) OpenDump([w contentView], 0);
+     OpenWin *o = OpenWinOf(w, NO);
+     if (!o) return;
++    static int renderStats = -1; /* Avoid getenv on every repaint when diagnostics are disabled. */
++    if (renderStats < 0)
++        renderStats = getenv("OPEN_RENDER_STATS") != NULL;
++    double displayStart = renderStats ? OpenMonotonicMilliseconds() : 0.0;
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display context=%p\n", (void *)o->cg);
+     CGContextSaveGState(o->cg);
+@@ -178,8 +191,41 @@
+     CGContextRestoreGState(o->cg);
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display drawing complete\n");
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window drawing complete\n");
++    double flushStart = renderStats ? OpenMonotonicMilliseconds() : 0.0;
+     int fr_ = ws_win_flush(sConn, &o->win); if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display flush rc %d\n", fr_);
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window flush complete rc=%d\n", fr_);
++    if (renderStats) {
++        static struct {
++            double reportStart;
++            double rasterMilliseconds;
++            double flushMilliseconds;
++            unsigned long long surfacePixels;
++            unsigned calls;
++        } stats;
++        double finished = OpenMonotonicMilliseconds();
++        if (stats.reportStart == 0.0)
++            stats.reportStart = displayStart;
++        stats.rasterMilliseconds += flushStart - displayStart;
++        stats.flushMilliseconds += finished - flushStart;
++        stats.surfacePixels += (unsigned long long)o->win.px->w *
++            (unsigned long long)o->win.px->h;
++        stats.calls++;
++        if (finished - stats.reportStart >= 1000.0) {
++            fprintf(stderr, "open-render: pid=%d calls=%u raster=%.2f "
++                "ms/call flush=%.2f ms/call surface=%.2f Mpixels/call "
++                "last-window=%dx%d rc=%d\n",
++                (int)getpid(), stats.calls,
++                stats.rasterMilliseconds / stats.calls,
++                stats.flushMilliseconds / stats.calls,
++                (double)stats.surfacePixels / stats.calls / 1000000.0,
++                o->win.px->w, o->win.px->h, fr_);
++            stats.reportStart = finished;
++            stats.rasterMilliseconds = 0.0;
++            stats.flushMilliseconds = 0.0;
++            stats.surfacePixels = 0;
++            stats.calls = 0;
++        }
++    }
+ }

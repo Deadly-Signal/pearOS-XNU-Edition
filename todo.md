@@ -175,7 +175,12 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       and providing framework executable paths used by Mach-O clients. Build
       `cfprefsd` with its CoreFoundation stub; verified from the expanded CI
       artifact in QEMU that the daemon starts and checks in. Full CFPreferences
-      read/write protocol coverage remains future work.
+      read/write protocol coverage remains future work. Dock startup diagnostics
+      exposed that this root GUI session also needs its per-user agent. Staging
+      now provides the root agent alongside the system daemon; a fresh ISO
+      regression verifies both check-ins, successful agent notification,
+      preference seeding, Dock wallpaper/icons, Finder readiness and the
+      captured desktop screenshot.
 - [x] Move notifyd and the serial console shell into launchd job plists.
       Keep built-in definitions as a fallback for older images without the
       packaged jobs; test plist startup and the shell environment in QEMU.
@@ -204,9 +209,14 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       rebuild. A cache dry-run for the pinned PureDarwin revision found only
       eight uncached derivations among the manifest targets. A local fallback
       build recovered the hash-invalid Swift toolchain substitute, and the
-      focused app-framework output then built successfully. QEMU/guest
-      execution is outside this build-only task. Keep this item open until the
-      verified changes are committed and the CI workflow run confirms them.
+      focused app-framework output then built successfully. A fresh full-
+      userland ISO regression now passes in QEMU: staging installs the
+      source-built CoreGraphics exports used by Finder and Dock, and the
+      LaunchServices build supplies the missing bounded `xpc_copy` operation.
+      Dock/Finder/TopBar readiness, wallpaper and icons, Terminal input,
+      WindowServer scanout, AppKit and QuartzCore all passed; the desktop
+      screenshot was captured. Keep this item open until the bootable-ISO CI
+      run confirms them.
 - [x] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk. **Policy documented** in
       `docs/LICENSING.md` and `docs/ARCHITECTURE.md`; any future helper must
@@ -407,8 +417,16 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       visible in QMP screendumps, with serial input still working. The shell
       tests recognize glyphs from the pinned XNU ISO font.
 - [x] Extend the QEMU standard VGA driver with the `PearVGAFramebuffer`
-      display-service contract; keep it separate from the VirtIO GPU's
-      `PearFramebuffer` interface.
+      display-service contract and privileged user client; the userspace
+      framebuffer client falls back to it only when VirtIO's `PearFramebuffer`
+      is absent. The latest VGA-only ISO passed desktop startup, mapping,
+      presentation, and separate QMP wallpaper and immediate client-marker
+      screenshots.
+- [x] Add a VMware SVGA II (`15ad:0405`) GOP scanout path using validated PCI
+      BAR metadata, SVGA-II v2 negotiation, checked geometry/offsets, and the
+      shared VGA framebuffer user-client ABI and BAR2 update FIFO. The QEMU
+      emulated ISO regression passes; physical VMware validation remains
+      deferred.
 - [x] Add RAMFB support through `fw_cfg` and its DMA setup; QEMU verifies the
       published scanout pixels.
 - [x] Verify the default ACPI-gated PS/2 keyboard on the QEMU console,
@@ -428,7 +446,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       Terminal and menu bar, plus the bundled wallpaper. QEMU verifies Dock
       launching, visible upright Terminal output/PTY input, Finder artwork,
       menu-bar text and clock, WindowServer drawing, AppKit and QuartzCore.
-- [ ] Expand the desktop shell with Control Center, Spotlight and TextEdit.
+- [ ] Integrate and runtime-validate Control Center, Spotlight and TextEdit in
+      the desktop session. Their app targets are part of the full userland
+      build, but build coverage does not imply runtime integration.
 - [ ] pearOS theming and Liquid Glass (`Solarium`) on XNU.
 - [ ] Installer and first-boot experience (auto-login for the VM image).
 
@@ -468,6 +488,8 @@ Offline firmware replay does not establish live hardware correctness.
       physical hardware, including interrupt/query delivery and arbitration.
 - [ ] Verify physical interrupt remapping, source identities and vector
       reclamation on supported hardware.
+- [ ] Validate VMware SVGA-II scanout, FIFO update delivery and mode behavior
+      on physical VMware hardware; QEMU `vmware-svga` is the emulated coverage.
 
 ## Deferred — AMD x86_64 CPU support
 

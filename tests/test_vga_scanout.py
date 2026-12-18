@@ -59,6 +59,24 @@ class ScanoutTest(unittest.TestCase):
                             + "};", encoding="utf-8")
             self.assertEqual(scanout.load_font(font), self.font)
 
+    def test_desktop_wallpaper_and_present_marker_are_separate_assertions(self):
+        width, height = 1024, 768
+        pixels = bytearray(width * height * 3)
+        for index in range(48 * width * 3, (height - 96) * width * 3, 39):
+            pixels[index:index + 3] = bytes((
+                index & 0xff, (index >> 8) & 0xff, (index >> 16) & 0xff))
+        marker_x, marker_y = width - 12, height - 12
+        marker_offset = (marker_y * width + marker_x) * 3
+        pixels[marker_offset:marker_offset + 3] = bytes((0, 255, 0))
+
+        self.assertGreaterEqual(scanout.desktop_color_count(width, height, pixels), 256)
+        self.assertTrue(scanout.desktop_marker_visible(width, height, pixels))
+
+        pixels[marker_offset:marker_offset + 3] = bytes((0, 0, 0))
+        self.assertFalse(scanout.desktop_marker_visible(width, height, pixels))
+        self.assertLess(scanout.desktop_color_count(width, height,
+                          bytearray(width * height * 3)), 256)
+
 
 if __name__ == "__main__":
     unittest.main()

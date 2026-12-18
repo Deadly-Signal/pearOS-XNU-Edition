@@ -13,9 +13,10 @@
 #
 # Environment:
 #   PEARBOOT_EFI              loader to boot (default: build/pearboot/pearboot.efi)
+#   PEAROS_ISO                optional bootable ISO (preferred for CI regressions)
 #   PEARBOOT_GPU_LOG          serial log (default: $TMPDIR/pearboot-gpu.$$.log)
 #   GPU_QMP_PORT              QMP TCP port (default: a free ephemeral port)
-#   PEAROS_QEMU_UUID          deterministic SMBIOS/system UUID (default: test UUID)
+#   PEAROS_QEMU_UUID          optional SMBIOS UUID; default tests blank firmware
 #   PEAROS_APPKIT_QEMU_TEST   require and run the staged AppKit GUI regression
 #   PEAROS_DESKTOP_QEMU_TEST  require Dock, Finder, wallpaper and Terminal input
 #   PEAROS_DESKTOP_EXPECT_TOPBAR require and check the upstream menu bar (default: 1)
@@ -30,7 +31,10 @@ DESKTOP_SCREENSHOT=${PEAROS_DESKTOP_SCREENSHOT:-$ROOT/build/test-artifacts/deskt
 DESKTOP_EXPECT_TOPBAR=${PEAROS_DESKTOP_EXPECT_TOPBAR:-1}
 TIMEOUT=200
 SMP=2
-QEMU_UUID=${PEAROS_QEMU_UUID:-00112233-4455-6677-8899-aabbccddeeff}
+UUID_ARGS=()
+if [ -n "${PEAROS_QEMU_UUID:-}" ]; then
+    UUID_ARGS=(-uuid "$PEAROS_QEMU_UUID" -smbios "type=1,uuid=$PEAROS_QEMU_UUID")
+fi
 LOG=${PEARBOOT_GPU_LOG:-${TMPDIR:-/tmp}/pearboot-gpu.$$.log}
 if [ -z "${GPU_QMP_PORT:-}" ]; then
     GPU_QMP_PORT=$(python3 - <<'PY'
@@ -51,7 +55,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ ! -f "$EFI" ]; then
+if [ -z "${PEAROS_ISO:-}" ] && [ ! -f "$EFI" ]; then
     echo "test-virtio-gpu-qemu.sh: $EFI missing; run scripts/build-pearboot.sh" >&2
     exit 1
 fi
@@ -84,23 +88,32 @@ fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pearboot-gpu.XXXXXX")
 mkdir -p "$WORK/esp/EFI/BOOT"
-cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
+BOOT_MEDIA=(-drive "format=raw,file=fat:rw:$WORK/esp")
+if [ -n "${PEAROS_ISO:-}" ]; then
+    if [ ! -f "$PEAROS_ISO" ]; then
+        echo "test-virtio-gpu-qemu.sh: ISO not found: $PEAROS_ISO" >&2
+        exit 1
+    fi
+    BOOT_MEDIA=(-cdrom "$PEAROS_ISO")
+else
+    cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
+fi
 cp "$OVMF_VARS" "$WORK/vars.fd"
 SCREENSHOT=$WORK/screen.ppm
 : >"$LOG"
 
-echo "==> VirtIO GPU display test: $EFI"
+echo "==> VirtIO GPU display test: ${PEAROS_ISO:-$EFI}"
 echo "==> log: $LOG"
 echo "==> QEMU guest-error log: $LOG.qemu-debug.log"
 
 # VirtIO GPU is the only display adapter, so QEMU's screendump is its scanout.
 qemu-system-x86_64 \
     -M q35 -m 2G -cpu Haswell -smp "$SMP" \
-    -uuid "$QEMU_UUID" -smbios "type=1,uuid=$QEMU_UUID" \
+    "${UUID_ARGS[@]}" \
     -device virtio-gpu-pci,disable-legacy=on -device virtio-tablet-pci -vga none \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
-    -drive format=raw,file=fat:rw:"$WORK/esp" \
+    "${BOOT_MEDIA[@]}" \
     -display none \
     -qmp "tcp:127.0.0.1:$GPU_QMP_PORT,server=on,wait=off" \
     -serial "file:$LOG" \
@@ -157,14 +170,22 @@ if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" = 1 ]; then
             grep -q "finder: desktop ready" "$LOG" &&
             grep -q "PearVirtIOGpu: compositor acquired scanout" "$LOG" &&
             grep -q "launchd: check_in2 com.apple.cfprefsd.daemon" "$LOG" &&
-            grep -q "cfprefsd: agent check-in notification finished, status 0" "$LOG"; then
+            grep -q "launchd: check_in2 com.apple.cfprefsd.agent" "$LOG" &&
+            grep -q "cfprefsd: agent check-in notification finished, status 0" "$LOG" &&
+            grep -q "PearPlatformExpert: published firmware platform UUID" "$LOG"; then
             if [ "$DESKTOP_EXPECT_TOPBAR" != 1 ] ||
                 grep -q "topbar: status clock ordered" "$LOG"; then
                 break
             fi
         fi
-        if grep -q "pearboot: SMBIOS system UUID unavailable" "$LOG"; then
-            echo "FAIL: QEMU did not expose the configured SMBIOS system UUID" >&2
+        if grep -q "PearPlatformExpert: firmware platform UUID unavailable" "$LOG"; then
+            echo "FAIL: no platform UUID for by-host preferences" >&2
+            tail -100 "$LOG" >&2
+            exit 1
+        fi
+        if grep -q "SMBIOS system UUID unavailable" "$LOG" &&
+            ! grep -Eq "pearboot: (saved|restored) platform UUID (in|from) NVRAM" "$LOG"; then
+            echo "FAIL: pearBoot did not retain a generated platform UUID in firmware NVRAM" >&2
             tail -100 "$LOG" >&2
             exit 1
         fi
@@ -180,6 +201,11 @@ if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" = 1 ]; then
         tail -100 "$LOG" >&2
         exit 1
     fi
+    if ! grep -q "launchd: check_in2 com.apple.cfprefsd.agent" "$LOG"; then
+        echo "FAIL: the root CFPreferences agent did not check in; Dock/Finder preference reads can block" >&2
+        tail -100 "$LOG" >&2
+        exit 1
+    fi
     if ! grep -q "cfprefsd: agent check-in notification finished, status 0" "$LOG"; then
         echo "FAIL: cfprefsd could not notify agents after startup" >&2
         tail -100 "$LOG" >&2
@@ -190,7 +216,9 @@ if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" = 1 ]; then
         ! grep -q "dock: tile path=/Applications/Terminal.app center=" "$LOG" ||
         ! grep -q "PearVirtIOGpu: compositor acquired scanout" "$LOG" ||
         ! grep -q "finder: desktop ready" "$LOG"; then
-        echo "FAIL: launchd did not bring up the Dock/Finder/menu-bar desktop" >&2
+        echo "FAIL: desktop jobs started but did not reach Dock wallpaper and Finder desktop-ready markers" >&2
+        echo "      A serial shell prompt or launchd 'started' line is not desktop readiness." >&2
+        echo "      Inspect the last Dock, Finder, WindowServer, and cfprefsd markers below." >&2
         tail -100 "$LOG" >&2
         exit 1
     fi

@@ -172,6 +172,20 @@ verify_archive_symbols() {
     done
 }
 
+verify_exports() {
+    local path=$1 symbol
+    shift
+    for symbol in "$@"; do
+        if ! "$NM" -g --defined-only "$path" 2>/dev/null |
+            awk -v symbol="_$symbol" '$NF == symbol { found = 1 } END { exit !found }'; then
+            echo "MISSING EXPORT: $symbol in $path" >&2
+            failures=$((failures + 1))
+        else
+            echo "ok: $symbol in ${path#"$ROOT"/}"
+        fi
+    done
+}
+
 for executable in Dock Finder Terminal TopBar WindowServer launchd notifyd \
     cfprefsd lookuptest pear-console-session pear-framebuffer-test \
     windowserver-smoke appkit-smoke; do
@@ -217,6 +231,21 @@ while IFS='|' read -r name _repository _plist _image_path kind; do
             ;;
     esac
 done < "$SERVICES_LIST"
+
+if [ -f "$OUT/launchservicesd" ]; then
+    verify_exports "$OUT/launchservicesd" xpc_copy
+    if [ -n "$STAGE" ]; then
+        verify_exports "$STAGE/usr/libexec/pearos/launchservicesd" xpc_copy
+    fi
+fi
+if [ -f "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" ]; then
+    verify_exports "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" \
+        CGImageGetTypeID CGPreflightPostEventAccess
+    if [ -n "$STAGE" ]; then
+        verify_exports "$STAGE/usr/lib/libCoreGraphicsObjC.dylib" \
+            CGImageGetTypeID CGPreflightPostEventAccess
+    fi
+fi
 
 for framework in \
     AppKit QuartzCore CoreServices ImageIO UniformTypeIdentifiers; do

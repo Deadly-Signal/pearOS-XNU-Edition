@@ -12,8 +12,8 @@
 | [QEMU.md](QEMU.md) | The current smoke test and the plan to boot XNU in QEMU (x86_64 `-M q35`; the arm64 smoke payload remains a toolchain check). |
 | [VIRTUAL-DEVICES.md](VIRTUAL-DEVICES.md) | Researched implementation order for PCI, VirtIO block/network/GPU, GOP/RAMFB and QEMU VGA support. |
 | [USERSPACE.md](USERSPACE.md) | The bootstrap userspace: pearinit, pearsh, the syscall ABI, why `serial=3`, and the shell QEMU test. |
-| [DARWIN-USERLAND.md](DARWIN-USERLAND.md) | The real Darwin userland: where dyld/libSystem/shells/toybox come from, pearOS's launchd, and the verified boot to an interactive bash. |
-| [DARWIN-DESKTOP.md](DARWIN-DESKTOP.md) | Dock, Finder, Terminal and TopBar: build, staging, display/input adapters and QEMU regression. |
+| [DARWIN-USERLAND.md](DARWIN-USERLAND.md) | Build, symbol-check, and stage the complete pearOS Darwin userland and its open runtime dependencies. |
+| [DARWIN-DESKTOP.md](DARWIN-DESKTOP.md) | Build coverage for the upstream app inventory, desktop frameworks, display/input adapters, and separate runtime regressions. |
 | [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: firmware, `pstart`, `boot_args` v2, and the platform kexts. |
 | [INPUT.md](INPUT.md) | PS/2 and VirtIO keyboard/pointer drivers, the normalized HID event API, and QEMU regressions. |
 | [PEARBOOT.md](PEARBOOT.md) | The project's Rust UEFI loader: image planning, `boot_args`, device tree and hand-off. |

@@ -47,7 +47,23 @@
 				<integer>4369</integer>
 			</dict>
 		</dict>
-		<!-- VGA fallback contract, deliberately separate from PearFramebuffer. -->
+		<key>PearVMwareSVGAII</key>
+		<dict>
+			<key>CFBundleIdentifierKernel</key>
+			<string>com.pearos.vga</string>
+			<key>IOClass</key>
+			<string>PearVGA</string>
+			<key>IOProviderClass</key>
+			<string>PearPCIDevice</string>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>vendor-id</key>
+				<integer>5549</integer>
+				<key>device-id</key>
+				<integer>1029</integer>
+			</dict>
+		</dict>
+		<!-- VGA fallback uses the common user-client ABI under a unique class. -->
 		<key>PearVGAFramebuffer</key>
 		<dict>
 			<key>CFBundleIdentifierKernel</key>
@@ -56,6 +72,8 @@
 			<string>PearVGAFramebuffer</string>
 			<key>IOProviderClass</key>
 			<string>PearVGA</string>
+			<key>IOUserClientClass</key>
+			<string>PearVGAFramebufferUserClient</string>
 		</dict>
 		<key>PearVGAFBTest</key>
 		<dict>

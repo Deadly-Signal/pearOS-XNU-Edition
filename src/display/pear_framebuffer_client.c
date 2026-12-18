@@ -47,6 +47,14 @@ pear_fb_client_get_info(PearFBClientInfo *info)
 
 	PearIOService service = IOServiceGetMatchingService(0,
 	    IOServiceMatching("PearFramebuffer"));
+	/*
+	 * Keep the VirtIO service canonical, but allow the GOP/VGA adapter to back
+	 * WindowServer when it is the only supported display device.
+	 */
+	if (!service) {
+		service = IOServiceGetMatchingService(0,
+		    IOServiceMatching("PearVGAFramebuffer"));
+	}
 	if (!service) {
 		return -1;
 	}
@@ -112,6 +120,10 @@ pear_fb_client_open(PearFBClient *client)
 	*client = (PearFBClient){0};
 	PearIOService service = IOServiceGetMatchingService(0,
 	    IOServiceMatching("PearFramebuffer"));
+	if (!service) {
+		service = IOServiceGetMatchingService(0,
+		    IOServiceMatching("PearVGAFramebuffer"));
+	}
 	if (!service) {
 		return -1;
 	}

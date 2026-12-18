@@ -10,8 +10,18 @@ TextEdit is intentionally not in the initial app set.
 
 The apps are built from [`pearOS-bsd/apps`](https://github.com/pearOS-bsd/apps)
 in `third_party/pearOS-apps`, not reimplemented here.
-`scripts/build-desktop-apps.sh` applies the tracked compatibility patches in a
-temporary source tree and builds separate x86_64 Mach-O executables.
+`scripts/build-pearos-userland.sh` uses the established desktop recipes for
+Dock, Finder, Terminal and TopBar, then builds the remaining app inventory with
+the upstream BSD recipes or each app's supported build entry point. It applies
+tracked compatibility patches to private source copies and verifies the
+resulting x86_64 Mach-O binaries before staging.
+
+The pinned `dyld`, `open`, and `darwinator` repositories primarily provide the
+FreeBSD compatibility path. XNU natively executes Mach-O and uses PureDarwin's
+open-source dyld/libSystem runtime, so the FreeBSD `darwinator` kernel module,
+`machrun`, and AppKit load-command patcher are not part of the XNU runtime
+closure. IOKit, SDK, and CoreText sources remain build inputs where the
+supported pearOS recipes require them.
 `scripts/build-desktop-icons.py` uses the pinned pearOS glyph renderer for
 the split-face Finder artwork. Launchd runs TopBar for the clock alongside
 the SkyLight application menu (WindowServer opset 26). Inter is the UI font;
@@ -30,14 +40,40 @@ current QuartzCore does not provide the upstream `CAContext` presenter path,
 the Dock compatibility patch renders its layer tree into the WindowServer
 backing buffer and redraws after QuartzCore layer changes. AppKit and
 CoreGraphics expose the tested open-backend subset; this is not full Apple API
-coverage.
+coverage. Staging replaces PureDarwin's cached `libCoreGraphicsObjC.dylib` with
+the matching source-built compatibility library so desktop clients receive its
+additional CoreGraphics APIs. The LaunchServices build also supplies the
+bounded `xpc_copy` implementation needed for independent record snapshots,
+because the pinned open `libxpc` declares but does not export that API.
+
+For repaint diagnosis, set `OPEN_RENDER_STATS=1` in an AppKit application's
+environment to log its synchronous view-raster and WindowServer-flush times
+once per second. `WSD_FPSLOG=1` reports WindowServer frame composition and
+presentation time. To run the host composition checks against the pinned
+WindowServer sources, use a temporary copy:
+
+```sh
+ws=$(mktemp -d)
+git -C third_party/pearOS-WindowServer archive HEAD | tar -x -C "$ws"
+git -C "$ws" apply "$PWD/patches/windowserver/0003-composition-tests.patch"
+make -C "$ws" SKYLIGHT="$PWD/third_party/pearOS-SkyLight" test_compose bench_compose
+"$ws/test_compose"
+"$ws/bench_compose"
+```
+
+The host-only `bench_compose` target compares a cursor-only
+damage update, small and full-window application-surface redraws, and full
+scene composition, including average presentation-area coverage, without
+starting a guest or display backend; set `BENCH_OUT` to keep its executable
+outside the checkout. Software cursor bounds are tracked as overlay damage, so
+moving the pointer restores and presents only the old/new cursor area.
 
 ## Build and stage
 
-Initialize the pinned sources, fetch the PureDarwin open-source SDK/userland,
-and build the base userland and kernel payload as described in
-[BUILDING.md](BUILDING.md) and [DARWIN-USERLAND.md](DARWIN-USERLAND.md). Then
-build the desktop stack in dependency order. The Debian dependency installer
+Initialize the pinned sources and build the complete userland as described in
+[BUILDING.md](BUILDING.md) and [DARWIN-USERLAND.md](DARWIN-USERLAND.md). The
+unified entry point resolves PureDarwin's open-source SDK/runtime dependencies
+and builds the pearOS components in dependency order. The Debian dependency installer
 provides `fonts-inter` (default UI) and `fonts-dejavu-core` (fallback and
 Terminal monospace). Other hosts can set `PEAROS_INTER_DIR`,
 `PEAROS_INTER_LICENSE`, `PEAROS_DEJAVU_DIR` and `PEAROS_DEJAVU_LICENSE` for
@@ -45,29 +81,16 @@ the fonts and notices.
 
 ```sh
 git submodule update --init --recursive
-./scripts/fetch-puredarwin-userland.sh
-./scripts/build-kexts.sh --force
-./scripts/build-userland.sh
-./scripts/build-rootfs.sh --force
-./scripts/build-launchd.sh --force
-./scripts/build-pearos-daemons.sh --force
-./scripts/build-pearframebuffer-client.sh --force
-./scripts/build-windowserver.sh --force
-
-SDK_ROOT=$(nix build --no-link --print-out-paths \
-  third_party/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk | tail -1)
-export PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-export PEAROS_BUILD_ONYX2D_FROM_SOURCE=1
-export PEAROS_BUILD_COREGRAPHICS_FROM_SOURCE=1
-./scripts/build-desktop-frameworks.sh
-
-export PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source"
-export PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source"
-./scripts/build-desktop-dependencies.sh
-./scripts/build-desktop-apps.sh
-./scripts/stage-darwin-userland.sh
-PEARBOOT_FEATURES=intx-routes ./scripts/build-pearboot.sh
+./scripts/build-pearos-userland.sh
 ```
+
+The builder covers all 48 app directories at the pinned revision (47 build
+targets plus the shared `common` source directory), along with the inventoried
+daemons and system services. Its symbol verifier checks architectures, global
+symbols, executable entry points and declared service exports; the staging
+verifiers check the staged Mach-O files and their runtime load-command closure.
+Use `--inventory` to review app recipe coverage or `--from-source` to rebuild
+the PureDarwin dependency manifest before building pearOS.
 
 These scripts keep generated frameworks, apps, and root images under `build/`.
 The AppKit/CoreGraphics/Onyx2D overlays are built from open-source sources,
@@ -79,7 +102,8 @@ and the no-Apple-binaries policy.
 Run the complete GUI test against the freshly embedded userland:
 
 ```sh
-PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
+PEAROS_ISO=build/pearos-x86_64.iso \
+  PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
   scripts/test-virtio-gpu-qemu.sh --timeout 240
 ```
 
@@ -99,6 +123,53 @@ presented; the QEMU check confirms that the kernel console marker is gone from
 the wallpaper. The direct-client smoke test also exercises SkyLight connection,
 window, bounds, level, ordering, and PearHID keyboard delivery. The desktop
 test uses a 1024x768 VirtIO GPU mode.
+
+## Reading captured boot logs
+
+The serial shell prompt is not a desktop-ready marker: launchd starts the
+console shell and GUI jobs independently. A launchd `started` message does not
+prove an application finished initialization; a capture without an explicit
+ready or failure marker is inconclusive if it ends while startup is still in
+progress. The desktop regression therefore waits for
+`dock: wallpaper loaded` and `finder: desktop ready` rather than treating the
+shell prompt or job launch as success.
+
+Dock and Finder use the per-user `com.apple.cfprefsd.agent` service for
+synchronous CFPreferences reads; starting only the system
+`com.apple.cfprefsd.daemon` is not enough. The current image runs its GUI jobs
+as root in launchd's system domain, so staging also installs a root-scoped
+agent job there. The desktop regression checks that both services check in
+and that the agent notification completes before it accepts Dock/Finder
+readiness. A fresh ISO boot verified the preference seed, Dock wallpaper and
+icons, Finder readiness, TopBar clock, WindowServer composition, and the
+userspace framebuffer client. The desktop also requires a stable
+`IOPlatformUUID` for by-host preferences. pearBoot passes the SMBIOS Type 1 UUID
+when present and otherwise generates and persists a UUID in UEFI NVRAM; the
+regression intentionally boots without injecting a QEMU SMBIOS UUID.
+
+The VGA-only ISO regression exercises WindowServer's fallback to the distinct
+`PearVGAFramebuffer` service, user-client mapping and framebuffer presentation
+when no VirtIO GPU is present. VMware SVGA II (`15ad:0405`) is implemented in
+the same kext using validated PCI BAR metadata, BAR2 FIFO updates and the
+virtual adapter's selected scanout. VMware hardware validation remains
+deferred; the QEMU SVGA-II path is checked separately when firmware and PCI
+resource discovery permit the device to start.
+
+Run the VGA-only fallback and VMware SVGA-II paths against the same bootable
+ISO:
+
+```sh
+PEAROS_ISO=build/pearos-x86_64.iso PEAROS_QEMU_VGA_ONLY=1 \
+  scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+PEAROS_ISO=build/pearos-x86_64.iso PEAROS_QEMU_VMWARE_SVGA=1 \
+  scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+```
+
+Both paths require the serial shell and desktop readiness, exercise the
+`PearVGAFramebuffer` mapping/presentation API, and save QMP screenshots under
+`build/test-artifacts/`. The client-marker capture is taken immediately after
+presentation; a later compositor redraw is allowed to replace that framebuffer
+content, while the final capture verifies the desktop remains visible.
 
 ## Scope and limits
 

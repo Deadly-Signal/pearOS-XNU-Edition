@@ -101,17 +101,20 @@ releases.
 
 ## ADR-0007 — Reuse the pearOS BSD userland
 
-**Date:** 2026-12-11 · **Status:** proposed
+**Date:** 2026-12-11 · **Status:** accepted
 
 Rather than writing a desktop from scratch, port the BSD-2-Clause pearOS BSD
 components (`WindowServer`, `SkyLight`, `AppKit`, `QuartzCore`, `Solarium`, `d`,
-apps) to the Darwin ABI provided by XNU and an open Darwin runtime. On XNU,
-Mach/BSD are native, so the FreeBSD compatibility layer (`darwinator`) is not
-needed, but framework and `libSystem` dependencies must be satisfied.
+apps, daemons, and system services) to the Darwin ABI provided by XNU and an
+open Darwin runtime. On XNU, Mach/BSD are native, so the FreeBSD compatibility
+layer (`darwinator`) and its `machrun` launcher are not part of the runtime.
+PureDarwin supplies the open-source dyld/libSystem and framework dependencies.
 
-**Open questions:** which components are ABI-compatible without `darwinator`;
-how much of `libSystem`/Foundation must exist first; whether to start with a
-minimal compositor instead.
+**Consequences:** `scripts/build-pearos-userland.sh` builds the pinned app,
+daemon, service, and desktop inventories against the PureDarwin SDK/runtime,
+then verifies and stages their x86_64 Mach-O closure. The supported AppKit and
+CoreGraphics surfaces remain subsets; runtime API completeness is tracked
+separately from build coverage.
 
 ---
 

@@ -123,6 +123,8 @@ patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0003-puredarwin-support-headers.patch"
 patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0004-weak-unavailable-private-frameworks.patch"
+patch --silent --forward -p1 -d "$WORK/LaunchServices" \
+    < "$ROOT/patches/pearOS-LaunchServices/0005-puredarwin-xpc-copy.patch"
 sh "$WORK/LaunchServices/build-bsd.sh" "$WORK/out/LaunchServices"
 
 echo "==> pearOS IconServices (upstream BSD cross-build)"

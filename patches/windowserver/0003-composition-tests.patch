@@ -1,0 +1,197 @@
+diff --git a/Makefile b/Makefile
+index 636e1b6..28b4ec2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -34,6 +34,10 @@ test_input: $(CORE) test/test_input.c $(HDRS) include/ws_input.h
+ test_damage: $(CORE) test/test_damage.c $(HDRS)
+ 	$(CC) $(CFLAGS) -o $@ $(CORE) test/test_damage.c $(LDLIBS)
+ 
++BENCH_OUT ?= bench_compose
++bench_compose: $(CORE) test/bench_compose.c $(HDRS)
++	$(CC) $(CFLAGS) -o "$(BENCH_OUT)" $(CORE) test/bench_compose.c $(LDLIBS)
++
+ test_space: $(CORE) test/test_space.c $(HDRS)
+ 	$(CC) $(CFLAGS) -o $@ $(CORE) test/test_space.c $(LDLIBS)
+ 
+@@ -268,4 +272,4 @@ demo: WindowServer test_window
+ 	OUT="$(OUT)" sh test/run_demo.sh
+ 
+ clean:
+-	rm -rf stage wsbsd-*.tar.gz; rm -f test_window_release test_input test_touchpad test_fxcache libwsclient.a src/*.client.o wsshot wsshow wsclick wskey wsdrag test_generic test_space test_alpha_follow WindowServer test_window test_interactive test_robust test_golden test_props test_shim test_compose test_region test_wire test_evrec test_buffer test_diff test_bplist carepl out.ppm window.ppm window.png
++	rm -rf stage wsbsd-*.tar.gz; rm -f test_window_release test_input test_touchpad test_fxcache libwsclient.a src/*.client.o wsshot wsshow wsclick wskey wsdrag test_generic test_space test_alpha_follow WindowServer test_window test_interactive test_robust test_golden test_props test_shim test_compose test_region test_wire test_evrec test_buffer test_diff test_bplist carepl bench_compose out.ppm window.ppm window.png
+diff --git a/test/bench_compose.c b/test/bench_compose.c
+index 0bd1698..3196700 100644
+--- a/test/bench_compose.c
++++ b/test/bench_compose.c
+@@ -1,4 +1,5 @@
+-/* bench_compose: time of one full software-composed frame with a typical scene (shadows, rounded corners, a blurred translucent panel) at 1920x1080 */
++/* bench_compose compares software cursor, application damage and full-scene
++ * repaint work in a representative 1920x1080 scene. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -7,6 +8,62 @@
+ 
+ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+ 
++static double present_damage_fraction(ws_server *s, ws_surface *screen)
++{
++	ws_rect damage;
++	if (!ws_server_present_rect(s, &damage)) return 1.0;
++	return (double)damage.w * damage.h / ((double)screen->w * screen->h);
++}
++
++static double bench_cursor_redraw(ws_server *s, ws_surface *screen, int frames,
++    double *damage_fraction)
++{
++	double start = now();
++	double damaged = 0.0;
++	for (int i = 0; i < frames; i++) {
++		ws_server_mouse(s, 40 + (i % 160), 40 + (i % 80), 0);
++		ws_compose_scene(s, screen);
++		ws_draw_cursor(s, screen);
++		damaged += present_damage_fraction(s, screen);
++	}
++	if (damage_fraction) *damage_fraction = damaged / frames;
++	return (now() - start) / frames;
++}
++
++static double bench_small_surface_damage(ws_server *s, ws_surface *screen,
++    ws_wid id, int frames, double *damage_fraction)
++{
++	ws_surface *back = ws_window_backing(s, id);
++	double start = now();
++	double damaged = 0.0;
++	for (int i = 0; i < frames; i++) {
++		float tone = (i & 1) ? 0.85f : 0.25f;
++		ws_fill(back, (ws_rect){ 24, 24, 32, 24 }, tone, 0.3f, 0.6f, 1.0f);
++		ws_window_damage(s, id, &(ws_rect){ 24, 24, 32, 24 });
++		ws_compose_scene(s, screen);
++		ws_draw_cursor(s, screen);
++		damaged += present_damage_fraction(s, screen);
++	}
++	if (damage_fraction) *damage_fraction = damaged / frames;
++	return (now() - start) / frames;
++}
++
++static double bench_full_window_damage(ws_server *s, ws_surface *screen,
++    ws_wid id, int frames, double *damage_fraction)
++{
++	double start = now();
++	double damaged = 0.0;
++	for (int i = 0; i < frames; i++) {
++		/* OpenBackend flushes the complete application surface on display. */
++		ws_window_damage(s, id, NULL);
++		ws_compose_scene(s, screen);
++		ws_draw_cursor(s, screen);
++		damaged += present_damage_fraction(s, screen);
++	}
++	if (damage_fraction) *damage_fraction = damaged / frames;
++	return (now() - start) / frames;
++}
++
+ int main(void)
+ {
+ 	int W = 1920, H = 1080;
+@@ -21,8 +78,26 @@ int main(void)
+ 		ws_order_window(s, id, WS_ABOVE, 0);
+ 	}
+ 	ws_compose_scene(s, screen);                                      /* warm up shadow caches */
+-	double t0 = now(); int n = 20;
+-	for (int i = 0; i < n; i++) { ws_window_damage(s, 1, NULL); ws_compose_scene(s, screen); }
+-	printf("compose 1920x1080, 8 windows (shadows, blur): %.2f ms/frame\n", (now() - t0) / n);
++	ws_server_set_cursor_shape(s, 1);
++	(void)bench_cursor_redraw(s, screen, 4, NULL);                    /* warm up cursor and damage tracking */
++	(void)bench_small_surface_damage(s, screen, 1, 4, NULL);
++	double damage_fraction;
++	double frame_ms = bench_cursor_redraw(s, screen, 100, &damage_fraction);
++	printf("cursor-only redraw (scene + cursor), 1920x1080: %.2f ms/frame, %.3f%% present area\n",
++	    frame_ms, damage_fraction * 100.0);
++	frame_ms = bench_small_surface_damage(s, screen, 1, 100,
++	    &damage_fraction);
++	printf("32x24 application damage redraw, 1920x1080: %.2f ms/frame, %.3f%% present area\n",
++	    frame_ms, damage_fraction * 100.0);
++	frame_ms = bench_full_window_damage(s, screen, 1, 100,
++	    &damage_fraction);
++	printf("900x600 full application surface redraw, 1920x1080: %.2f ms/frame, %.3f%% present area\n",
++	    frame_ms, damage_fraction * 100.0);
++	double t0 = now(); int n = 80;
++	for (int i = 0; i < n; i++) {
++		ws_compose_scene_full(s, screen);
++		ws_draw_cursor(s, screen);
++	}
++	printf("full-scene reference, 1920x1080, 8 windows (shadows, blur): %.2f ms/frame\n", (now() - t0) / n);
+ 	return 0;
+ }
+diff --git a/test/test_compose.c b/test/test_compose.c
+index ab627e9..fd98ba3 100644
+--- a/test/test_compose.c
++++ b/test/test_compose.c
+@@ -10,6 +10,48 @@ static int fails;
+ 
+ static const uint8_t *at(const ws_surface *s, int x, int y) { return s->px + (size_t)y * s->stride + (size_t)x * 4; }
+ 
++static void test_over_opaque_and_mixed_rows(void)
++{
++	ws_surface *src = ws_surface_new(4, 2);
++	ws_surface *dst = ws_surface_new(4, 2);
++	CHECK(src != NULL && dst != NULL);
++	if (!src || !dst) {
++		ws_surface_free(src);
++		ws_surface_free(dst);
++		return;
++	}
++	for (int y = 0; y < 2; y++) {
++		for (int x = 0; x < 4; x++) {
++			uint8_t *sp = src->px + (size_t)y * src->stride + (size_t)x * 4;
++			uint8_t *dp = dst->px + (size_t)y * dst->stride + (size_t)x * 4;
++			sp[0] = (uint8_t)(20 + x);
++			sp[1] = (uint8_t)(40 + x);
++			sp[2] = (uint8_t)(60 + x);
++			sp[3] = 255;
++			dp[0] = 60;
++			dp[1] = 40;
++			dp[2] = 20;
++			dp[3] = 100;
++		}
++	}
++	/* Both all-opaque and mixed-alpha rows must preserve source-over semantics. */
++	src->px[src->stride + 3] = 0;
++	src->px[src->stride + 7] = 255;
++	src->px[src->stride + 8] = 80;
++	src->px[src->stride + 9] = 60;
++	src->px[src->stride + 10] = 40;
++	src->px[src->stride + 11] = 128;
++	src->px[src->stride + 15] = 0;
++	ws_over(dst, 0, 0, src, 1.0f, (ws_rect){ 0, 0, 4, 2 });
++	CHECK(memcmp(dst->px, src->px, 4 * 4) == 0);
++	CHECK(memcmp(at(dst, 0, 1), (uint8_t[]){ 60, 40, 20, 100 }, 4) == 0);
++	CHECK(memcmp(at(dst, 1, 1), at(src, 1, 1), 4) == 0);
++	CHECK(memcmp(at(dst, 2, 1), (uint8_t[]){ 109, 79, 49, 177 }, 4) == 0);
++	CHECK(memcmp(at(dst, 3, 1), (uint8_t[]){ 60, 40, 20, 100 }, 4) == 0);
++	ws_surface_free(dst);
++	ws_surface_free(src);
++}
++
+ typedef struct { ws_wid ids[8]; int n; ws_visit v[8]; } walk_log;
+ static void on_visit(void *ctx, const ws_visit *v) { walk_log *l = ctx; if (l->n < 8) { l->ids[l->n] = v->id; l->v[l->n] = *v; l->n++; } }
+ 
+@@ -541,6 +583,7 @@ static void test_key_return(void)
+ 
+ int main(void)
+ {
++	test_over_opaque_and_mixed_rows();
+ 	if (getenv("GLASS_DEMO")) { glass_demo(getenv("GLASS_DEMO")); return 0; }
+ 	test_glass(); test_menu_material();
+ 	ws_server *srv = ws_server_new(320, 200);
+@@ -656,7 +699,9 @@ int main(void)
+ 	{ int cx, cy; ws_cursor_pos(srv, &cx, &cy); CHECK(cx == 319 && cy == 199); }   /* clamped to the screen */
+ 
+ 	ws_compose(srv, scr);
+-	CHECK(ws_write_ppm(scr, "out.ppm") == 0);
++	const char *ppm_output = getenv("WS_TEST_OUTPUT");
++	if (ppm_output && *ppm_output)
++		CHECK(ws_write_ppm(scr, ppm_output) == 0);
+ 	ws_surface_free(scr);
+ 	ws_server_free(srv);
+ 	test_walk(); test_shadow_props(); test_glass(); test_menu_material(); test_key_given_back(); test_key_panel(); test_key_return();

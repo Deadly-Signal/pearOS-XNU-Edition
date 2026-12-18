@@ -198,12 +198,20 @@ after changing the kernel, loader or display drivers:
 ```
 
 To validate the text console on the bootstrap root image, run
-`./scripts/test-shell-qemu.sh`. On a staged Darwin userland image, run
-`./scripts/test-darwin-shell-qemu.sh` and
-`./scripts/test-virtio-gpu-qemu.sh` to exercise primary VGA and VirtIO-only
-displays respectively. Test the PC keyboard's shared kernel decoder through
-Meson (with the XNU submodule checked out), then boot the real Darwin image
-and inject keyboard events over QMP:
+`./scripts/test-shell-qemu.sh`. On a staged Darwin userland image, pass the
+bootable ISO to the shell and display tests to exercise primary VGA and
+VirtIO-only displays respectively:
+
+```sh
+PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+    ./scripts/test-darwin-shell-qemu.sh --timeout 240
+PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+    ./scripts/test-virtio-gpu-qemu.sh --timeout 240
+```
+
+Test the PC keyboard's shared kernel decoder through Meson (with the XNU
+submodule checked out), then boot the real Darwin image and inject keyboard
+events over QMP:
 
 ```sh
 meson setup build-keymap
@@ -220,7 +228,8 @@ launches the executable from the shell and verifies its visible scanout marker:
 
 ```sh
 ./scripts/build-pearframebuffer-client.sh --force
-./scripts/test-virtio-gpu-qemu.sh --timeout 240
+PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+    ./scripts/test-virtio-gpu-qemu.sh --timeout 240
 ```
 
 The QEMU VT-d interrupt-remapping tests use `eim=on`, which QEMU requires to
@@ -411,6 +420,18 @@ It selects PureDarwin's `apple-sdk-xcode` SDK variant, which removes the
 upstream RISC-V target from TAPI stubs unsupported by the x86_64 host linker.
 The fetched Security.framework runtime is staged with its public dependencies
 for Keychain Access and other Security clients.
+
+For a Security source reproducibility audit, apply the generator ordering
+patch in a detached worktree so the normal cache lookup keeps its pinned hash:
+
+```sh
+audit=$(mktemp -d)
+git -C third_party/PureDarwin worktree add --detach "$audit/pd" HEAD
+git -C "$audit/pd" apply "$PWD/patches/puredarwin/0002-deterministic-security.patch"
+PEAROS_PD_FLAKE="$audit/pd" ./scripts/build-pearos-userland.sh --from-source
+git -C third_party/PureDarwin worktree remove --force "$audit/pd"
+rmdir "$audit"
+```
 
 The runtime manifest includes the audio/video, IOSurface, OpenGL, Mesa, LLVM,
 and virgl-shim outputs required by the transitive load-command closure. Staging

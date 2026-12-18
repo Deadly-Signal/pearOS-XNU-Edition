@@ -188,6 +188,8 @@ class PearVirtIOGpu : public IOService {
 
 	/* Create a resource of the given size, attach it and scan it out. */
 	bool createScanout(uint32_t width, uint32_t height);
+	bool createScanoutLocked(uint32_t width, uint32_t height);
+	bool presentLocked(const PearFBRect &rect);
 	void drawBootPattern();
 	DmaBuffer &scanout() { return fScanouts[fScanoutIndex]; }
 	const DmaBuffer &scanout() const { return fScanouts[fScanoutIndex]; }
@@ -606,6 +608,16 @@ PearVirtIOGpu::publishDisplay()
 bool
 PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
 {
+	/* Protect request construction and resource replacement from console DMA. */
+	IOLockLock(fControlLock);
+	const bool ok = createScanoutLocked(width, height);
+	IOLockUnlock(fControlLock);
+	return ok;
+}
+
+bool
+PearVirtIOGpu::createScanoutLocked(uint32_t width, uint32_t height)
+{
 	if (!fTransport.common() || width == 0 || height == 0 ||
 	    width > kMaxScanoutWidth || height > kMaxScanoutHeight ||
 	    width > UINT32_MAX / 4 / height) {
@@ -635,7 +647,7 @@ PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
 	create.width = width;
 	create.height = height;
 	memcpy(fRequest.bytes, &create, sizeof(create));
-	if (!submit(&fRequest, sizeof(create), kGpuRespOkNoData, &fResponse)) {
+	if (!submitLocked(&fRequest, sizeof(create), kGpuRespOkNoData, &fResponse)) {
 		fTransport.releaseBuffer(&buffer);
 		return false;
 	}
@@ -663,7 +675,7 @@ PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
 		entries[index].address = buffer.segments[index].iova;
 		entries[index].length = buffer.segments[index].length;
 	}
-	if (!submit(&fRequest, attachLength, kGpuRespOkNoData, &fResponse)) {
+	if (!submitLocked(&fRequest, attachLength, kGpuRespOkNoData, &fResponse)) {
 		fTransport.releaseBuffer(&buffer);
 		return false;
 	}
@@ -675,7 +687,7 @@ PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
 	scanout.scanoutId = 0;
 	scanout.resourceId = resourceId;
 	memcpy(fRequest.bytes, &scanout, sizeof(scanout));
-	if (!submit(&fRequest, sizeof(scanout), kGpuRespOkNoData, &fResponse)) {
+	if (!submitLocked(&fRequest, sizeof(scanout), kGpuRespOkNoData, &fResponse)) {
 		fTransport.releaseBuffer(&buffer);
 		return false;
 	}
@@ -693,7 +705,7 @@ PearVirtIOGpu::createScanout(uint32_t width, uint32_t height)
 		unref.header.type = kGpuCmdResourceUnref;
 		unref.resourceId = previous;
 		memcpy(fRequest.bytes, &unref, sizeof(unref));
-		if (!submit(&fRequest, sizeof(unref), kGpuRespOkNoData, &fResponse)) {
+		if (!submitLocked(&fRequest, sizeof(unref), kGpuRespOkNoData, &fResponse)) {
 			IOLog("PearVirtIOGpu: resource %u was not unref'd\n", previous);
 		}
 	}
@@ -856,6 +868,16 @@ PearVirtIOGpu::copyFramebufferMemory() const
 bool
 PearVirtIOGpu::present(const PearFBRect &rect)
 {
+	/* A concurrent transfer must never overwrite a pending flush's header. */
+	IOLockLock(fControlLock);
+	const bool ok = presentLocked(rect);
+	IOLockUnlock(fControlLock);
+	return ok;
+}
+
+bool
+PearVirtIOGpu::presentLocked(const PearFBRect &rect)
+{
 	if (!fTransport.common() || fResourceId == 0 || fWidth == 0 ||
 	    fHeight == 0) {
 		return false;
@@ -878,7 +900,7 @@ PearVirtIOGpu::present(const PearFBRect &rect)
 	transfer.offset = (uint64_t)area.y * fWidth * 4 + (uint64_t)area.x * 4;
 	transfer.resourceId = fResourceId;
 	memcpy(fRequest.bytes, &transfer, sizeof(transfer));
-	if (!submit(&fRequest, sizeof(transfer), kGpuRespOkNoData, &fResponse)) {
+	if (!submitLocked(&fRequest, sizeof(transfer), kGpuRespOkNoData, &fResponse)) {
 		IOLog("PearVirtIOGpu: transfer of %ux%u at %u,%u failed\n",
 		    (unsigned)area.width, (unsigned)area.height,
 		    (unsigned)area.x, (unsigned)area.y);
@@ -890,7 +912,7 @@ PearVirtIOGpu::present(const PearFBRect &rect)
 	flush.rect = area;
 	flush.resourceId = fResourceId;
 	memcpy(fRequest.bytes, &flush, sizeof(flush));
-	if (!submit(&fRequest, sizeof(flush), kGpuRespOkNoData, &fResponse)) {
+	if (!submitLocked(&fRequest, sizeof(flush), kGpuRespOkNoData, &fResponse)) {
 		IOLog("PearVirtIOGpu: flush failed\n");
 		return false;
 	}

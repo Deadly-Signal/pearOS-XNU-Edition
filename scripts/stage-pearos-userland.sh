@@ -197,6 +197,11 @@ install_optional() {
     install -D -m "$mode" "$source" "$DEST$destination"
 }
 
+# The source-built CoreGraphics compatibility library exports APIs used by the
+# upstream desktop apps that are absent from PureDarwin's cached binary.
+install_optional "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" \
+    /usr/lib/libCoreGraphicsObjC.dylib
+
 install_optional "$OUT/launchd" /sbin/launchd
 install_optional "$OUT/notifyd" /usr/sbin/notifyd
 install_optional "$OUT/pear-console-session" /usr/libexec/pearos/console-session

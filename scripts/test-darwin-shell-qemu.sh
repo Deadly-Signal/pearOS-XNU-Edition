@@ -31,6 +31,9 @@
 #
 # Environment:
 #   PEARBOOT_EFI   loader to boot (default: build/pearboot/pearboot.efi)
+#   PEAROS_ISO     optional ISO to boot instead of the temporary EFI FAT disk
+#   PEAROS_QEMU_VGA_ONLY=1 omit VirtIO-GPU and exercise VGA's WindowServer fallback
+#   PEAROS_QEMU_VMWARE_SVGA=1 use QEMU's VMware SVGA-II device (implies VGA-only)
 #   PEARBOOT_DARWIN_LOG  serial log (default: /tmp/pearboot-darwin-shell.log)
 
 set -euo pipefail
@@ -53,6 +56,11 @@ MQ=0
 LINK_CHANGE=0
 VIRTIO_RECOVERY=0
 TAP=0
+VGA_ONLY=${PEAROS_QEMU_VGA_ONLY:-0}
+VMWARE_SVGA=${PEAROS_QEMU_VMWARE_SVGA:-0}
+if [ "$VMWARE_SVGA" = 1 ]; then
+    VGA_ONLY=1
+fi
 ROOT_SOURCE=
 LOG=${PEARBOOT_DARWIN_LOG:-/tmp/pearboot-darwin-shell.log}
 ORIG_ARGS=("$@")
@@ -95,7 +103,7 @@ if [ "$VTD" = 1 ] &&
     exit 2
 fi
 
-if [ ! -f "$EFI" ]; then
+if [ -z "${PEAROS_ISO:-}" ] && [ ! -f "$EFI" ]; then
     echo "test-darwin-shell-qemu.sh: $EFI missing; run scripts/build-pearboot.sh" >&2
     exit 1
 fi
@@ -186,7 +194,16 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$WORK/esp/EFI/BOOT"
-cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
+BOOT_MEDIA=(-drive "format=raw,file=fat:rw:$WORK/esp")
+if [ -n "${PEAROS_ISO:-}" ]; then
+    if [ ! -f "$PEAROS_ISO" ]; then
+        echo "test-darwin-shell-qemu.sh: ISO not found: $PEAROS_ISO" >&2
+        exit 1
+    fi
+    BOOT_MEDIA=(-cdrom "$PEAROS_ISO")
+else
+    cp "$EFI" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
+fi
 cp "$OVMF_VARS" "$WORK/vars.fd"
 SOCKET=$WORK/serial.sock
 NET_PORT_FILE=$WORK/net.port
@@ -229,9 +246,13 @@ fi
 # QEMU QMP endpoint used to verify actual VGA console glyphs.
 VGA_QMP_PORT=${VGA_QMP_PORT:-5599}
 VGA_SCREENSHOT=$WORK/screen.ppm
-export ROOT VGA_QMP_PORT VGA_SCREENSHOT
+if [ "$VGA_ONLY" = 1 ]; then
+    mkdir -p "$ROOT/build/test-artifacts"
+fi
+VGA_PRESENT_SCREENSHOT="$ROOT/build/test-artifacts/desktop-qemu-vga-present-$VMWARE_SVGA.ppm"
+export ROOT VGA_QMP_PORT VGA_SCREENSHOT VGA_PRESENT_SCREENSHOT
 
-echo "==> Darwin shell test: $EFI"
+echo "==> Darwin shell test: ${PEAROS_ISO:-$EFI}"
 echo "==> OVMF: $OVMF_CODE"
 echo "==> log: $LOG"
 : >"$LOG"
@@ -246,7 +267,7 @@ if [ "$VTD" = 1 ]; then
     CPU_MODEL=Haswell,+x2apic,vendor=GenuineIntel
     PCI_EXTRA+=(-device intel-iommu,intremap=on,dma-translation=off,eim=on)
 fi
-echo "==> qemu: q35, 2G, -cpu $CPU_MODEL, -smp $SMP, VirtIO net UDP peer + block + GPU"
+echo "==> qemu: q35, 2G, -cpu $CPU_MODEL, -smp $SMP, VirtIO net UDP peer + block + VGA"
 VIRTIO_VECTORS=
 ROOT_PORT=0x4
 if [ "$MULTI_ROOT" = 1 ]; then
@@ -297,6 +318,14 @@ if [ "$APIC_LINK_FIXTURE" = 1 ]; then
         -device edu,bus=pcie.0,addr=0x1d)
 fi
 
+GPU_ARGS=(-device "virtio-gpu-pci,disable-legacy=on$VIRTIO_VECTORS")
+DISPLAY_ARGS=(-vga std)
+if [ "$VGA_ONLY" = 1 ]; then
+    GPU_ARGS=()
+fi
+if [ "$VMWARE_SVGA" = 1 ]; then
+    DISPLAY_ARGS=(-vga none -device vmware-svga,addr=0x1)
+fi
 qemu-system-x86_64 \
     "${ACCEL_ARGS[@]}" \
     -M q35 -m 2G -cpu "$CPU_MODEL" -smp "$SMP" \
@@ -304,13 +333,13 @@ qemu-system-x86_64 \
     "${NETDEV_ARGS[@]}" \
     -device "virtio-net-pci,disable-legacy=on,bus=rp1,netdev=net0$NET_VECTORS" \
     -drive if=none,id=vd0,format=raw,file="$DISK" \
-    -device "virtio-blk-pci,disable-legacy=on,drive=vd0$VIRTIO_VECTORS" \
-    -device "virtio-gpu-pci,disable-legacy=on$VIRTIO_VECTORS" \
+    -device "virtio-blk-pci,addr=0x2,disable-legacy=on,drive=vd0$VIRTIO_VECTORS" \
+    "${GPU_ARGS[@]}" \
     "${PCI_EXTRA[@]}" \
-    -vga std \
+    "${DISPLAY_ARGS[@]}" \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
-    -drive format=raw,file=fat:rw:"$WORK/esp" \
+    "${BOOT_MEDIA[@]}" \
     -display none \
     -qmp tcp:127.0.0.1:$VGA_QMP_PORT,server=on,wait=off \
     -serial "unix:$SOCKET,server=on,wait=off" \
@@ -362,6 +391,8 @@ export PEARBOOT_DARWIN_MQ=$MQ
 export PEARBOOT_DARWIN_LINK_CHANGE=$LINK_CHANGE
 export PEARBOOT_DARWIN_VIRTIO_RECOVERY=$VIRTIO_RECOVERY
 export PEARBOOT_DARWIN_TAP=$TAP
+export PEARBOOT_DARWIN_VGA_ONLY=$VGA_ONLY
+export PEARBOOT_QEMU_VMWARE_SVGA=$VMWARE_SVGA
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -458,6 +489,8 @@ wait_for_text {pearboot: GOP framebuffer} \
     "pearBoot did not hand a valid UEFI framebuffer to XNU"
 wait_for_text {pearOS: GOP text console enabled} \
     "XNU did not acquire the GOP text console"
+wait_for_text {PearPlatformExpert: published firmware platform UUID} \
+    "the platform UUID required for by-host preferences is unavailable"
 # Check real kernel glyphs, not the UEFI screen or serial output alone.
 if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
     $env(VGA_QMP_PORT) "$env(VGA_SCREENSHOT).boot.ppm" \
@@ -472,8 +505,13 @@ wait_for_text { PCI root resource windows} \
     "PearPCIScan did not accept pearBoot's PCI root-bridge resource map"
 wait_for_text {pearos-pci: ECAM mapped at physical} \
     "PearPCIScan did not map the segment-zero ECAM window"
-wait_for_text {1234:1111} \
-    "PearPCIScan did not find QEMU's standard VGA device"
+if {$env(PEARBOOT_QEMU_VMWARE_SVGA) == 1} {
+    wait_for_text {15ad:0405} \
+        "PearPCIScan did not find QEMU's VMware SVGA-II device"
+} else {
+    wait_for_text {1234:1111} \
+        "PearPCIScan did not find QEMU's standard VGA device"
+}
 wait_for_text {bridge buses primary=0 secondary=1 subordinate=1} \
     "PearPCIScan did not follow the configured PCIe root-port bus window"
 wait_for_text {01:00.0 1af4:1041} \
@@ -501,7 +539,11 @@ if {$env(PEARBOOT_DARWIN_INTX) == 1} {
     wait_for_text {AML INTx routes (metadata only)} "ACPI routes were not handed to the PCI provider"
     wait_for_text {pre-publication IRQ source preflight passed} "PCI source masking preflight did not pass"
     wait_for_text {firmware PCI INTx routes before publication} "kernel IRQ reservation batch did not run"
-    foreach bdf {00:02.0 00:03.0 01:00.0} {
+    set display_test_devices {00:02.0 01:00.0}
+    if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 0} {
+        lappend display_test_devices 00:03.0
+    }
+    foreach bdf $display_test_devices {
         # Wait for the complete line, not a partial serial read of its vector.
         set start [wait_for_text "INTx enabled $bdf GSI=" "IOAPIC route missing for $bdf"]
         wait_for_text "\n" "Incomplete IOAPIC route for $bdf" $start
@@ -512,7 +554,11 @@ if {$env(PEARBOOT_DARWIN_INTX) == 1} {
     }
     puts "PASS: shared INTx GSI $gsi vector $vector"
 } else {
-    foreach bdf {00:02.0 00:03.0 01:00.0} {
+    set display_test_devices {00:02.0 01:00.0}
+    if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 0} {
+        lappend display_test_devices 00:03.0
+    }
+    foreach bdf $display_test_devices {
         wait_for_text "MSI-X resources validated $bdf " \
             "PearPCIScan did not validate the VirtIO MSI-X table and pending-bit array at $bdf"
         if {$env(PEARBOOT_DARWIN_VTD) == 1} {
@@ -635,35 +681,52 @@ if {$env(PEARBOOT_DARWIN_LINK_CHANGE) == 1} {
 }
 wait_for_text {PearVGA: framebuffer service published} \
     "the VGA driver did not publish its display service"
-wait_for_text {PearVGAFBTest: } \
+if {$env(PEARBOOT_QEMU_VMWARE_SVGA) == 1} {
+    wait_for_text {PearVGA: matching VMware SVGA-II (15ad:0405)} \
+        "the VMware SVGA-II personality did not match"
+    wait_for_text {PearVGA: VMware SVGA-II v2 GOP scanout } \
+        "the VMware SVGA-II scanout or FIFO did not initialize"
+}
+wait_for_text {service verified, base } \
     "the VGA display service contract was not consumable"
 puts "PASS: VGA display service contract verified"
 wait_for_text {PearVirtIOBlock: block ready 8192 sectors} \
     "the VirtIO block driver did not read the disk capacity"
-wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
-    "the VirtIO GPU control queue was not activated"
-wait_for_text {PearVirtIOGpu: 2D scanout active } \
-    "the VirtIO GPU 2D scanout did not become active"
-wait_for_text {PearVirtIOGpu: framebuffer service published} \
-    "the VirtIO GPU did not publish its display service"
-wait_for_text {PearFBTest: service reports } \
-    "a display client could not describe the framebuffer service"
-wait_for_text {PearVirtIOGpu: keeping the firmware text console} \
-    "the secondary GPU took over the primary VGA text console"
-wait_for_text {PearVirtIOGpu: mode change active 1024x768} \
-    "the display service did not switch the scanout mode"
-wait_for_text {PearFBTest: secondary display mapping verified} \
-    "the secondary display did not expose its mapped framebuffer"
-wait_for_text {PearFBTest: framebuffer service verified} \
-    "the display client could not read its pixels back"
+if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 1} {
+    wait_for_text {PearVGA: preserving firmware text console} \
+        "the VGA driver did not preserve the GOP console"
+    wait_for_text {WindowServer: PearFramebuffer } \
+        "WindowServer could not open the VGA framebuffer fallback"
+} else {
+    wait_for_text {PearVirtIOGpu: DRIVER_OK with DMA-backed control queue} \
+        "the VirtIO GPU control queue was not activated"
+    wait_for_text {PearVirtIOGpu: 2D scanout active } \
+        "the VirtIO GPU 2D scanout did not become active"
+    wait_for_text {PearVirtIOGpu: framebuffer service published} \
+        "the VirtIO GPU did not publish its display service"
+    wait_for_text {PearFBTest: service reports } \
+        "a display client could not describe the framebuffer service"
+    wait_for_text {PearVirtIOGpu: keeping the firmware text console} \
+        "the secondary GPU took over the primary VGA text console"
+    wait_for_text {PearVirtIOGpu: mode change active 1024x768} \
+        "the display service did not switch the scanout mode"
+    wait_for_text {PearFBTest: secondary display mapping verified} \
+        "the secondary display did not expose its mapped framebuffer"
+    wait_for_text {PearFBTest: framebuffer service verified} \
+        "the display client could not read its pixels back"
+}
 # Route programming alone does not prove delivery. Each marker follows both
 # a new platform interrupt generation and a completed used-ring entry.
-wait_for_text "PearVirtIOGpu: $irqmode control completion" \
-    "the GPU control queue did not complete through MSI-X"
+if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 0} {
+    wait_for_text "PearVirtIOGpu: $irqmode control completion" \
+        "the GPU control queue did not complete through MSI-X"
+}
 wait_for_text "PearVirtIOBlock: $irqmode completion type=0" \
     "the first VirtIO disk read did not complete through MSI-X"
-wait_for_text {PearVGA: preserving firmware text console} \
-    "the VGA driver did not preserve the GOP console"
+if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 0} {
+    wait_for_text {PearVGA: preserving firmware text console} \
+        "the VGA driver did not preserve the GOP console"
+}
 wait_for_text {launchd: serving the bootstrap port} \
     "launchd never reached its bootstrap loop (kernel did not exec it?)"
 wait_for_text {launchd: job com.apple.console-shell} \
@@ -671,6 +734,21 @@ wait_for_text {launchd: job com.apple.console-shell} \
 # The job-start log can interleave with dyld's comm-page output on serial;
 # Bash's interactive prompt is the reliable proof that launchd spawned it.
 wait_for_prompt "launchd did not spawn the console shell"
+if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 1} {
+    wait_for_text {dock: wallpaper loaded} "Dock failed to load the wallpaper"
+    wait_for_text {dock: controller started} "Dock controller failed to start"
+    wait_for_text {PearVGA: compositor acquired scanout} "VGA ownership transfer failed"
+    wait_for_text {finder: desktop ready} "Finder did not reach desktop readiness"
+    run_shell {/usr/libexec/pearos/pear-framebuffer-test} \
+        "the VGA user client could not map and present a framebuffer update" \
+        {PearFBClientTest: PASS open/query/map/mode/present}
+    if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
+        $env(VGA_QMP_PORT) $env(VGA_PRESENT_SCREENSHOT) --desktop \
+        --present-marker \
+        >@ stdout 2>@ stderr} message]} {
+        fail "presented framebuffer marker missing from immediate QMP scanout: $message"
+    }
+}
 
 # Three full turns of both eight-entry rings, including ARP resolution.
 run_shell {/sbin/pearnet en0 10.0.2.15 24 10.0.2.2 7777} \
@@ -717,7 +795,7 @@ run_shell {/sbin/pearmount -u /mnt && test ! -e /mnt/blockmarker} \
     "the mounted VirtIO filesystem did not unmount"
 wait_for_text "PearVirtIOBlock: $irqmode completion type=4" \
     "the disk cache flush did not complete through MSI-X"
-puts "PASS: $irqmode queue completion for GPU, network, disk read and cache flush"
+puts "PASS: $irqmode queue completion for network, disk read and cache flush"
 puts "PASS: VirtIO /dev/disk0 mounted via ext4; fixture and guest-written files read back"
 
 if {$env(PEARBOOT_DARWIN_PCI_ONLY) == 0} {
@@ -827,8 +905,15 @@ fi
 
 # The shell assertions above end with DONE. The display check runs afterwards
 # from the host side because it needs QEMU's QMP monitor, not the serial line.
-python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT" vd0 \
-    --expect-text PEAR_VGA_SHELL_OK --expect-text bash-
+if [ "$VGA_ONLY" = 1 ]; then
+    mkdir -p "$ROOT/build/test-artifacts"
+    python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" \
+        "$ROOT/build/test-artifacts/desktop-qemu-vga-$VMWARE_SVGA.ppm" vd0 \
+        --desktop
+else
+    python3 "$ROOT/scripts/check-vga-scanout.py" "$VGA_QMP_PORT" "$VGA_SCREENSHOT" vd0 \
+        --expect-text PEAR_VGA_SHELL_OK --expect-text bash-
+fi
 
 # QEMU must close the disposable backing file before the host checks persistence.
 stop_vm

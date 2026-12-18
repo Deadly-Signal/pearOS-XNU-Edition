@@ -269,6 +269,7 @@ if want PearVGA; then
     rm -rf "$VGA_SRC"
     mkdir -p "$VGA_SRC/srcs"
     cp "$ROOT/src/kexts/pear_vga/vga.cpp" "$VGA_SRC/srcs/"
+    cp "$ROOT/src/kexts/pear_vga/svga2_geometry.h" "$VGA_SRC/srcs/"
     mkdir -p "$VGA_SRC/include/pearos"
     cp "$ROOT/src/include/pearos/pear_framebuffer.h" \
         "$VGA_SRC/include/pearos/"

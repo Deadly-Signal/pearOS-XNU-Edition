@@ -113,11 +113,32 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      `scripts/test-darwin-shell-qemu.sh`) use QMP screendumps and compare
      expected kernel and shell glyphs against the pinned XNU ISO font, rather
      than merely checking for lit pixels. Serial input is unchanged.
-     The standard VGA fallback publishes the separate
-     `PearVGAFramebuffer` service with the same basic info/modes/map/present
-     operations, but does not alias the VirtIO GPU's `PearFramebuffer` class
-     or take ownership of XNU's GOP console. Its in-bundle contract client
-     verifies the service during boot.
+      The standard VGA fallback publishes a distinct `PearVGAFramebuffer`
+      class to avoid a duplicate IOKit metaclass with the VirtIO kext. Both
+      implement the same privileged user-client ABI; the userspace client tries
+      the VGA service only when `PearFramebuffer` is absent. GOP remains
+      firmware-owned, so only the active mode is advertised and set-mode
+      requests must preserve it. Mode-generation changes invalidate stale
+      mappings, and platform-function calls serialize with service teardown.
+      The VGA-only ISO test checks WindowServer fallback, desktop readiness and
+      mapped-client presentation. It captures the client marker immediately
+      after the present call; later compositor redraws may legitimately replace
+      that ordinary framebuffer content.
+      The same kext matches VMware SVGA II (`15ad:0405`): it checks validated
+      I/O BAR0 and memory BAR1 metadata, negotiates SVGA version 2, validates
+      BGRX geometry and framebuffer offsets against the assigned BAR, and
+      initializes BAR2's command FIFO with space reserved for the device's
+      extended FIFO registers when advertised. `SVGA_CMD_UPDATE` rectangles
+      notify the host after CPU scanout writes; changing framebuffer memory
+      alone is insufficient. The QEMU `vmware-svga` test exercises legacy
+      FIFO updates through the shared framebuffer
+      user client and verifies an immediate QMP marker capture, with a separate
+      final screenshot check for continued desktop scanout, where firmware and
+      PCI resource discovery permit the device.
+      Register and FIFO behavior follows the
+      [open SVGA-II interface reference](https://github.com/prepare/vmware-svga)
+      and Linux's `vmwgfx` legacy update path. 3D acceleration, modesetting and
+      cursor support are not implemented.
       `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
       requires text pixels and the refresh marker at 1024x768, then waits for the
       shell prompt and requires the text area to grow. The display-server path

@@ -176,8 +176,16 @@ jobs:
       - name: Test the embedded Darwin payload in QEMU
         run: |
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-            PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
+            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+              ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+              PEAROS_QEMU_VGA_ONLY=1 \
+              ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+              PEAROS_QEMU_VMWARE_SVGA=1 \
+              ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
+              PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
               PEAROS_DESKTOP_EXPECT_TOPBAR=1 \
               ./scripts/test-virtio-gpu-qemu.sh --timeout 240
             python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
