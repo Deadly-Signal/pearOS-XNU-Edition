@@ -409,12 +409,14 @@ proc wait_for_text {text message {start 0}} {
 
 set serial_prompt_from 0
 
-# Bash with Readline enables bracketed paste immediately before the prompt.
-# Look for that prefix rather than treating every "# " in the log as a prompt.
+# Readline enables bracketed paste during interactive startup, but other
+# processes can write to the shared serial console between that escape sequence
+# and the prompt. Verify the enable marker and prompt independently.
 proc wait_for_prompt {message} {
     global serial_prompt_from
-    set prefix [wait_for_text "\x1b\[?2004hbash-" $message $serial_prompt_from]
-    set serial_prompt_from [wait_for_text {# } $message $prefix]
+    set paste_enabled [wait_for_text "\x1b\[?2004h" $message $serial_prompt_from]
+    set prompt [wait_for_text {bash-} $message $paste_enabled]
+    set serial_prompt_from [wait_for_text {# } $message $prompt]
 }
 
 proc run_shell {command message {output ""} {expected_status 0}} {
