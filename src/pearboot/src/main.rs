@@ -14,6 +14,7 @@
 
 mod arch;
 mod aml;
+mod esp;
 #[cfg(feature = "vtd-remap")]
 mod vtd_firmware;
 
@@ -23,7 +24,9 @@ use r_efi::protocols::graphics_output;
 use r_efi::protocols::simple_text_output;
 
 use pearboot_core::bootargs::{self, BootArgs};
+use pearboot_core::bootcfg;
 use pearboot_core::clock::Clocks;
+use pearboot_core::kext;
 use pearboot_core::acpi::{
     self, McfgAllocation, PciRootResource, MAX_PCI_ROOT_RESOURCES,
 };
@@ -36,55 +39,16 @@ use pearboot_core::video::Framebuffer;
 static KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_kernel.bin"));
 
 const FSB_FREQUENCY: u64 = 100_000_000;
-/// Boot arguments. `serial=3` enables both serial output (1) and serial input
-/// (2): without the input bit the kernel never starts the serial keyboard poll
-/// thread (`serial_keyboard_init()` checks `SERIALMODE_INPUT`), so
-/// `/dev/console` would never deliver typed characters to userspace.
-/// `pear_gop_console=1` mirrors the same console to a validated linear GOP
-/// framebuffer; with no such framebuffer, serial and the VirtIO GPU remain.
-/// pear_ps2_keyboard=1 enables the independent PC console keyboard when
-/// firmware ACPI advertises an i8042 controller.
-const CMDLINE: &[u8] = if cfg!(feature = "q35-apic-link-test") {
-    if PEARBOOT_RAMDISK.is_empty() {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_q35_apic_link_test=1 pear_q35_link_inject=1"
-    } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_q35_apic_link_test=1 pear_q35_link_inject=1 pear_root_ext4=1 rd=md0"
-    }
-} else if cfg!(feature = "aml-link-test") {
-    if PEARBOOT_RAMDISK.is_empty() {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_aml_link_test=1"
-    } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_aml_link_test=1 pear_root_ext4=1 rd=md0"
-    }
-} else if cfg!(feature = "acpi-ec") {
-    if PEARBOOT_RAMDISK.is_empty() {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_acpi_ec=1"
-    } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_acpi_ec=1 pear_root_ext4=1 rd=md0"
-    }
-} else if cfg!(feature = "aml-runtime") {
-    if PEARBOOT_RAMDISK.is_empty() {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1"
-    } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_aml_runtime=1 pear_root_ext4=1 rd=md0"
-    }
-} else if cfg!(feature = "fixed-sci") {
-    if PEARBOOT_RAMDISK.is_empty() {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1"
-    } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_fixed_sci=1 pear_root_ext4=1 rd=md0"
-    }
-} else if cfg!(feature = "virtio-recovery-test") {
-    if PEARBOOT_RAMDISK.is_empty() {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_virtio_test_recovery=1"
-    } else {
-        b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_virtio_test_recovery=1 pear_root_ext4=1 rd=md0"
-    }
-} else if PEARBOOT_RAMDISK.is_empty() {
-    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1"
-} else {
-    b"-v keepsyms=1 serial=3 startup_debug=1 pear_gop_console=1 pear_ps2_keyboard=1 pear_root_ext4=1 rd=md0"
-};
+/// Boot arguments are composed at run time from the enabled Cargo features
+/// ([`bootcfg::default_boot_args`]), the Apple `boot-args` NVRAM variable and
+/// an OpenCore-style `config.plist`. In particular `serial=3` enables both
+/// serial output (1) and serial input (2): without the input bit the kernel
+/// never starts the serial keyboard poll thread (`serial_keyboard_init()`
+/// checks `SERIALMODE_INPUT`), so `/dev/console` would never deliver typed
+/// characters to userspace. `pear_gop_console=1` mirrors the same console to a
+/// validated linear GOP framebuffer; with no such framebuffer, serial and the
+/// VirtIO GPU remain. `pear_ps2_keyboard=1` enables the independent PC console
+/// keyboard when firmware ACPI advertises an i8042 controller.
 const DEVICE_TREE_MAX: usize = 16 * 1024;
 const MAX_CONFIG_TABLES: usize = 16;
 const MAX_MCFG_ALLOCATIONS: usize = 256;
@@ -113,9 +77,10 @@ struct EfiPciRootBridgeIo {
 }
 const MAP_BUFFER_BYTES: u64 = plan::MAP_MAX_BYTES;
 const KERNEL_BASE: u64 = 0xffff_ff80_0000_0000;
-/// Ceiling on `/chosen/memory-map` properties. The node is tiny; this bounds
-/// the stack buffer, and a real kext set is checked against it below.
-const MAX_MEMORY_MAP_ENTRIES: usize = 64;
+/// Ceiling on `/chosen/memory-map` properties: every booter kext plus the
+/// optional RAM-disk entry. The node is tiny; this only bounds the stack
+/// buffer, and the kext payload planner rejects sets larger than its table.
+const MAX_MEMORY_MAP_ENTRIES: usize = pearboot_core::payload::MAX_BOOTER_KEXTS + 1;
 
 /// Offsets inside the pinned EFI-tables page.
 const EFI_TABLES_ST_OFFSET: u64 = 0x000;
@@ -488,83 +453,46 @@ fn locate_framebuffer(bs: &mut efi::BootServices) -> Option<Framebuffer> {
 // Booter kext payloads
 // ---------------------------------------------------------------------------
 
-/// One booter kext bundle: its `Info.plist`, its executable and a bundle path
-/// the kernel keeps for logging. All three are embedded at compile time.
-struct BooterKext<'a> {
+/// The build script generates this manifest from each embedded bundle's real
+/// `Info.plist` and narrows universal executables to their x86_64 slice. The
+/// order is already dependency-sorted at build time; the loader sorts the
+/// merged embedded + ESP set again at run time.
+struct EmbeddedKext {
+    identifier: &'static str,
+    path: &'static [u8],
+    info: &'static [u8],
+    exec: &'static [u8],
+}
+
+include!(concat!(env!("OUT_DIR"), "/kext_manifest.rs"));
+
+/// One booter kext ready to be described to the payload planner.
+#[derive(Clone, Copy)]
+struct KextEntry<'a> {
     identifier: &'a str,
     info: &'a [u8],
     exec: &'a [u8],
     path: &'a [u8],
 }
 
-/// The stub kext published in `/chosen/memory-map`.
-///
-/// The Info.plist and the Mach-O come from `scripts/build-kexts.sh`: both are
-/// embedded at compile time so no firmware filesystem access is needed. The
-/// executable is what makes this a KXLD test — `OSKext::load()` links it
-/// against the running kernel's exported symbols, then runs the kmod start
-/// routine and `IOService::start()` on the IOResources provider.
-///
-/// The bundle path is a fake disk path: nothing reads it, but the booter-kext
-/// path keeps it for logging.
-const PEARBOOT_STUB_KEXT_INFO: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_stub_info.bin"));
-const PEARBOOT_STUB_KEXT_EXEC: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_stub_exec.bin"));
+impl<'a> KextEntry<'a> {
+    const EMPTY: Self = Self {
+        identifier: "",
+        info: &[],
+        exec: &[],
+        path: &[],
+    };
+}
 
-/// On-disk path of the stub kext, reported to the kext system for logging.
-const PEARBOOT_STUB_KEXT_PATH: &[u8] = b"/pearboot/stub.kext\0";
-
-/// PCI root enumerator and function nub publisher for q35 bring-up.
-const PCI_SCAN_KEXT_INFO: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_scan_info.bin"));
-const PCI_SCAN_KEXT_EXEC: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_scan_exec.bin"));
-const PCI_SCAN_KEXT_PATH: &[u8] = b"/pearboot/PearPCIScan.kext\0";
-
-/// Modern VirtIO PCI capabilities and mapping smoke adapter.
-const VIRTIO_KEXT_INFO: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_info.bin"));
-const VIRTIO_KEXT_EXEC: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_exec.bin"));
-const VIRTIO_KEXT_PATH: &[u8] = b"/pearboot/PearVirtIO.kext\0";
-
-/// Modern VirtIO GPU 2D scanout validation.
-const VIRTIO_GPU_KEXT_INFO: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_gpu_info.bin"));
-const VIRTIO_GPU_KEXT_EXEC: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_virtio_gpu_exec.bin"));
-const VIRTIO_GPU_KEXT_PATH: &[u8] = b"/pearboot/PearVirtIOGpu.kext\0";
-
-/// QEMU standard VGA linear-framebuffer driver.
-const VGA_KEXT_INFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_vga_info.bin"));
-const VGA_KEXT_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_vga_exec.bin"));
-const VGA_KEXT_PATH: &[u8] = b"/pearboot/PearVGA.kext\0";
-
-/// QEMU RAMFB over fw_cfg.
-const RAMFB_KEXT_INFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ramfb_info.bin"));
-const RAMFB_KEXT_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ramfb_exec.bin"));
-const RAMFB_KEXT_PATH: &[u8] = b"/pearboot/PearRamfb.kext\0";
-
-/// Apple's IOStorageFamily: defines IOStorage, IOMedia, IOBlockStorageDriver
-/// and the partition schemes. It has to be loaded before root selection runs
-/// because `IOService::setRootMedia()` looks `IOBlockStorageDriver` up by name
-/// and asserts when the class is not registered; likewise
-/// `publishHiddenMedia()` needs `IOMedia`. The start routine runs the kext's
-/// C++ constructors, which register those metaclasses.
-const IOSTORAGEFAMILY_KEXT_INFO: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_iostoragefamily_info.bin"));
-const IOSTORAGEFAMILY_KEXT_EXEC: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/xnu_iostoragefamily_exec.bin"));
-const IOSTORAGEFAMILY_KEXT_PATH: &[u8] =
-    b"/pearboot/IOStorageFamily.kext\0";
-
-/// PureDarwin's ext4 filesystem. It registers itself through an
-/// IOResources/IOBSD personality, then `IOFindBSDRoot()` can match the RAM
-/// disk's media and `vfs_mountroot()` can mount it.
-const EXT4_KEXT_INFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ext4_info.bin"));
-const EXT4_KEXT_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ext4_exec.bin"));
-const EXT4_KEXT_PATH: &[u8] = b"/pearboot/ext4.kext\0";
+const MAX_EXTERNAL_KEXTS: usize = 48;
+const MAX_CONFIG_SIZE: usize = 1024 * 1024;
+const MAX_KEXT_INFO_SIZE: usize = 512 * 1024;
+const MAX_KEXT_EXEC_SIZE: usize = 64 * 1024 * 1024;
+const MAX_BUNDLE_PATH: usize = 192;
+const MAX_PATH: usize = 320;
+const MAX_SCAN_DIRS: usize = 2;
+const MAX_SCAN_NAMES: usize = 32;
+const MAX_SCAN_NAME: usize = 96;
 
 /// The root filesystem image the loader hands to the kernel as a memory device.
 ///
@@ -573,105 +501,583 @@ const EXT4_KEXT_PATH: &[u8] = b"/pearboot/ext4.kext\0";
 /// published and the kernel keeps waiting for an `IOMedia`.
 static PEARBOOT_RAMDISK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xnu_ramdisk.bin"));
 
-/// The booter kexts, in load order.
-///
-/// `/chosen/memory-map` is a dictionary, so the kernel sees `Driver-*` entries
-/// in property-name order, not registration order. The kernel loads them all
-/// while reading startup extensions and only later selects root, so what
-/// matters is that every class is registered by then. The array still reads in
-/// the order a real system loads them: the storage family that defines
-/// `IOMedia`, the stub, PCI root/transport services, then the filesystem.
-static BOOTER_KEXTS: &[BooterKext] = &[
-    BooterKext {
-        identifier: "com.apple.iokit.IOStorageFamily",
-        info: IOSTORAGEFAMILY_KEXT_INFO,
-        exec: IOSTORAGEFAMILY_KEXT_EXEC,
-        path: IOSTORAGEFAMILY_KEXT_PATH,
-    },
-    BooterKext {
-        identifier: "com.pearos.pearboot.stub",
-        info: PEARBOOT_STUB_KEXT_INFO,
-        exec: PEARBOOT_STUB_KEXT_EXEC,
-        path: PEARBOOT_STUB_KEXT_PATH,
-    },
-    BooterKext {
-        identifier: "com.pearos.driver.PCIScan",
-        info: PCI_SCAN_KEXT_INFO,
-        exec: PCI_SCAN_KEXT_EXEC,
-        path: PCI_SCAN_KEXT_PATH,
-    },
-    #[cfg(feature = "pci-irq-test")]
-    BooterKext {
-        identifier: "com.pearos.test.PCIIRQ",
-        info: include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_irq_test_info.bin")),
-        exec: include_bytes!(concat!(env!("OUT_DIR"), "/xnu_pci_irq_test_exec.bin")),
-        path: b"/pearboot/PearPCIIRQTest.kext\0",
-    },
-    BooterKext {
-        identifier: "com.pearos.driver.VirtIO",
-        info: VIRTIO_KEXT_INFO,
-        exec: VIRTIO_KEXT_EXEC,
-        path: VIRTIO_KEXT_PATH,
-    },
-    BooterKext {
-        identifier: "com.pearos.gpu",
-        info: VIRTIO_GPU_KEXT_INFO,
-        exec: VIRTIO_GPU_KEXT_EXEC,
-        path: VIRTIO_GPU_KEXT_PATH,
-    },
-    BooterKext {
-        identifier: "com.pearos.vga",
-        info: VGA_KEXT_INFO,
-        exec: VGA_KEXT_EXEC,
-        path: VGA_KEXT_PATH,
-    },
-    BooterKext {
-        identifier: "com.pearos.ramfb",
-        info: RAMFB_KEXT_INFO,
-        exec: RAMFB_KEXT_EXEC,
-        path: RAMFB_KEXT_PATH,
-    },
-    BooterKext {
-        identifier: "com.apple.filesystems.ext4",
-        info: EXT4_KEXT_INFO,
-        exec: EXT4_KEXT_EXEC,
-        path: EXT4_KEXT_PATH,
-    },
-];
+/// Small bounded path builder for ESP file names. Paths are converted to UTF-16
+/// by the ESP helpers; here they stay as printable ASCII/UTF-8 bytes.
+#[derive(Clone, Copy)]
+struct PathBuf {
+    bytes: [u8; MAX_PATH],
+    len: usize,
+}
 
-/// The blobs the payload planner places: kext bundles first, RAM disk last.
-fn payload_blobs<'a>() -> (
-    [(&'a [u8], &'a [u8], &'a [u8]); pearboot_core::payload::MAX_BOOTER_KEXTS],
-    usize,
-    &'a [u8],
-) {
-    let mut kexts: [(&[u8], &[u8], &[u8]); pearboot_core::payload::MAX_BOOTER_KEXTS] =
-        [(&[], &[], b""); pearboot_core::payload::MAX_BOOTER_KEXTS];
-    for (index, kext) in BOOTER_KEXTS.iter().enumerate() {
-        kexts[index] = (kext.info, kext.exec, kext.path);
+impl PathBuf {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; MAX_PATH],
+            len: 0,
+        }
     }
-    (kexts, BOOTER_KEXTS.len(), PEARBOOT_RAMDISK)
+
+    fn push_str(&mut self, value: &str) -> bool {
+        let bytes = value.as_bytes();
+        if self.len + bytes.len() > self.bytes.len() {
+            return false;
+        }
+        self.bytes[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        true
+    }
+
+    fn push_component(&mut self, value: &str) -> bool {
+        if value.is_empty() {
+            return true;
+        }
+        if self.len != 0 && self.bytes[self.len - 1] != b'/' && !value.starts_with('/') {
+            if !self.push_str("/") {
+                return false;
+            }
+        }
+        self.push_str(value)
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
 }
 
-/// Reserved space is planned before any physical address exists, so it must be
-/// a function of the embedded blobs alone (`pearboot_core::payload`).
+fn kext_error_name(error: kext::Error) -> &'static str {
+    match error {
+        kext::Error::Plist(_) => "plist parse error",
+        kext::Error::MissingBundleIdentifier => "missing CFBundleIdentifier",
+        kext::Error::InvalidBundleIdentifier => "invalid CFBundleIdentifier",
+        kext::Error::MissingBundleVersion => "missing CFBundleVersion",
+        kext::Error::InvalidBundleVersion => "invalid CFBundleVersion",
+        kext::Error::InvalidCompatibleVersion => "invalid OSBundleCompatibleVersion",
+        kext::Error::CompatibleVersionTooHigh => "OSBundleCompatibleVersion above version",
+        kext::Error::InvalidPackageType => "CFBundlePackageType is not KEXT",
+        kext::Error::InvalidExecutableName => "invalid CFBundleExecutable",
+        kext::Error::MissingLibraries => "no OSBundleLibraries for executable kext",
+        kext::Error::InvalidLibrary => "invalid OSBundleLibraries entry",
+        kext::Error::InvalidLibraryVersion => "invalid library version",
+        kext::Error::TooManyLibraries => "too many OSBundleLibraries entries",
+        kext::Error::MissingKpiDependency => "executable kext has no com.apple.kpi dependency",
+        kext::Error::MissingExecutable => "missing kext executable",
+        kext::Error::NotKextBundle => "Mach-O is not a kext bundle",
+        kext::Error::NotX86_64 => "Mach-O is not x86_64",
+        kext::Error::BadMachO => "malformed Mach-O",
+        kext::Error::DebugSymbols => "Mach-O contains debug symbol entries",
+        kext::Error::TruncatedFat => "truncated universal Mach-O",
+        kext::Error::NoX86_64Slice => "universal Mach-O has no x86_64 slice",
+        kext::Error::StringTooLong(_) => "Info.plist string is too long",
+    }
+}
+
+/// A kext loaded from the ESP. Its file buffers stay in UEFI pool memory only
+/// until the payload is copied into the reserved structures tail, then they
+/// are returned to firmware before `ExitBootServices`.
+struct ExternalKext {
+    info: Option<esp::PoolBuffer>,
+    exec: Option<esp::PoolBuffer>,
+    exec_offset: usize,
+    exec_len: usize,
+    path: [u8; MAX_BUNDLE_PATH],
+    path_len: usize,
+    identifier: [u8; kext::MAX_IDENTIFIER_LEN],
+    identifier_len: usize,
+}
+
+impl ExternalKext {
+    fn identifier(&self) -> &str {
+        core::str::from_utf8(&self.identifier[..self.identifier_len]).unwrap_or("")
+    }
+
+    fn info_slice(&self) -> &[u8] {
+        self.info.as_ref().map(|buffer| buffer.as_slice()).unwrap_or(&[])
+    }
+
+    fn exec_slice(&self) -> &[u8] {
+        match self.exec.as_ref() {
+            Some(buffer) if self.exec_len != 0 => {
+                let raw = buffer.as_slice();
+                &raw[self.exec_offset..self.exec_offset + self.exec_len]
+            }
+            _ => &[],
+        }
+    }
+
+    fn path_slice(&self) -> &[u8] {
+        &self.path[..self.path_len]
+    }
+
+    fn free(&mut self, bs: &mut efi::BootServices) {
+        if let Some(buffer) = self.info.take() {
+            buffer.free(bs);
+        }
+        if let Some(buffer) = self.exec.take() {
+            buffer.free(bs);
+        }
+    }
+}
+
+fn relative_path(path: &str) -> &str {
+    path.trim_start_matches(|ch| ch == '/' || ch == '\\')
+}
+
+/// Read, validate and record one ESP kext bundle.
 ///
-/// The device tree follows the payload, so this is the span from the base of
-/// `boot_args` to the end of the payload: the page `boot_args` occupies plus
-/// whatever the payload itself needs.
-fn booter_payload_reservation_size() -> u64 {
-    let (kexts, count, ramdisk) = payload_blobs();
-    pearboot_core::PAGE_SIZE + pearboot_core::payload::reservation_bytes(&kexts[..count], ramdisk)
+/// `bundle` is either an absolute ESP path or a path relative to one of
+/// `search_roots` (OpenCore's `Kernel/Add` `BundlePath`). The Info.plist is
+/// validated with the same core parser used by `build.rs`; universal
+/// executables are narrowed to their x86_64 slice before they ever reach the
+/// kernel. Any failure only skips that bundle and is logged in detail.
+#[allow(clippy::too_many_arguments)]
+fn load_esp_kext(
+    console: &Console,
+    bs: &mut efi::BootServices,
+    root: *mut r_efi::protocols::file::Protocol,
+    search_roots: &[&str],
+    bundle: &str,
+    plist_path: &str,
+    executable_path: Option<&str>,
+    arch: Option<&str>,
+    external: &mut [Option<ExternalKext>],
+    count: &mut usize,
+) {
+    if !bootcfg::arch_matches(arch) {
+        console.puts("pearboot: skipping ESP kext with unsupported Arch: ");
+        console.puts(bundle);
+        console.puts("\n");
+        return;
+    }
+    if EMBEDDED_KEXTS.len() + *count >= pearboot_core::payload::MAX_BOOTER_KEXTS
+        || *count >= external.len()
+    {
+        console.puts("pearboot: too many booter kexts; skipping ");
+        console.puts(bundle);
+        console.puts("\n");
+        return;
+    }
+
+    let mut candidates = [PathBuf::new(); MAX_SCAN_DIRS + 1];
+    let mut candidate_count = 0usize;
+    if bundle.starts_with('/') || bundle.starts_with('\\') {
+        let mut candidate = PathBuf::new();
+        if candidate.push_str(bundle) {
+            candidates[0] = candidate;
+            candidate_count = 1;
+        }
+    } else {
+        for root_dir in search_roots {
+            let mut candidate = PathBuf::new();
+            if candidate.push_component(root_dir) && candidate.push_component(bundle) {
+                candidates[candidate_count] = candidate;
+                candidate_count += 1;
+            }
+        }
+    }
+    if candidate_count == 0 {
+        console.puts("pearboot: invalid ESP kext path: ");
+        console.puts(bundle);
+        console.puts("\n");
+        return;
+    }
+
+    let mut plist_relative = relative_path(plist_path);
+    if plist_relative.is_empty() {
+        plist_relative = "Contents/Info.plist";
+    }
+    let mut info_buf: Option<esp::PoolBuffer> = None;
+    let mut selected_bundle = PathBuf::new();
+    let mut selected_plist_path = PathBuf::new();
+    for candidate in &candidates[..candidate_count] {
+        let mut info_path = *candidate;
+        if !info_path.push_component(plist_relative) {
+            continue;
+        }
+        match esp::read_file(bs, root, info_path.as_str(), MAX_KEXT_INFO_SIZE) {
+            Ok(Some(buffer)) => {
+                selected_bundle = *candidate;
+                selected_plist_path = info_path;
+                info_buf = Some(buffer);
+                break;
+            }
+            Ok(None) => continue,
+            Err(status) => {
+                console.puts("pearboot: ESP read error for ");
+                console.puts(info_path.as_str());
+                console.puts(" status ");
+                console.hex_inline("", status.as_usize() as u64);
+                console.puts("\n");
+            }
+        }
+    }
+    let Some(info_buffer) = info_buf.as_ref() else {
+        console.puts("pearboot: ESP kext Info.plist not found: ");
+        console.puts(bundle);
+        console.puts("\n");
+        return;
+    };
+    let info_len = info_buffer.len();
+
+    let parsed = match kext::parse_info_plist(info_buffer.as_slice()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            console.puts("pearboot: invalid ESP kext Info.plist ");
+            console.puts(selected_plist_path.as_str());
+            console.puts(": ");
+            console.puts(kext_error_name(error));
+            console.puts("\n");
+            if let Some(buffer) = info_buf.take() {
+                buffer.free(bs);
+            }
+            return;
+        }
+    };
+    let identifier = parsed.identifier.as_str();
+    if EMBEDDED_KEXTS
+        .iter()
+        .any(|embedded| embedded.identifier == identifier)
+        || external
+            .iter()
+            .flatten()
+            .any(|existing| existing.identifier() == identifier)
+    {
+        console.puts("pearboot: skipping duplicate ESP kext ");
+        console.puts(identifier);
+        console.puts("\n");
+        if let Some(buffer) = info_buf.take() {
+            buffer.free(bs);
+        }
+        return;
+    }
+
+    let mut exec_buf: Option<esp::PoolBuffer> = None;
+    let mut exec_offset = 0usize;
+    let mut exec_len = 0usize;
+    if let Some(executable) = parsed.executable.as_ref() {
+        let mut executable_relative = PathBuf::new();
+        let mut path_ok = if let Some(configured) =
+            executable_path.filter(|configured| !configured.is_empty())
+        {
+            executable_relative.push_str(relative_path(configured))
+        } else {
+            executable_relative.push_str("Contents/MacOS/")
+                && executable_relative.push_str(executable.as_str())
+        };
+        if !path_ok {
+            console.puts("pearboot: ESP kext executable path too long for ");
+            console.puts(identifier);
+            console.puts("\n");
+            if let Some(buffer) = info_buf.take() {
+                buffer.free(bs);
+            }
+            return;
+        }
+        let mut exec_path = selected_bundle;
+        path_ok = exec_path.push_component(executable_relative.as_str());
+        if !path_ok {
+            console.puts("pearboot: ESP kext executable path too long for ");
+            console.puts(identifier);
+            console.puts("\n");
+            if let Some(buffer) = info_buf.take() {
+                buffer.free(bs);
+            }
+            return;
+        }
+        let raw_exec = match esp::read_file(bs, root, exec_path.as_str(), MAX_KEXT_EXEC_SIZE) {
+            Ok(Some(buffer)) => buffer,
+            Ok(None) => {
+                console.puts("pearboot: ESP kext executable not found: ");
+                console.puts(exec_path.as_str());
+                console.puts("\n");
+                if let Some(buffer) = info_buf.take() {
+                    buffer.free(bs);
+                }
+                return;
+            }
+            Err(status) => {
+                console.puts("pearboot: ESP read error for ");
+                console.puts(exec_path.as_str());
+                console.puts(" status ");
+                console.hex_inline("", status.as_usize() as u64);
+                console.puts("\n");
+                if let Some(buffer) = info_buf.take() {
+                    buffer.free(bs);
+                }
+                return;
+            }
+        };
+        let slice = match kext::validate_executable(&parsed, raw_exec.as_slice()) {
+            Ok(Some(slice)) => slice,
+            Ok(None) => {
+                console.puts("pearboot: ESP kext declared no executable unexpectedly: ");
+                console.puts(identifier);
+                console.puts("\n");
+                if let Some(buffer) = info_buf.take() {
+                    buffer.free(bs);
+                }
+                raw_exec.free(bs);
+                return;
+            }
+            Err(error) => {
+                console.puts("pearboot: invalid ESP kext executable ");
+                console.puts(exec_path.as_str());
+                console.puts(": ");
+                console.puts(kext_error_name(error));
+                console.puts("\n");
+                if let Some(buffer) = info_buf.take() {
+                    buffer.free(bs);
+                }
+                raw_exec.free(bs);
+                return;
+            }
+        };
+        exec_offset = slice.as_ptr() as usize - raw_exec.as_slice().as_ptr() as usize;
+        exec_len = slice.len();
+        exec_buf = Some(raw_exec);
+    }
+
+    let bundle_bytes = selected_bundle.as_str().as_bytes();
+    if bundle_bytes.len() + 1 > MAX_BUNDLE_PATH {
+        console.puts("pearboot: ESP kext bundle path too long: ");
+        console.puts(selected_bundle.as_str());
+        console.puts("\n");
+        if let Some(buffer) = info_buf.take() {
+            buffer.free(bs);
+        }
+        if let Some(buffer) = exec_buf.take() {
+            buffer.free(bs);
+        }
+        return;
+    }
+    let mut path = [0u8; MAX_BUNDLE_PATH];
+    path[..bundle_bytes.len()].copy_from_slice(bundle_bytes);
+    path[bundle_bytes.len()] = 0;
+    let path_len = bundle_bytes.len() + 1;
+
+    let mut identifier_bytes = [0u8; kext::MAX_IDENTIFIER_LEN];
+    let id_bytes = identifier.as_bytes();
+    identifier_bytes[..id_bytes.len()].copy_from_slice(id_bytes);
+    let identifier_len = id_bytes.len();
+
+    console.puts("pearboot: ESP kext ");
+    console.puts(identifier);
+    console.puts(" <- ");
+    console.puts(selected_bundle.as_str());
+    console.puts("\n");
+    console.hex("pearboot: ESP kext Info.plist bytes ", info_len as u64);
+    if exec_len != 0 {
+        console.hex("pearboot: ESP kext executable bytes ", exec_len as u64);
+    }
+
+    external[*count] = Some(ExternalKext {
+        info: info_buf,
+        exec: exec_buf,
+        exec_offset,
+        exec_len,
+        path,
+        path_len,
+        identifier: identifier_bytes,
+        identifier_len,
+    });
+    *count += 1;
 }
 
-fn payload_plan(layout: &plan::Layout) -> Option<pearboot_core::payload::PayloadPlan> {
+/// Scan a conventional ESP kext directory for `*.kext` bundles. Names are
+/// collected before loading so the directory handle is closed before any file
+/// I/O.
+fn scan_esp_kext_dir(
+    console: &Console,
+    bs: &mut efi::BootServices,
+    root: *mut r_efi::protocols::file::Protocol,
+    dir_path: &str,
+    external: &mut [Option<ExternalKext>],
+    count: &mut usize,
+) {
+    let mut names = [[0u8; MAX_SCAN_NAME]; MAX_SCAN_NAMES];
+    let mut lengths = [0u8; MAX_SCAN_NAMES];
+    let mut name_count = 0usize;
+    let mut truncated = false;
+    let result = esp::list_dir(bs, root, dir_path, |name, is_dir| {
+        if !is_dir
+            || name.len() < 5
+            || !name.as_bytes()[name.len() - 5..].eq_ignore_ascii_case(b".kext")
+        {
+            return;
+        }
+        if name.len() > MAX_SCAN_NAME || name_count >= MAX_SCAN_NAMES {
+            truncated = true;
+            return;
+        }
+        names[name_count][..name.len()].copy_from_slice(name.as_bytes());
+        lengths[name_count] = name.len() as u8;
+        name_count += 1;
+    });
+    match result {
+        Ok(Some(total)) => {
+            console.puts("pearboot: scanning ");
+            console.puts(dir_path);
+            console.puts("\n");
+            console.hex("pearboot: ESP directory entries ", total as u64);
+            console.hex("pearboot: ESP kext bundles found ", name_count as u64);
+            if truncated {
+                console.puts("pearboot: ESP kext directory scan truncated\n");
+            }
+        }
+        Ok(None) => return,
+        Err(status) => {
+            console.puts("pearboot: ESP directory read error for ");
+            console.puts(dir_path);
+            console.puts(" status ");
+            console.hex_inline("", status.as_usize() as u64);
+            console.puts("\n");
+            return;
+        }
+    }
+    for index in 0..name_count {
+        let name = match core::str::from_utf8(&names[index][..lengths[index] as usize]) {
+            Ok(name) => name,
+            Err(_) => continue,
+        };
+        let mut bundle = PathBuf::new();
+        if !bundle.push_str(dir_path) || !bundle.push_component(name) {
+            console.puts("pearboot: ESP kext path too long\n");
+            continue;
+        }
+        load_esp_kext(
+            console,
+            bs,
+            root,
+            &[],
+            bundle.as_str(),
+            "Contents/Info.plist",
+            None,
+            None,
+            external,
+            count,
+        );
+    }
+}
+
+/// Merge embedded and ESP kexts, order them by `OSBundleLibraries` and log
+/// dependency problems. The embedded system kexts are always kept: they are
+/// the storage/filesystem/PCI base pearOS needs, while ESP bundles add
+/// optional drivers such as Lilu/WhateverGreen/AppleALC.
+fn assemble_kexts<'a>(
+    console: &Console,
+    external: &'a [Option<ExternalKext>],
+    entries: &mut [KextEntry<'a>; pearboot_core::payload::MAX_BOOTER_KEXTS],
+) -> usize {
+    let mut count = 0usize;
+    for embedded in EMBEDDED_KEXTS {
+        if count == entries.len() {
+            break;
+        }
+        entries[count] = KextEntry {
+            identifier: embedded.identifier,
+            info: embedded.info,
+            exec: embedded.exec,
+            path: embedded.path,
+        };
+        count += 1;
+    }
+    for slot in external.iter().flatten() {
+        if count == entries.len() {
+            console.puts("pearboot: too many kexts; ignoring remaining ESP kexts\n");
+            break;
+        }
+        entries[count] = KextEntry {
+            identifier: slot.identifier(),
+            info: slot.info_slice(),
+            exec: slot.exec_slice(),
+            path: slot.path_slice(),
+        };
+        count += 1;
+    }
+
+    let mut infos: [&[u8]; pearboot_core::payload::MAX_BOOTER_KEXTS] =
+        [&[]; pearboot_core::payload::MAX_BOOTER_KEXTS];
+    for index in 0..count {
+        infos[index] = entries[index].info;
+    }
+    let mut order = [0usize; pearboot_core::payload::MAX_BOOTER_KEXTS];
+    match kext::order_kexts(&infos[..count], &mut order) {
+        Ok(ordered) if ordered == count => {
+            let mut reordered =
+                [KextEntry::EMPTY; pearboot_core::payload::MAX_BOOTER_KEXTS];
+            for index in 0..count {
+                reordered[index] = entries[order[index]];
+            }
+            entries[..count].copy_from_slice(&reordered[..count]);
+        }
+        Ok(_) => console.puts("pearboot: kext ordering returned a short result; keeping original order\n"),
+        Err(kext::OrderError::Cycle) => {
+            console.puts("pearboot: kext dependency cycle; keeping original order\n");
+        }
+        Err(error) => {
+            console.puts("pearboot: kext ordering failed: ");
+            console.puts(match error {
+                kext::OrderError::Plist(kext::Error::Plist(_)) => "plist parse error",
+                kext::OrderError::Plist(_) => "invalid kext metadata",
+                kext::OrderError::TooMany => "too many kexts",
+                kext::OrderError::OutputTooSmall => "order buffer too small",
+                kext::OrderError::Cycle => "dependency cycle",
+            });
+            console.puts("\n");
+        }
+    }
+
+    for index in 0..count {
+        infos[index] = entries[index].info;
+    }
+    match kext::first_dependency_problem(&infos[..count]) {
+        Ok(Some(problem)) => {
+            console.puts("pearboot: warning: kext ");
+            console.puts(entries[problem.kext_index].identifier);
+            console.puts(" has missing/incompatible dependency ");
+            console.puts(problem.library.as_str());
+            console.puts("\n");
+        }
+        Ok(None) => {}
+        Err(error) => {
+            console.puts("pearboot: dependency check failed: ");
+            console.puts(kext_error_name(error));
+            console.puts("\n");
+        }
+    }
+
+    console.puts("pearboot: kext load order:");
+    for entry in &entries[..count] {
+        console.puts(" ");
+        console.puts(entry.identifier);
+    }
+    console.puts("\n");
+    count
+}
+
+/// Build the `(info, executable, bundle path)` slices the payload planner
+/// places. Keeping this as a separate array avoids borrowing `entries` while
+/// the plan is computed.
+fn booter_payload_blobs<'a>(
+    entries: &[KextEntry<'a>],
+    blobs: &mut [(&'a [u8], &'a [u8], &'a [u8]); pearboot_core::payload::MAX_BOOTER_KEXTS],
+) -> usize {
+    let count = entries.len().min(blobs.len());
+    for (index, entry) in entries[..count].iter().enumerate() {
+        blobs[index] = (entry.info, entry.exec, entry.path);
+    }
+    count
+}
+
+fn payload_plan(
+    layout: &plan::Layout,
+    blobs: &[(&[u8], &[u8], &[u8])],
+    ramdisk: &[u8],
+) -> Option<pearboot_core::payload::PayloadPlan> {
     // `_BooterKextFileInfo` and the memory-device property both store 32-bit
     // physical addresses.
     if layout.booter_payload >= u32::MAX as u64 {
         return None;
     }
-
-    let (kexts, count, ramdisk) = payload_blobs();
     pearboot_core::payload::plan(
         layout.booter_payload,
         // The payloads live in the structures tail pearBoot reserved, so they
@@ -679,7 +1085,7 @@ fn payload_plan(layout: &plan::Layout) -> Option<pearboot_core::payload::Payload
         // the kernel keeps identity mapped ends at `stack_top`, and the device
         // tree starts at `devtree`.
         layout.devtree.min(layout.stack_top).min(u32::MAX as u64),
-        &kexts[..count],
+        blobs,
         ramdisk,
     )
 }
@@ -689,28 +1095,32 @@ fn payload_plan(layout: &plan::Layout) -> Option<pearboot_core::payload::Payload
 /// `Driver-<identifier>` per kext plus `RAMDisk` when a root image is embedded.
 fn place_payloads(
     console: &Console,
+    entries: &[KextEntry],
     plan: &pearboot_core::payload::PayloadPlan,
+    ramdisk_image: &[u8],
     out: &mut [MemoryMapEntry],
 ) -> Result<usize, efi::Status> {
     let mut used = 0;
 
-    for (kext, placed) in BOOTER_KEXTS.iter().zip(plan.kexts.iter().flatten()) {
-        // The property name is `Driver-<bundle identifier>`; a name that does
-        // not fit is a build-time mistake, not something to truncate. The
-        // kernel reads this dictionary in name order, and each driver starts
-        // lazily when its matching `PearPCIDevice` nub is published, so the
-        // order here does not gate driver startup.
-        let mut name = [0u8; 40];
-        let prefix = b"Driver-";
-        let id = kext.identifier.as_bytes();
-        if prefix.len() + id.len() + 1 > name.len() {
-            console.puts("pearboot: kext entry name too long\n");
-            return Err(efi::Status::LOAD_ERROR);
+    for (index, (kext, placed)) in entries
+        .iter()
+        .zip(plan.kexts.iter().flatten())
+        .enumerate()
+    {
+        // Device-tree property names are capped at 31 bytes. Short bundle ids
+        // keep `Driver-<id>`; long ids get a deterministic hashed name. The
+        // kernel only uses this key for the memory-map dictionary, while the
+        // actual bundle identifier comes from the Info.plist.
+        let mut name = [0u8; 32];
+        let mut name_len = kext::memory_map_kext_name(kext.identifier, index, &mut name);
+        if out[..used]
+            .iter()
+            .any(|existing| existing.name_str().as_bytes() == &name[..name_len])
+        {
+            name_len = kext::memory_map_kext_name_hashed(kext.identifier, index, &mut name);
         }
-        name[..prefix.len()].copy_from_slice(prefix);
-        name[prefix.len()..prefix.len() + id.len()].copy_from_slice(id);
         let entry = MemoryMapEntry::new(
-            &name[..prefix.len() + id.len() + 1],
+            &name[..name_len],
             placed.file_info_page as u32,
             BooterKextFileInfo::SIZE as u32,
         );
@@ -725,23 +1135,29 @@ fn place_payloads(
         };
 
         // SAFETY: every destination is inside the reserved structures tail, below
-        // stack_top, and the sources are valid static slices.
+        // stack_top, and each source slice was validated by the planner.
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                kext.info.as_ptr(),
-                placed.info.paddr as *mut u8,
-                placed.info.length as usize,
-            );
-            core::ptr::copy_nonoverlapping(
-                kext.exec.as_ptr(),
-                placed.exec.paddr as *mut u8,
-                placed.exec.length as usize,
-            );
-            core::ptr::copy_nonoverlapping(
-                kext.path.as_ptr(),
-                placed.bundle_path.paddr as *mut u8,
-                placed.bundle_path.length as usize,
-            );
+            if placed.info.length != 0 {
+                core::ptr::copy_nonoverlapping(
+                    kext.info.as_ptr(),
+                    placed.info.paddr as *mut u8,
+                    placed.info.length as usize,
+                );
+            }
+            if placed.exec.length != 0 {
+                core::ptr::copy_nonoverlapping(
+                    kext.exec.as_ptr(),
+                    placed.exec.paddr as *mut u8,
+                    placed.exec.length as usize,
+                );
+            }
+            if placed.bundle_path.length != 0 {
+                core::ptr::copy_nonoverlapping(
+                    kext.path.as_ptr(),
+                    placed.bundle_path.paddr as *mut u8,
+                    placed.bundle_path.length as usize,
+                );
+            }
             core::ptr::copy_nonoverlapping(
                 info.to_bytes().as_ptr(),
                 placed.file_info_page as *mut u8,
@@ -755,6 +1171,9 @@ fn place_payloads(
         }
         out[used] = entry;
         used += 1;
+        console.puts("pearboot: booter kext ");
+        console.puts(kext.identifier);
+        console.puts("\n");
         console.hex("pearboot: booter kext info ", placed.file_info_page);
     }
 
@@ -762,11 +1181,13 @@ fn place_payloads(
         // SAFETY: the range was reserved as part of the structures tail and is
         // page aligned at both ends.
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                PEARBOOT_RAMDISK.as_ptr(),
-                ramdisk.paddr as *mut u8,
-                PEARBOOT_RAMDISK.len(),
-            );
+            if !ramdisk_image.is_empty() {
+                core::ptr::copy_nonoverlapping(
+                    ramdisk_image.as_ptr(),
+                    ramdisk.paddr as *mut u8,
+                    ramdisk_image.len(),
+                );
+            }
         }
         if used >= out.len() {
             console.puts("pearboot: no room for the RAMDisk entry\n");
@@ -784,17 +1205,20 @@ fn place_payloads(
 
 fn collect_memory_map(
     console: &Console,
+    entries: &[KextEntry],
+    blobs: &[(&[u8], &[u8], &[u8])],
+    ramdisk: &[u8],
     layout: &plan::Layout,
     out: &mut [MemoryMapEntry],
 ) -> Result<usize, efi::Status> {
     if out.is_empty() {
         return Ok(0);
     }
-    let Some(plan) = payload_plan(layout) else {
+    let Some(plan) = payload_plan(layout, blobs, ramdisk) else {
         console.puts("pearboot: no room for booter payloads\n");
         return Ok(0);
     };
-    place_payloads(console, &plan, out)
+    place_payloads(console, entries, &plan, ramdisk, out)
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,6 +1597,80 @@ fn load(console: &Console, image: efi::Handle, st: *mut efi::SystemTable) -> ! {
     }
 }
 
+/// By-host CFPreferences waits for IOPlatformUUID even on machines whose
+/// SMBIOS Type 1 UUID is blank. Keep a per-machine identity in vendor NVRAM;
+/// never bake an identity shared by every installation into the ISO.
+fn fallback_system_uuid(st: &efi::SystemTable, console: &Console) -> [u8; 16] {
+    use r_efi::protocols::rng;
+    let mut vendor = efi::Guid::from_fields(
+        0x45f1ab61,
+        0xf682,
+        0x4c90,
+        0x83,
+        0x98,
+        &[0x1d, 0x73, 0x2b, 0xca, 0x07, 0xdf],
+    );
+    let mut name = (*b"PearOSSystemUUID\0").map(u16::from);
+    let mut id = [0u8; 16];
+    let mut size = id.len();
+    // SAFETY: both firmware tables are live before ExitBootServices.
+    let (rt, bs) = unsafe { (&*st.runtime_services, &*st.boot_services) };
+    let status = (rt.get_variable)(
+        name.as_mut_ptr(),
+        &mut vendor,
+        core::ptr::null_mut(),
+        &mut size,
+        id.as_mut_ptr().cast(),
+    );
+    if status == efi::Status::SUCCESS && size == id.len() && id[6] >> 4 == 4 && id[8] >> 6 == 2 {
+        console.puts("pearboot: restored platform UUID from NVRAM\n");
+        return id;
+    }
+
+    let mut guid = rng::PROTOCOL_GUID;
+    let mut interface = core::ptr::null_mut();
+    let found = (bs.locate_protocol)(&mut guid, core::ptr::null_mut(), &mut interface);
+    let rng = interface.cast::<rng::Protocol>();
+    let random = !is_error(found) && !rng.is_null() && {
+        // SAFETY: LocateProtocol returned EFI_RNG_PROTOCOL; the output
+        // buffer spans exactly the requested number of bytes.
+        let get_rng = unsafe { (*rng).get_rng };
+        !is_error(get_rng(
+            rng,
+            core::ptr::null_mut(),
+            id.len(),
+            id.as_mut_ptr(),
+        ))
+    };
+    if !random {
+        // Legacy firmware may lack EFI_RNG. This is a preferences namespace,
+        // not a security token. Mix boot timing with the firmware boot count.
+        let mut count = 0;
+        let start = rdtsc();
+        (bs.get_next_monotonic_count)(&mut count);
+        id[..8].copy_from_slice(&start.to_le_bytes());
+        id[8..].copy_from_slice(&(rdtsc() ^ count.rotate_left(17)).to_le_bytes());
+    }
+    id[6] = (id[6] & 0x0f) | 0x40;
+    id[8] = (id[8] & 0x3f) | 0x80;
+    let saved = (rt.set_variable)(
+        name.as_mut_ptr(),
+        &mut vendor,
+        efi::VARIABLE_NON_VOLATILE | efi::VARIABLE_BOOTSERVICE_ACCESS,
+        id.len(),
+        id.as_mut_ptr().cast(),
+    );
+    if is_error(saved) {
+        console.hex(
+            "pearboot: using session platform UUID; NVRAM error ",
+            saved.as_usize() as u64,
+        );
+    } else {
+        console.puts("pearboot: saved platform UUID in NVRAM\n");
+    }
+    id
+}
+
 fn try_load(
     console: &Console,
     image: efi::Handle,
@@ -1190,11 +1688,13 @@ fn try_load(
     // The device tree is written in place once the image run is reserved, so
     // its size is not known before planning; reserve its maximum instead.
     let (tables, ntables) = collect_config_tables(st);
-    let system_id = firmware_system_uuid(&tables[..ntables]);
+    let mut system_id = firmware_system_uuid(&tables[..ntables]);
     if system_id.is_some() {
         console.puts("pearboot: SMBIOS system UUID available\n");
     } else {
         console.puts("pearboot: SMBIOS system UUID unavailable\n");
+        // SAFETY: the UEFI entry point supplied the live system table.
+        system_id = Some(fallback_system_uuid(unsafe { &*st }, console));
     }
     let mut mcfg_allocations = [McfgAllocation {
         base: 0,
@@ -1351,6 +1851,185 @@ fn try_load(
         initial_tsc,
     };
 
+    // -----------------------------------------------------------------
+    // ESP configuration, OpenCore-style kext additions and boot-args.
+    // All firmware file/NVRAM access happens here, while boot services are
+    // still active. Kext buffers stay in pool memory until their payloads are
+    // copied into the reserved structures tail below.
+    // -----------------------------------------------------------------
+    let mut nvram_boot_args = [0u8; bootargs::BOOT_LINE_LENGTH];
+    let mut config_boot_args_buf = [0u8; bootcfg::MAX_BOOT_ARGS_LEN + 1];
+    let mut config_boot = bootcfg::ConfigBootArgs::default();
+    let mut config_source = "";
+    let mut external: [Option<ExternalKext>; MAX_EXTERNAL_KEXTS] =
+        core::array::from_fn(|_| None);
+    let mut external_count = 0usize;
+
+    let rt_ptr = unsafe { (*st).runtime_services };
+    let nvram_len = if rt_ptr.is_null() {
+        None
+    } else {
+        // SAFETY: the runtime-services table is valid before ExitBootServices.
+        esp::read_boot_args_nvram(unsafe { &*rt_ptr }, &mut nvram_boot_args)
+    };
+    if let Some(len) = nvram_len {
+        console.hex("pearboot: NVRAM boot-args bytes ", len as u64);
+    } else {
+        console.puts("pearboot: no NVRAM boot-args\n");
+    }
+
+    if let Some(root) = esp::locate_root(bs, image) {
+        console.puts("pearboot: ESP filesystem available\n");
+        let mut config_buffer: Option<esp::PoolBuffer> = None;
+        for path in ["/EFI/pearboot/config.plist", "/EFI/OC/config.plist"] {
+            match esp::read_file(bs, root, path, MAX_CONFIG_SIZE) {
+                Ok(Some(buffer)) => {
+                    config_source = path;
+                    config_buffer = Some(buffer);
+                    break;
+                }
+                Ok(None) => {}
+                Err(status) => {
+                    console.puts("pearboot: ESP config read error for ");
+                    console.puts(path);
+                    console.puts(" status ");
+                    console.hex_inline("", status.as_usize() as u64);
+                    console.puts("\n");
+                }
+            }
+        }
+
+        let mut kernel_add_present = false;
+        if let Some(buffer) = config_buffer.as_ref() {
+            console.puts("pearboot: reading config ");
+            console.puts(config_source);
+            console.puts("\n");
+            match bootcfg::parse_config_boot_args(
+                buffer.as_slice(),
+                &mut config_boot_args_buf,
+            ) {
+                Ok(parsed) => {
+                    config_boot = parsed;
+                    console.puts("pearboot: config boot-args ");
+                    if let Some(len) = parsed.value_len {
+                        console.puts("set: ");
+                        console.puts(
+                            core::str::from_utf8(&config_boot_args_buf[..len]).unwrap_or("<invalid>"),
+                        );
+                    } else if parsed.delete {
+                        console.puts("deleted");
+                    } else {
+                        console.puts("not present");
+                    }
+                    console.puts("\n");
+                }
+                Err(error) => {
+                    console.puts("pearboot: config boot-args parse failed: ");
+                    console.puts(match error {
+                        bootcfg::Error::Plist(_) => "plist parse error",
+                        bootcfg::Error::MissingRootDict => "root is not a dictionary",
+                        bootcfg::Error::InvalidConfigShape => "invalid config shape",
+                        bootcfg::Error::OutputTooSmall => "boot-args too long",
+                        bootcfg::Error::InvalidEntry => "invalid entry",
+                    });
+                    console.puts("\n");
+                }
+            }
+            let roots: &[&str] = if config_source.starts_with("/EFI/pearboot") {
+                &["/EFI/pearboot/Kexts", "/EFI/OC/Kexts"]
+            } else {
+                &["/EFI/OC/Kexts", "/EFI/pearboot/Kexts"]
+            };
+            let config_slice = buffer.as_slice();
+            match bootcfg::for_each_kernel_add(config_slice, |entry| {
+                let bundle = entry.bundle_path.as_str();
+                if !entry.enabled {
+                    console.puts("pearboot: Kernel/Add disabled: ");
+                    console.puts(bundle);
+                    console.puts("\n");
+                    return;
+                }
+                let plist = entry
+                    .plist_path
+                    .as_ref()
+                    .map(|path| path.as_str())
+                    .unwrap_or("Contents/Info.plist");
+                let executable = entry.executable_path.as_ref().map(|path| path.as_str());
+                let arch = entry.arch.as_ref().map(|value| value.as_str());
+                load_esp_kext(
+                    console,
+                    bs,
+                    root,
+                    roots,
+                    bundle,
+                    plist,
+                    executable,
+                    arch,
+                    &mut external,
+                    &mut external_count,
+                );
+            }) {
+                Ok(report) => {
+                    kernel_add_present = report.present;
+                    console.hex("pearboot: Kernel/Add entries ", report.total as u64);
+                    console.puts(if report.present {
+                        "pearboot: Kernel/Add present; directory scan skipped\n"
+                    } else {
+                        "pearboot: Kernel/Add absent; scanning kext directories\n"
+                    });
+                }
+                Err(error) => {
+                    console.puts("pearboot: Kernel/Add parse failed: ");
+                    console.puts(match error {
+                        bootcfg::Error::Plist(pearboot_core::plist::Error::Unsupported) => {
+                            "binary plists are unsupported"
+                        }
+                        bootcfg::Error::Plist(_) => "plist parse error",
+                        bootcfg::Error::MissingRootDict => "root is not a dictionary",
+                        bootcfg::Error::InvalidConfigShape => "Kernel/Add is not an array",
+                        bootcfg::Error::OutputTooSmall => "output too small",
+                        bootcfg::Error::InvalidEntry => "invalid Kernel/Add entry",
+                    });
+                    console.puts("\n");
+                }
+            }
+        } else {
+            console.puts("pearboot: no ESP config.plist; scanning kext directories\n");
+        }
+
+        if !kernel_add_present {
+            for directory in ["/EFI/OC/Kexts", "/EFI/pearboot/Kexts"] {
+                scan_esp_kext_dir(
+                    console,
+                    bs,
+                    root,
+                    directory,
+                    &mut external,
+                    &mut external_count,
+                );
+            }
+        }
+        if let Some(buffer) = config_buffer.take() {
+            buffer.free(bs);
+        }
+        esp::close_root(bs, root);
+    } else {
+        console.puts("pearboot: no ESP filesystem; using embedded kexts\n");
+    }
+    console.hex("pearboot: ESP kexts loaded ", external_count as u64);
+
+    let mut kext_entries =
+        [KextEntry::EMPTY; pearboot_core::payload::MAX_BOOTER_KEXTS];
+    let kext_count = assemble_kexts(console, &external, &mut kext_entries);
+    let mut payload_blobs =
+        [(&[][..], &[][..], &[][..]); pearboot_core::payload::MAX_BOOTER_KEXTS];
+    let payload_count = booter_payload_blobs(&kext_entries[..kext_count], &mut payload_blobs);
+    let payload_reservation = pearboot_core::PAGE_SIZE
+        + pearboot_core::payload::reservation_bytes(
+            &payload_blobs[..payload_count],
+            PEARBOOT_RAMDISK,
+        );
+
     // Snapshot independently of the PCI discovery path, including on OVMF
     // systems that supply all PCI windows through EFI Configuration().
     let snapshot = if cfg!(feature = "aml-runtime") {
@@ -1369,7 +2048,7 @@ fn try_load(
 
     let layout = plan::plan(
         &macho,
-        booter_payload_reservation_size(),
+        payload_reservation,
         devtree_capacity,
         MAP_BUFFER_BYTES,
     )
@@ -1438,7 +2117,19 @@ fn try_load(
     // describe. This has to happen before the device tree is written, because
     // the entries carry the physical addresses.
     let mut mmap_buf = [devtree::MemoryMapEntry::EMPTY; MAX_MEMORY_MAP_ENTRIES];
-    let mmap_len = collect_memory_map(console, &layout, &mut mmap_buf)?;
+    let mmap_len = collect_memory_map(
+        console,
+        &kext_entries[..kext_count],
+        &payload_blobs[..payload_count],
+        PEARBOOT_RAMDISK,
+        &layout,
+        &mut mmap_buf,
+    )?;
+    // The payloads now live in the reserved tail; return the ESP file buffers
+    // to firmware before ExitBootServices.
+    for slot in external.iter_mut().flatten() {
+        slot.free(bs);
+    }
     if mmap_len != 0 {
         console.hex("pearboot: memory-map entries ", mmap_len as u64);
     }
@@ -1519,8 +2210,100 @@ fn try_load(
     }
     let stub_phys = layout.stub + (stub_src as u64 - arch::stub as *const () as u64);
 
+    // Compose the XNU command line: feature-derived pearBoot defaults first,
+    // then the user's OpenCore-style arguments (config.plist NVRAM/Add or the
+    // Apple NVRAM boot-args variable). A user key replaces the default token
+    // with the same key, so serial=0 or rd=disk0s2 still override defaults.
+    let effective_user_args: &[u8] = if let Some(len) = config_boot.value_len {
+        &config_boot_args_buf[..len]
+    } else if config_boot.delete {
+        &[]
+    } else if let Some(len) = nvram_len {
+        &nvram_boot_args[..len]
+    } else {
+        &[]
+    };
+    let user_args = match core::str::from_utf8(effective_user_args) {
+        Ok(text) => text,
+        Err(_) => {
+            console.puts("pearboot: ignoring invalid UTF-8 boot-args\n");
+            ""
+        }
+    };
+    let mut default_args_buf = [0u8; bootargs::BOOT_LINE_LENGTH];
+    let default_args_len = bootcfg::default_boot_args(
+        !PEARBOOT_RAMDISK.is_empty(),
+        &mut default_args_buf,
+    )
+    .map_err(|_| efi::Status::LOAD_ERROR)?;
+    let default_args =
+        core::str::from_utf8(&default_args_buf[..default_args_len]).unwrap_or("");
+    let mut final_args_buf = [0u8; bootargs::BOOT_LINE_LENGTH];
+    let final_args_len = bootcfg::compose_boot_args(default_args, user_args, &mut final_args_buf)
+        .map_err(|_| {
+            console.puts("pearboot: composed boot-args exceed the XNU command-line limit\n");
+            efi::Status::LOAD_ERROR
+        })?;
+    let final_args =
+        core::str::from_utf8(&final_args_buf[..final_args_len]).unwrap_or("");
+    console.puts("pearboot: boot-args source ");
+    console.puts(if config_boot.value_len.is_some() {
+        config_source
+    } else if config_boot.delete {
+        "config.plist (deleted)"
+    } else if nvram_len.is_some() {
+        "NVRAM"
+    } else {
+        "defaults only"
+    });
+    console.puts("\n");
+    console.puts("pearboot: boot-args default: ");
+    console.puts(default_args);
+    console.puts("\n");
+    if !user_args.is_empty() {
+        console.puts("pearboot: boot-args user: ");
+        console.puts(user_args);
+        console.puts("\n");
+    }
+    console.puts("pearboot: boot-args final: ");
+    console.puts(final_args);
+    console.puts("\n");
+
+    // Mirror OpenCore's NVRAM Delete/Add processing for boot-args. The merged
+    // command line above is still what XNU receives, so the built-in serial
+    // and console arguments cannot be lost even if config.plist deletes the
+    // variable.
+    if !rt_ptr.is_null() {
+        // SAFETY: runtime services remain valid before ExitBootServices.
+        let rt = unsafe { &*rt_ptr };
+        if let Some(len) = config_boot.value_len {
+            let result = if len == 0 {
+                esp::write_boot_args_nvram(rt, None, true)
+            } else {
+                esp::write_boot_args_nvram(rt, Some(&config_boot_args_buf[..len]), false)
+            };
+            match result {
+                Ok(()) => console.puts("pearboot: updated NVRAM boot-args from config.plist\n"),
+                Err(status) => {
+                    console.puts("pearboot: NVRAM boot-args update failed status ");
+                    console.hex_inline("", status.as_usize() as u64);
+                    console.puts("\n");
+                }
+            }
+        } else if config_boot.delete {
+            match esp::write_boot_args_nvram(rt, None, true) {
+                Ok(()) => console.puts("pearboot: deleted NVRAM boot-args\n"),
+                Err(status) => {
+                    console.puts("pearboot: NVRAM boot-args delete failed status ");
+                    console.hex_inline("", status.as_usize() as u64);
+                    console.puts("\n");
+                }
+            }
+        }
+    }
+
     let mut args = BootArgs::new();
-    args.command_line(CMDLINE)
+    args.command_line(&final_args_buf[..final_args_len])
         .map_err(|_| efi::Status::LOAD_ERROR)?;
     args.set_device_tree(layout.devtree as u32, dt as u32);
     args.set_memory_map(

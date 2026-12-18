@@ -850,3 +850,514 @@ fn payload_holds_the_real_booter_kext_set() {
     }
     assert!(previous_end <= plan.ramdisk.expect("RAM disk").paddr as u64);
 }
+
+// ---------------------------------------------------------------------------
+// XML plist parser
+// ---------------------------------------------------------------------------
+
+use pearboot_core::bootcfg;
+use pearboot_core::kext;
+use pearboot_core::plist;
+
+#[test]
+fn plist_parses_xml_with_entities_comments_and_arrays() {
+    let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- a comment before a key -->
+    <key>CFBundleIdentifier</key>
+    <string>com.example.kext &amp; more</string>
+    <key>Flag</key>
+    <true/>
+    <key>Disabled</key>
+    <false/>
+    <key>Count</key>
+    <integer>42</integer>
+    <key>Nested</key>
+    <dict>
+        <key>List</key>
+        <array>
+            <string>one</string>
+            <string>two</string>
+        </array>
+    </dict>
+</dict>
+</plist>"#;
+    let doc = plist::Document::parse(xml).expect("parse");
+    let root = doc.root().as_dict().expect("root dict");
+    let mut buf = [0u8; 128];
+    let len = root
+        .get_str("CFBundleIdentifier", &mut buf)
+        .expect("string")
+        .expect("present");
+    assert_eq!(&buf[..len], b"com.example.kext & more");
+    assert_eq!(root.get("Flag").and_then(|n| n.as_bool()), Some(true));
+    assert_eq!(root.get("Disabled").and_then(|n| n.as_bool()), Some(false));
+    assert_eq!(root.get("Count").and_then(|n| n.as_integer()), Some(42));
+    let nested = root.get("Nested").and_then(|n| n.as_dict()).expect("nested");
+    let list = nested.get("List").and_then(|n| n.as_array()).expect("array");
+    let values: Vec<String> = list
+        .iter()
+        .map(|item| {
+            let mut value = [0u8; 32];
+            let len = item.unwrap().decode_str(&mut value).unwrap().unwrap();
+            String::from_utf8(value[..len].to_vec()).unwrap()
+        })
+        .collect();
+    assert_eq!(values, ["one", "two"]);
+}
+
+#[test]
+fn plist_rejects_binary_malformed_and_trailing_data() {
+    assert_eq!(
+        plist::Document::parse(b"bplist00....").err(),
+        Some(plist::Error::Unsupported)
+    );
+    assert!(plist::Document::parse(b"<plist><dict><key>x</key></dict></plist>").is_err());
+    assert_eq!(
+        plist::Document::parse(b"<string>a</string><string>b</string>").err(),
+        Some(plist::Error::TrailingData)
+    );
+    // UTF-8 BOM and self-closing empty string are accepted.
+    let doc = plist::Document::parse(b"\xef\xbb\xbf<plist><dict><key>k</key><string/></dict></plist>")
+        .expect("bom parse");
+    let root = doc.root().as_dict().unwrap();
+    let mut buf = [0u8; 8];
+    assert_eq!(root.get_str("k", &mut buf).unwrap(), Some(0));
+}
+
+// ---------------------------------------------------------------------------
+// Kext metadata, Mach-O selection and dependency ordering
+// ---------------------------------------------------------------------------
+
+fn kext_dict(fields: &str) -> Vec<u8> {
+    format!("<plist><dict>{fields}</dict></plist>").into_bytes()
+}
+
+fn minimal_kext_macho() -> Vec<u8> {
+    let mut raw = Vec::new();
+    put_u32(&mut raw, MH_MAGIC_64);
+    put_u32(&mut raw, CPU_TYPE_X86_64 as u32);
+    put_u32(&mut raw, 3);
+    raw.extend_from_slice(&0xb_u32.to_le_bytes()); // MH_KEXT_BUNDLE
+    put_u32(&mut raw, 0); // ncmds
+    put_u32(&mut raw, 0); // sizeofcmds
+    put_u32(&mut raw, 0); // flags
+    put_u32(&mut raw, 0); // reserved
+    raw
+}
+
+fn fat_with_x86_64_slice(slice: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&0xcafe_babe_u32.to_be_bytes());
+    raw.extend_from_slice(&2_u32.to_be_bytes());
+    let i386_offset = 8 + 2 * 20;
+    let x86_offset = i386_offset + 16;
+    // i386 entry (not a valid kext slice, just occupies space).
+    raw.extend_from_slice(&7_i32.to_be_bytes());
+    raw.extend_from_slice(&3_i32.to_be_bytes());
+    raw.extend_from_slice(&(i386_offset as u32).to_be_bytes());
+    raw.extend_from_slice(&16_u32.to_be_bytes());
+    raw.extend_from_slice(&4_u32.to_be_bytes());
+    // x86_64 entry.
+    raw.extend_from_slice(&CPU_TYPE_X86_64.to_be_bytes());
+    raw.extend_from_slice(&3_i32.to_be_bytes());
+    raw.extend_from_slice(&(x86_offset as u32).to_be_bytes());
+    raw.extend_from_slice(&(slice.len() as u32).to_be_bytes());
+    raw.extend_from_slice(&12_u32.to_be_bytes());
+    raw.extend_from_slice(&[0u8; 16]);
+    raw.extend_from_slice(slice);
+    raw
+}
+
+#[test]
+fn kext_info_plist_validation_rules() {
+    let ok = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.driver</string>\
+         <key>CFBundlePackageType</key><string>KEXT</string>\
+         <key>CFBundleVersion</key><string>1.2.3</string>\
+         <key>OSBundleCompatibleVersion</key><string>1.0</string>\
+         <key>CFBundleExecutable</key><string>Driver</string>\
+         <key>OSBundleLibraries</key><dict>\
+           <key>com.apple.kpi.libkern</key><string>8.0.0</string>\
+           <key>com.example.lib</key><string>1.0</string>\
+         </dict>",
+    );
+    let info = kext::parse_info_plist(&ok).expect("valid");
+    assert_eq!(info.identifier.as_str(), "com.example.driver");
+    assert_eq!(info.version.as_str(), "1.2.3");
+    assert!(info.declares_executable());
+    assert!(info.has_library("com.example.lib"));
+    assert_eq!(info.library_count, 2);
+
+    // An executable needs at least one com.apple.kpi dependency.
+    let no_kpi = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.driver</string>\
+         <key>CFBundleVersion</key><string>1.0</string>\
+         <key>CFBundleExecutable</key><string>Driver</string>\
+         <key>OSBundleLibraries</key><dict>\
+           <key>com.example.lib</key><string>1.0</string>\
+         </dict>",
+    );
+    assert!(matches!(
+        kext::parse_info_plist(&no_kpi),
+        Err(kext::Error::MissingKpiDependency)
+    ));
+
+    // Codeless personality kexts are valid without libraries.
+    let codeless = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.injector</string>\
+         <key>CFBundleVersion</key><string>1.0</string>",
+    );
+    let info = kext::parse_info_plist(&codeless).expect("codeless");
+    assert!(!info.declares_executable());
+
+    let bad_compatible = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.driver</string>\
+         <key>CFBundleVersion</key><string>1.0</string>\
+         <key>OSBundleCompatibleVersion</key><string>2.0</string>",
+    );
+    assert!(matches!(
+        kext::parse_info_plist(&bad_compatible),
+        Err(kext::Error::CompatibleVersionTooHigh)
+    ));
+    let bad_type = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.driver</string>\
+         <key>CFBundleVersion</key><string>1.0</string>\
+         <key>CFBundlePackageType</key><string>KEXT</string>",
+    );
+    assert!(kext::parse_info_plist(&bad_type).is_ok());
+    let not_kext = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.driver</string>\
+         <key>CFBundleVersion</key><string>1.0</string>\
+         <key>CFBundlePackageType</key><string>APPL</string>",
+    );
+    assert!(matches!(
+        kext::parse_info_plist(&not_kext),
+        Err(kext::Error::InvalidPackageType)
+    ));
+}
+
+#[test]
+fn kext_macho_validation_selects_thin_x86_64_slice() {
+    let thin = minimal_kext_macho();
+    let info = kext::parse_info_plist(&kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.driver</string>\
+         <key>CFBundleVersion</key><string>1.0</string>\
+         <key>CFBundleExecutable</key><string>Driver</string>\
+         <key>OSBundleLibraries</key><dict>\
+           <key>com.apple.kpi.libkern</key><string>8.0.0</string>\
+         </dict>",
+    ))
+    .unwrap();
+    let selected = kext::validate_executable(&info, &thin)
+        .expect("valid")
+        .expect("executable");
+    assert_eq!(selected, thin.as_slice());
+    let fat = fat_with_x86_64_slice(&thin);
+    let selected = kext::validate_executable(&info, &fat)
+        .expect("fat valid")
+        .expect("executable");
+    assert_eq!(selected, thin.as_slice());
+
+    let mut wrong_arch = thin.clone();
+    wrong_arch[4..8].copy_from_slice(&(7_i32.to_le_bytes()));
+    assert!(matches!(
+        kext::validate_kext_macho(&wrong_arch),
+        Err(kext::Error::NotX86_64)
+    ));
+    let bad_magic = vec![0u8; 64];
+    assert!(matches!(
+        kext::validate_kext_macho(&bad_magic),
+        Err(kext::Error::NotKextBundle)
+    ));
+    assert!(matches!(
+        kext::validate_executable(&info, &[]),
+        Err(kext::Error::MissingExecutable)
+    ));
+    // A fat container without any x86_64 slice is rejected.
+    let mut only_i386 = Vec::new();
+    only_i386.extend_from_slice(&0xcafe_babe_u32.to_be_bytes());
+    only_i386.extend_from_slice(&1_u32.to_be_bytes());
+    only_i386.extend_from_slice(&7_i32.to_be_bytes());
+    only_i386.extend_from_slice(&3_i32.to_be_bytes());
+    only_i386.extend_from_slice(&28_u32.to_be_bytes());
+    only_i386.extend_from_slice(&32_u32.to_be_bytes());
+    only_i386.extend_from_slice(&4_u32.to_be_bytes());
+    only_i386.extend_from_slice(&[0u8; 32]);
+    assert!(matches!(
+        kext::select_x86_64_slice(&only_i386),
+        Err(kext::Error::NoX86_64Slice)
+    ));
+}
+
+#[test]
+fn kext_dependency_ordering_reports_missing_incompatible_and_cycles() {
+    let lib_info = |id: &str, version: &str, libs: &str| {
+        kext_dict(&format!(
+            "<key>CFBundleIdentifier</key><string>{id}</string>\
+             <key>CFBundleVersion</key><string>{version}</string>\
+             <key>OSBundleCompatibleVersion</key><string>1.0</string>\
+             <key>CFBundleExecutable</key><string>Driver</string>\
+             <key>OSBundleLibraries</key><dict>{libs}</dict>"
+        ))
+    };
+    let a = lib_info(
+        "com.example.A",
+        "2.0",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>\
+         <key>com.example.B</key><string>1.0</string>",
+    );
+    let b = lib_info(
+        "com.example.B",
+        "1.5",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>",
+    );
+    let infos: Vec<&[u8]> = vec![a.as_slice(), b.as_slice()];
+    let mut order = [0usize; 8];
+    let count = kext::order_kexts(&infos, &mut order).expect("order");
+    assert_eq!(count, 2);
+    assert_eq!(&order[..count], &[1, 0]);
+    assert!(kext::first_dependency_problem(&infos).unwrap().is_none());
+
+    // A missing library is reported as absent (not incompatible).
+    let missing = lib_info(
+        "com.example.Missing",
+        "1.0",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>\
+         <key>com.example.Absent</key><string>1.0</string>",
+    );
+    let problem = kext::first_dependency_problem(&[missing.as_slice()])
+        .unwrap()
+        .expect("problem");
+    assert_eq!(problem.library.as_str(), "com.example.Absent");
+    assert!(!problem.incompatible);
+
+    // Requesting a version above the provider's CFBundleVersion is incompatible.
+    let needs_newer = lib_info(
+        "com.example.Newer",
+        "1.0",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>\
+         <key>com.example.B</key><string>9.0</string>",
+    );
+    let problem = kext::first_dependency_problem(&[needs_newer.as_slice(), b.as_slice()])
+        .unwrap()
+        .expect("problem");
+    assert_eq!(problem.library.as_str(), "com.example.B");
+    assert!(problem.incompatible);
+
+    // A provider without OSBundleCompatibleVersion cannot satisfy XNU.
+    let no_compatible = kext_dict(
+        "<key>CFBundleIdentifier</key><string>com.example.B</string>\
+         <key>CFBundleVersion</key><string>1.5</string>\
+         <key>CFBundleExecutable</key><string>Driver</string>\
+         <key>OSBundleLibraries</key><dict>\
+           <key>com.apple.kpi.libkern</key><string>8.0</string>\
+         </dict>",
+    );
+    let consumer = lib_info(
+        "com.example.C",
+        "1.0",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>\
+         <key>com.example.B</key><string>1.0</string>",
+    );
+    let problem = kext::first_dependency_problem(&[consumer.as_slice(), no_compatible.as_slice()])
+        .unwrap()
+        .expect("problem");
+    assert!(problem.incompatible);
+
+    // Cycles are rejected by the ordering pass.
+    let cyc_a = lib_info(
+        "com.example.CycA",
+        "1.0",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>\
+         <key>com.example.CycB</key><string>1.0</string>",
+    );
+    let cyc_b = lib_info(
+        "com.example.CycB",
+        "1.0",
+        "<key>com.apple.kpi.libkern</key><string>8.0</string>\
+         <key>com.example.CycA</key><string>1.0</string>",
+    );
+    assert!(matches!(
+        kext::order_kexts(&[cyc_a.as_slice(), cyc_b.as_slice()], &mut order),
+        Err(kext::OrderError::Cycle)
+    ));
+}
+
+#[test]
+fn xnu_version_parsing_and_memory_map_names() {
+    assert_eq!(
+        kext::parse_version("1.9.8"),
+        Some((1, 9, 8, 9, 0))
+    );
+    assert_eq!(
+        kext::parse_version("1.0.0b1"),
+        Some((1, 0, 0, 5, 1))
+    );
+    assert_eq!(
+        kext::parse_version("10.0.0d1"),
+        Some((10, 0, 0, 1, 1))
+    );
+    assert!(kext::parse_version("12345").is_none());
+    assert!(kext::parse_version("1.2.3.4").is_none());
+    assert!(kext::parse_version("1.2x").is_none());
+    assert!(kext::parse_version("").is_none());
+
+    let short = "com.example.a";
+    let mut name = [0u8; 32];
+    let len = kext::memory_map_kext_name(short, 0, &mut name);
+    assert_eq!(&name[..len], b"Driver-com.example.a");
+    let long_ids = [
+        "com.apple.iokit.IOStorageFamily",
+        "as.vit9696.WhateverGreen",
+        "as.acidanthera.BlueToolFixup",
+        "com.example.a.very.long.bundle.identifier.that.does.not.fit",
+    ];
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    for (index, id) in long_ids.iter().enumerate() {
+        let len = kext::memory_map_kext_name(id, index, &mut name);
+        assert!(len <= 31, "property name exceeds 31 bytes: {len}");
+        let value = name[..len].to_vec();
+        assert!(value.starts_with(b"Driver-"));
+        assert!(!seen.contains(&value));
+        seen.push(value);
+    }
+    let mut hashed_a = [0u8; 32];
+    let mut hashed_b = [0u8; 32];
+    let len_a = kext::memory_map_kext_name_hashed("as.vit9696.WhateverGreen", 3, &mut hashed_a);
+    let len_b = kext::memory_map_kext_name_hashed("as.vit9696.WhateverGreen", 4, &mut hashed_b);
+    assert_ne!(hashed_a[..len_a], hashed_b[..len_b]);
+    assert!(len_a <= 31 && len_b <= 31);
+}
+
+// ---------------------------------------------------------------------------
+// OpenCore-style config and boot-args composition
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bootcfg_parses_nvram_boot_args_and_kernel_add() {
+    let config = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>NVRAM</key><dict>
+    <key>Add</key><dict>
+      <key>{}</key><dict>
+        <key>boot-args</key><string>-v custom=1</string>
+      </dict>
+    </dict>
+  </dict>
+  <key>Kernel</key><dict>
+    <key>Add</key><array>
+      <dict>
+        <key>BundlePath</key><string>Lilu.kext</string>
+        <key>Enabled</key><true/>
+        <key>Arch</key><string>x86_64</string>
+      </dict>
+      <dict>
+        <key>BundlePath</key><string>Disabled.kext</string>
+        <key>Enabled</key><false/>
+        <key>PlistPath</key><string>Contents/Info.plist</string>
+        <key>ExecutablePath</key><string>Contents/MacOS/Disabled</string>
+      </dict>
+    </array>
+  </dict>
+</dict></plist>"#,
+        bootcfg::APPLE_BOOT_VARS_GUID
+    );
+    let mut buf = [0u8; 256];
+    let parsed = bootcfg::parse_config_boot_args(config.as_bytes(), &mut buf).expect("boot args");
+    assert_eq!(parsed.value_len, Some(11));
+    assert!(!parsed.delete);
+    assert_eq!(&buf[..11], b"-v custom=1");
+
+    let mut entries = 0usize;
+    let mut first_bundle = String::new();
+    let report = bootcfg::for_each_kernel_add(config.as_bytes(), |entry| {
+        if entries == 0 {
+            first_bundle = entry.bundle_path.as_str().to_string();
+            assert!(entry.enabled);
+            assert_eq!(entry.arch.as_ref().map(|a| a.as_str()), Some("x86_64"));
+        } else {
+            assert!(!entry.enabled);
+            assert_eq!(
+                entry.executable_path.as_ref().map(|p| p.as_str()),
+                Some("Contents/MacOS/Disabled")
+            );
+        }
+        entries += 1;
+    })
+    .expect("kernel add");
+    assert!(report.present);
+    assert_eq!(report.total, 2);
+    assert_eq!(entries, 2);
+    assert_eq!(first_bundle, "Lilu.kext");
+    assert!(bootcfg::arch_matches(Some("x86_64")));
+    assert!(bootcfg::arch_matches(Some("Any")));
+    assert!(!bootcfg::arch_matches(Some("arm64")));
+
+    // NVRAM/Delete/<GUID>/boot-args marks the variable deleted.
+    let delete_config = format!(
+        "<plist><dict><key>NVRAM</key><dict><key>Delete</key><dict>\
+         <key>{}</key><array><string>boot-args</string></array>\
+         </dict></dict></dict></plist>",
+        bootcfg::APPLE_BOOT_VARS_GUID
+    );
+    let parsed =
+        bootcfg::parse_config_boot_args(delete_config.as_bytes(), &mut buf).expect("delete");
+    assert!(parsed.delete);
+    assert_eq!(parsed.value_len, None);
+}
+
+#[test]
+fn bootcfg_defaults_compose_and_override_without_losing_required_args() {
+    let mut defaults = [0u8; 512];
+    let len = bootcfg::default_boot_args(false, &mut defaults).expect("defaults");
+    let defaults = std::str::from_utf8(&defaults[..len]).unwrap();
+    for required in [
+        "-v",
+        "keepsyms=1",
+        "serial=3",
+        "startup_debug=1",
+        "pear_gop_console=1",
+        "pear_ps2_keyboard=1",
+    ] {
+        assert!(defaults.split(' ').any(|token| token == required), "{required} missing");
+    }
+    assert!(!defaults.contains("rd=md0"));
+    let mut ramdisk_defaults = [0u8; 512];
+    let len = bootcfg::default_boot_args(true, &mut ramdisk_defaults).expect("ramdisk defaults");
+    let with_ramdisk = std::str::from_utf8(&ramdisk_defaults[..len]).unwrap();
+    assert!(with_ramdisk.contains("pear_root_ext4=1"));
+    assert!(with_ramdisk.contains("rd=md0"));
+
+    let mut out = [0u8; 512];
+    let len = bootcfg::compose_boot_args(
+        "-v serial=3 rd=md0 pear_gop_console=1",
+        "serial=0 foo=1 foo=2 -v",
+        &mut out,
+    )
+    .expect("compose");
+    let composed = std::str::from_utf8(&out[..len]).unwrap();
+    assert_eq!(
+        composed.split(' ').collect::<Vec<_>>(),
+        ["rd=md0", "pear_gop_console=1", "serial=0", "foo=2", "-v"]
+    );
+
+    // User tokens that do not override anything are appended once.
+    let len = bootcfg::compose_boot_args("serial=3", "custom=1 custom=1", &mut out)
+        .expect("compose");
+    assert_eq!(std::str::from_utf8(&out[..len]).unwrap(), "serial=3 custom=1");
+
+    // Overflow is an explicit error rather than silent truncation.
+    let mut small = [0u8; 8];
+    assert_eq!(
+        bootcfg::compose_boot_args("-v serial=3", "", &mut small).unwrap_err(),
+        bootcfg::Error::OutputTooSmall
+    );
+    assert_eq!(
+        bootcfg::default_boot_args(false, &mut small).unwrap_err(),
+        bootcfg::Error::OutputTooSmall
+    );
+}

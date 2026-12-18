@@ -9,11 +9,17 @@
 #   scripts/build-pearboot.sh [--output FILE] [--target-dir DIR] [--debug]
 #
 # Environment:
-#   PEARBOOT_KERNEL     kernel Mach-O to embed
-#                       (default: build/xnu/obj/DEVELOPMENT_X86_64/kernel.development)
-#   PEARBOOT_KEXT_DIR   directory holding the `.kext` bundles to embed
-#                       (default: build/kexts)
-#   PEARBOOT_FEATURES   Cargo features (default: efi; force-aml or intx-routes for tests)
+#   PEARBOOT_KERNEL          kernel Mach-O to embed
+#                            (default: build/xnu/obj/DEVELOPMENT_X86_64/kernel.development)
+#   PEARBOOT_KEXT_DIR        directory holding the core `.kext` bundles to embed
+#                            (default: build/kexts)
+#   PEARBOOT_EXTRA_KEXTS     path-list (':') of extra `.kext` bundles or
+#                            directories to embed after the core kexts
+#   PEARBOOT_EXTRA_KEXT_DIR  one extra directory to scan for `.kext` bundles
+#   PEARBOOT_ROOTFS          RAM-disk image to embed (default: <kext dir>/ramdisk.ext4)
+#   PEARBOOT_BUILD_KEXTS     build the core kexts automatically when the kext
+#                            directory does not exist yet (default: 1)
+#   PEARBOOT_FEATURES        Cargo features (default: efi; force-aml or intx-routes for tests)
 # Requires nightly Rust for the pinned ACPI interpreter.
 
 set -euo pipefail
@@ -44,7 +50,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,16p' "$0"
+            sed -n '2,22p' "$0"
             exit 0
             ;;
         *)
@@ -59,44 +65,13 @@ if [ ! -f "$KERNEL" ]; then
     echo "build it first: scripts/build-xnu.sh" >&2
     exit 1
 fi
-# The loader embeds every booter kext, not just the stub: the build only needs
-# one of them to be missing to know scripts/build-kexts.sh has not run (or has
-# run against a stale tree).
-if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ]; then
-    for bundle_exe in PearBootStub/PearBootStub \
-                      PearPCIScan/PearPCIScan \
-                      PearVirtIO/PearVirtIO \
-                      PearVirtIOGpu/PearVirtIOGpu \
-                  PearVGA/PearVGA \
-                  PearRamfb/PearRamfb \
-                      PearVGA/PearVGA \
-                  PearRamfb/PearRamfb \
-                      PearRamfb/PearRamfb \
-                      IOStorageFamily/IOStorageFamily \
-                      ext4/ext4; do
-        if [ ! -f "$KEXT_DIR/${bundle_exe%%/*}.kext/Contents/MacOS/${bundle_exe##*/}" ]; then
-            "$ROOT/scripts/build-kexts.sh" >/dev/null
-            break
-        fi
-    done
+# Kext metadata, x86_64 slice selection and dependency ordering are validated
+# by build.rs from each bundle's real Info.plist, so the script keeps no
+# duplicate hardcoded kext list. Still bootstrap the core kext tree when it has
+# never been built; missing/broken individual bundles are reported by build.rs.
+if [ "${PEARBOOT_BUILD_KEXTS:-1}" = "1" ] && [ ! -d "$KEXT_DIR" ]; then
+    "$ROOT/scripts/build-kexts.sh" >/dev/null
 fi
-for bundle_exe in PearBootStub/PearBootStub \
-                  PearPCIScan/PearPCIScan \
-                  PearVirtIO/PearVirtIO \
-                  PearVirtIOGpu/PearVirtIOGpu \
-                  PearVGA/PearVGA \
-                  PearRamfb/PearRamfb \
-                  IOStorageFamily/IOStorageFamily \
-                  ext4/ext4; do
-    bundle=${bundle_exe%%/*}
-    exe=${bundle_exe##*/}
-    if [ ! -f "$KEXT_DIR/$bundle.kext/Contents/Info.plist" ] || \
-       [ ! -f "$KEXT_DIR/$bundle.kext/Contents/MacOS/$exe" ]; then
-        echo "build-pearboot.sh: kext payload missing: $KEXT_DIR/$bundle.kext" >&2
-        echo "build it first: scripts/build-kexts.sh" >&2
-        exit 1
-    fi
-done
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "build-pearboot.sh: cargo not found (install Rust)" >&2
@@ -109,8 +84,9 @@ if ! rustup target list --toolchain nightly --installed 2>/dev/null | grep -qx x
     exit 1
 fi
 
-export PEARBOOT_KERNEL=$KERNEL
-export PEARBOOT_KEXT_DIR=$KEXT_DIR
+export PEARBOOT_KERNEL=${PEARBOOT_KERNEL:-$KERNEL}
+export PEARBOOT_KEXT_DIR=${PEARBOOT_KEXT_DIR:-$KEXT_DIR}
+export PEARBOOT_ROOTFS=${PEARBOOT_ROOTFS:-$KEXT_DIR/ramdisk.ext4}
 export CARGO_TARGET_DIR=$TARGET_DIR
 
 echo "==> pearBoot ($PROFILE, kernel $KERNEL)"

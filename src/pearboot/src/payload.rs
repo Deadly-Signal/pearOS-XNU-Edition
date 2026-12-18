@@ -50,7 +50,7 @@ pub struct KextPayload {
 
 /// Ceiling on booter kext bundles the loader can publish. The kernel reads
 /// `Driver-*` in property order, so a limit only bounds the loader's buffers.
-pub const MAX_BOOTER_KEXTS: usize = 16;
+pub const MAX_BOOTER_KEXTS: usize = 64;
 
 /// A whole plan: the placed kexts followed, optionally, by the RAM disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

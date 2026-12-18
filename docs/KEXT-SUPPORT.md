@@ -275,6 +275,34 @@ header tier enough to crash the kext later in boot, so it is not done. The mount
 is proved by the zeroed-image control above.
 
 
+## 3c. OpenCore-style kext loading from the ESP
+
+pearBoot embeds its core kexts from `build/kexts`, but additional drivers can
+be loaded from the EFI System Partition at boot:
+
+- `/EFI/pearboot/config.plist` or `/EFI/OC/config.plist` supplies OpenCore
+  `Kernel/Add` entries (`BundlePath`, `PlistPath`, `ExecutablePath`, `Arch`,
+  `Enabled`). When no `Kernel/Add` array exists, `/EFI/OC/Kexts` and
+  `/EFI/pearboot/Kexts` are scanned for `*.kext` bundles.
+- Each `Info.plist` is parsed and validated (`CFBundleIdentifier`,
+  `CFBundleVersion`, `OSBundleCompatibleVersion`, `CFBundlePackageType`,
+  `CFBundleExecutable`, `OSBundleLibraries`), and universal executables are
+  narrowed to their x86_64 slice. Bad bundles are logged and skipped rather
+  than aborting the boot.
+- Embedded and ESP kexts are merged, deduplicated by bundle identifier and
+  dependency-ordered using `OSBundleLibraries`; missing or incompatible
+  dependencies are logged as warnings. The build script and runtime share the
+  same `plist`/`kext` core modules.
+- Kext files are read into UEFI pool buffers while boot services are active,
+  copied into the reserved structures tail with the rest of the payload, and
+  their pool buffers are freed before `ExitBootServices`.
+- Long bundle identifiers get deterministic hashed `Driver-*` memory-map names
+  so every entry stays within the 31-byte device-tree property-name limit.
+
+The same `config.plist` can set `NVRAM/Add/<Apple GUID>/boot-args` or delete
+it through `NVRAM/Delete`; see `docs/PEARBOOT.md` for the boot-argument
+composition rules.
+
 ## Order of work
 
 1. ~~Finish the in-kernel pthread provider~~ (`docs/PTHREAD-PROVIDER.md`);

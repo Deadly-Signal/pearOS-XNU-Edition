@@ -45,6 +45,12 @@ copy lands in unmapped memory and faults inside the loader before `pstart`.
    `/efi/platform/InitialTSC`, `/efi/configuration-table/<GUID>` with
    `alias = ACPI_20`, and `/efi/runtime-services/table`. String values include
    their NUL terminator: XNU compares node names with `strcmp`.
+   The firmware SMBIOS Type 1 UUID is published as `/efi/platform/system-id`.
+   If firmware omits it, pearBoot creates a version-4 UUID with EFI RNG (using
+   firmware timing only when RNG is unavailable) and persists it in a
+   pearOS-owned NVRAM variable when writes are supported. This keeps
+   `IOPlatformUUID` and by-host preferences stable across boots; read-only
+   firmware still gets a per-boot UUID.
    `/chosen/memory-map` carries the booter payloads: one `Driver-<bundle id>`
    entry per kext (`IOStorageFamily`, the stub, `ext4`) plus `RAMDisk` when a
    root image is embedded, and `rd=md0` is appended to the command line (see
@@ -113,10 +119,42 @@ Environment:
 | Variable | Meaning |
 | --- | --- |
 | `PEARBOOT_KERNEL` | kernel Mach-O to embed |
-| `PEARBOOT_KEXT_DIR` | directory holding the `.kext` bundles to embed |
+| `PEARBOOT_KEXT_DIR` | directory holding the core `.kext` bundles to embed |
+| `PEARBOOT_EXTRA_KEXTS` | `:`-separated extra `.kext` bundles or directories to embed after the core kexts |
+| `PEARBOOT_EXTRA_KEXT_DIR` | one extra directory to scan for `.kext` bundles |
 | `PEARBOOT_ROOTFS` | RAM-disk image to embed (default `build/kexts/ramdisk.ext4`) |
 | `CARGO_TARGET_DIR` | cargo build directory |
 | `PEARBOOT_FEATURES` | `efi` by default; `force-aml` bypasses UEFI PCI windows; `intx-routes` retains UEFI windows and opts into validated AML interrupt routing; `pci-irq-test` embeds the optional EDU test kext; `fixed-sci` enables fixed power-button SCI delivery |
+
+## OpenCore-style kexts and boot arguments
+
+At run time pearBoot reads an optional OpenCore-style XML `config.plist` from
+`/EFI/pearboot/config.plist` or `/EFI/OC/config.plist` on the ESP:
+
+- `Kernel/Add` entries (`BundlePath`, `PlistPath`, `ExecutablePath`, `Arch`,
+  `Enabled`) load kext bundles from `/EFI/OC/Kexts` (falling back to
+  `/EFI/pearboot/Kexts`). `Arch` accepts `x86_64` or `Any`; other values are
+  skipped. If no `Kernel/Add` array is present, pearBoot scans both
+  `/EFI/OC/Kexts` and `/EFI/pearboot/Kexts` for `*.kext` bundles.
+- Every ESP kext's `Info.plist` is parsed and validated with the same core
+  rules as the embedded kexts. Universal Mach-O executables are narrowed to
+  their x86_64 slice, and duplicate bundle identifiers are skipped. Embedded
+  pearOS system kexts (`IOStorageFamily`, `ext4`, PCI/VirtIO/VGA/RAMFB and the
+  stub) remain the base set; ESP bundles add drivers such as Lilu,
+  WhateverGreen, AppleALC, AMFIPass, BlueToolFixup, DebugEnhancer and
+  ECEnabler. All kexts are ordered by `OSBundleLibraries` dependencies before
+  being placed; dependency problems are logged but do not reject a load.
+- `NVRAM/Add/<7C436110-AB2A-4BBB-A880-FE41995C9F82>/boot-args` overrides the
+  boot arguments and `NVRAM/Delete/<same GUID>` containing `boot-args` clears
+  them. Without a config value, pearBoot reads the Apple `boot-args` NVRAM
+  variable. The selected user arguments are composed over compile-time
+  feature defaults (`-v keepsyms=1 serial=3 startup_debug=1
+  pear_gop_console=1 pear_ps2_keyboard=1`, plus the enabled test feature and
+  `pear_root_ext4=1 rd=md0` when a RAM disk is embedded): a user key replaces
+  the default token with the same key, and duplicates are removed. The source
+  and final command line are logged.
+- Memory-map `Driver-*` property names are kept within the 31-byte device-tree
+  limit using deterministic hashed names when a bundle identifier is too long.
 
 ## Next steps (boot pass)
 
