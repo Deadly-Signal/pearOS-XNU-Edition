@@ -1,134 +1,53 @@
 # Real Darwin userland
 
-How pearOS goes from the bootstrap shell to the real Darwin stack — dyld,
-libSystem, and pearOS's own `launchd` — and what is verified and what is not.
+How pearOS builds and stages the Darwin runtime, pearOS-bsd services, and desktop
+applications on top of dyld, libSystem, and pearOS's own `launchd`.
 
-## Where the binaries come from
+## Build and stage
 
-There are two paths, and both are supported:
-
-1. **Substitute the prebuilt artifact** (what a normal build does). A few MB.
-2. **Compile from source in CI** (`.github/workflows/darwin-userland-source.yml`).
-   Slower, but it proves the sources still build and gives us our own artifacts.
-
-Either way the sources are **PureDarwin's**. [PureDarwin](https://github.com/PureDarwin/PureDarwin)
-builds them from Apple's **open-source** trees, and its SDK is assembled from
-open headers, so **no Apple SDK is downloaded or redistributed**. PureDarwin
-publishes the results on its binary cache, `https://hydra.lab004.dev`.
-
-The artifacts are **not** committed: they are Apple/PSL-licensed binaries, and
-both paths reproduce them.
-
-### Path 1: substitute (default)
+The unified entry point uses PureDarwin's pinned binary-cache outputs for
+runtime dependencies when available; Nix builds only cache misses. It then
+builds the checked-out pearOS-bsd applications, daemons, services, display
+stack, and frameworks in dependency order. It verifies symbols, executable
+entry points, architectures, and staged Mach-O load-command closure; it does
+not build an ISO or launch QEMU:
 
 ```sh
-scripts/fetch-puredarwin-userland.sh   # download; writes build/darwin-pd/store-paths.env
-scripts/stage-darwin-userland.sh       # install into the root image
+./scripts/build-pearos-userland.sh
 ```
 
-`fetch-puredarwin-userland.sh` needs a PureDarwin checkout at
-`third_party/PureDarwin` (override with `PEAROS_PD_FLAKE`). The project uses one
-machine-wide Nix store at `/nix/store`; do not set a custom `--store` or create
-per-project Nix stores. PureDarwin toolchain outputs contain absolute references
-to this canonical path, so separate stores leave dependencies dangling and waste
-disk space. `scripts/lib/nix-toolchain.sh` prefers the supported Nix CLI from the
-system profile, even when an older Nix is earlier on `PATH`. If no supported
-CLI is available, `scripts/setup-nix.sh` installs the official single-user
-client and enables flakes plus the PureDarwin cache in the user's Nix
-configuration. Nix setup can also be run explicitly. Substitution is passed with
-`--option substituters` on the command line, because Nix ignores a
-`substituters` line in `nix.conf` for an untrusted user.
-Nix also needs PureDarwin's full Git history to compute the flake's `revCount`.
-If the submodule was initialized with `--depth 1`, run
-`git -C third_party/PureDarwin fetch --unshallow` before fetching the runtime.
+This avoids rebuilding PureDarwin's full dependency graph on a clean host.
+Only uncached PureDarwin outputs, the downstream-patched Onyx2D/CoreGraphics
+overlays, and pearOS-bsd targets that need local source changes are compiled
+here. Use `--from-source` only when intentionally validating PureDarwin's full
+manifest; it rebuilds every output in
+`scripts/lib/puredarwin-source-targets.list` and can take hours.
+If the local PureDarwin checkout is dirty, the default build creates a temporary
+clean worktree at that same pinned commit for Nix cache lookup, preserving the
+developer's edited checkout. Set `PEAROS_PD_USE_DIRTY_FLAKE=1` only when testing
+local PureDarwin Nix-expression changes.
+`--inventory` lists the discovered pearOS app recipes without building. The
+output tree is `build/pearos-userland`, with the deployable root layout at
+`build/pearos-userland/stage`.
+In optional `--from-source` mode, the reference and source phases use Nix
+`--fallback`: valid cache outputs are still substituted, while a missing or
+hash-invalid substitute is rebuilt from its pinned derivation instead of
+aborting. When a reference must be built locally, the `--rebuild` phase still
+compiles it again, but compares against that local reference rather than an
+invalid cache output.
 
-The script first probes `$PEAROS_PD_CACHE/nix-cache-info` (default
-`https://hydra.lab004.dev`) with a bounded timeout. On an upstream outage it
-exits 75 (`EX_TEMPFAIL`) without touching an existing `store-paths.env`. The
-script also retries transient HTTP 408/429/5xx errors while substituting an
-artifact, then returns 75 if the cache remains unavailable. The bootable-ISO
-workflow warns and builds/tests the ISO with the static bootstrap root image
-for either outage path; configuration and flake errors remain fatal. Once the
-cache is available again, the normal Darwin userland stage resumes.
+The project uses the canonical machine-wide Nix store at `/nix/store`, since
+PureDarwin outputs contain absolute store references. The pinned PureDarwin
+flake and its source submodules are used by both build workflows. PureDarwin's
+SDK is assembled from open headers; no Apple SDK or private Apple runtime
+binaries are downloaded or redistributed.
 
-### Path 2: compile from source in CI
-
-`.github/workflows/darwin-userland-source.yml` (manual or weekly) builds at the
-PureDarwin revision pinned by this repository's submodule, checks the outputs
-are x86_64 Mach-O, packages them as `darwin-userland-x86_64.tar.gz` and uploads
-it as a GitHub Actions artifact. The ISO and source-build workflows both use
-that gitlink, so their PureDarwin package sets cannot drift independently. Both
-clone the pinned revision with full history because Nix needs PureDarwin's
-`revCount` during flake evaluation; the source workflow does not publish
-releases automatically.
-Then:
-
-```sh
-PEAROS_USERLAND_TARBALL=/path/to/darwin-userland-x86_64.tar.gz \
-  scripts/stage-darwin-userland.sh
-```
-
-To fetch the newest CI artifact without leaving the shell:
-
-```sh
-gh run download "$(gh run list --workflow 'Darwin userland from source' \
-    --limit 1 --json databaseId -q '.[0].databaseId')" \
-    --name darwin-userland-x86_64 --dir /tmp/userland
-PEAROS_USERLAND_TARBALL=/tmp/userland/darwin-userland-x86_64.tar.gz \
-  scripts/stage-darwin-userland.sh
-scripts/test-darwin-shell-qemu.sh --toybox
-```
-
-The artifact contains bash, zsh, **toybox** and its `applets.txt`. Toybox is one
-multi-call binary configured with ~90 applets (`ls`, `cat`, `grep`, `sed`,
-`find`, `tar`, `gzip`, `diff`, `sort`, …), which is how PureDarwin ships the
-utilities its own images use; there is no separate package per GNU tool. The
-staging script links every applet that does not shadow an already installed
-program, so `/bin/bash` and the static `/bin/sh` stay as they are; it also drops
-the `toybox_*` build knobs that `applets.txt` lists as if they were applets.
-
-The job works in two phases. It first fetches the dependencies *and* the
-reference outputs, then runs `nix build --rebuild`, which compiles each
-component locally and compares the result with the cached output. That is
-"compile from source, and check the source still produces what is published".
-
-Two things that do not work, recorded so they are not retried:
-
-- Starting with `--rebuild` fails: `some outputs ... are not valid, so checking
-  is not possible`. There has to be an output to compare against.
-- Disabling substitution outright (`--option substituters ''`) fails: Nix then
-  tries to build nixpkgs' bootstrap sources (`stage0-posix` and friends), which
-  exist only as cache artifacts.
-
-**Verified result** (run `userland-src-20261213-4`): the job ran ~1770
-compiler/linker invocations, verified every output is `Mach-O 64-bit x86_64`,
-published a 5 MB tarball, and an image staged from that tarball boots dyld to
-exactly the same point as one staged from the cache. The two paths agree.
-
-Also worth knowing: `external/corecrypto` is a git submodule of PureDarwin's
-flake. Without it the configure step fails with `include could not find ...
-corecrypto-src/pd/host-static.cmake`.
-
-**Feasibility, as measured rather than assumed:**
-
-- The SDK is a normal cache artifact (`puredarwin-oss-sdk-26.5`, 40 MB, built
-  from open headers), not an Apple download.
-- A real Apple libSystem source file (`libc/string/bcopy.c`) compiles to x86_64
-  Mach-O against that SDK with a stock clang. A source tree needs its own include
-  roots — `libplatform/private` supplies `platform/string.h`, and libc *generates*
-  `libc_private.h` — which PureDarwin's CMake already enumerates.
-- `ld64.lld -dylib -install_name ...` produces x86_64 dylibs, which is what
-  libSystem needs.
-- A from-source build of the whole tree is ~60 GB and hours; CI runs one
-  component set at a time and relies on the cache for the toolchain.
-
-What did **not** work locally, and why CI is unaffected:
-
-- GNU and GitHub tarball mirrors are unreachable from the development host, so a
-  dependency fetch timed out. Both caches have those tarballs, and CI has normal
-  network access.
-- An untrusted Nix user cannot substitute fixed-output derivations. CI runs as
-  root with the standard store, so that restriction does not apply there.
+The **Darwin userland from source** workflow builds and stages pearOS-bsd from
+source using cached PureDarwin dependencies by default. Its manual
+`rebuild_puredarwin` input opts into the slower PureDarwin source verification.
+The **Bootable x86_64 ISO** workflow uses the same cache-first unified build
+before assembling the root image. Cache outages retain the static
+bootstrap-image fallback; configuration and pearOS build errors remain fatal.
 
 | Path in the image | What |
 | --- | --- |
@@ -139,10 +58,12 @@ What did **not** work locally, and why CI is unaffected:
 | `/usr/lib/libc++.1.dylib`, `/usr/lib/libc++abi.dylib` | C++ runtime (libobjc needs it) |
 | `/usr/lib/{libc,libm,libdl,libpthread,libinfo}.dylib` | symlinks to libSystem, as on macOS |
 | `/bin/bash`, `/bin/zsh` | the real shells |
-| `/bin/toybox` | one multi-call binary linked as `ls`, `cat`, `grep`, `sed`, `find`, `tar`, … (when the artifact carries it) |
+| `/bin/toybox` | one multi-call binary linked as `ls`, `cat`, `grep`, `sed`, `find`, `tar`, … |
 | `/sbin/launchd` | pearOS's launchd (`pearOS-bsd/d`) |
 | `/usr/sbin/notifyd` | the notification service launchd starts by default |
-| `/usr/libexec/pearos/*` | d's other daemons: `distnoted`, `opendirectoryd`, `runningboardd`, `tccd` |
+| `/System/Library/Frameworks/*` | the open frameworks used by the desktop, apps, and services |
+| `/System/Library/CoreServices/*` | the desktop shell and bundled core apps |
+| `/usr/libexec/pearos/*` | pearOS daemons, system services, and the supported app inventory |
 | `/usr/libexec/pearos/jobs/*.plist` | their jobs; launchd loads every plist in this directory at boot |
 
 ## pearOS's launchd
@@ -170,23 +91,20 @@ for us:
   `/usr/libexec/pearos/jobs`; both restart after exiting. Built-in definitions
   remain as a fallback for older/minimal root images.
 
-The daemons that need nothing but libSystem are built by
-`scripts/build-pearos-daemons.sh` from `scripts/lib/pearos-daemons.list`:
-`distnoted`, `opendirectoryd`, `runningboardd`, `tccd`, plus the `lookuptest`
-diagnostic. The Foundation/CoreFoundation daemons of `d` (and `cfprefsd`) wait
-until those frameworks are staged.
+The supported daemon and service targets are inventoried in
+`scripts/lib/pearos-daemons.list` and `scripts/lib/pearos-services.list`.
+`scripts/build-pearos-userland.sh` builds them after their framework
+dependencies, then stages the outputs and their required open runtime closure.
 
 `scripts/build-launchd.sh` builds launchd, notifyd and `pear-console-session`
-with our own toolchain. The console-shell job runs the latter before Bash:
+with the cross toolchain. The console-shell job runs the latter before Bash:
 it creates a separate session, acquires the inherited console as its controlling
 tty and sets the foreground process group. This allows the BSD tty to deliver
 keyboard interrupts and job-control signals to the foreground job rather than
 to launchd. If the tty cannot be acquired, it logs the failure and still offers
-a recovery shell.
-The repo's `Makefile` hardcodes `/usr/local/llvm21`; the scripts find `ld64.lld`
-instead and link against the `libSystem.tbd` stubs, so no SDK is needed. Of
-`d`'s 16 Darwin daemons, **all 16 build** with clang + `ld64.lld`; the ones that
-are not staged need CoreFoundation/Foundation at run time.
+a recovery shell. The upstream BSD build recipes are used where available;
+compatibility adjustments are applied to private source copies rather than
+editing the checked-out submodules.
 
 ## What is verified
 
@@ -238,17 +156,14 @@ A third bug was in the default job list: the start loop took its entry count
 from `argc`, assuming the built-in list held exactly one program, so any second
 default job was silently skipped. It now counts the list.
 
-## Testing
+## Runtime regression (separate)
+
+The build-and-stage command above performs host-side Mach-O checks only. It
+does not build or launch a guest. The following runtime regression is a
+separate follow-up and requires an ISO assembled as described in
+`docs/BUILDING.md`.
 
 ```sh
-scripts/build-userland.sh                # static bootstrap tools, including pearmount and pearnet
-scripts/build-rootfs.sh --force          # image with the bootstrap userland
-scripts/fetch-puredarwin-userland.sh     # real libSystem/dyld/shells (download)
-scripts/build-launchd.sh --force         # pearOS launchd + notifyd + console session
-scripts/build-pearos-daemons.sh --force  # distnoted, opendirectoryd, ...
-scripts/stage-darwin-userland.sh         # replace the bootstrap binaries
-scripts/build-kexts.sh --only PearVirtIO --force  # rebuild storage/network driver
-scripts/build-pearboot.sh                # embed kernel + image
 scripts/test-darwin-shell-qemu.sh --toybox --services  # drive bash + daemons
 ```
 
@@ -288,10 +203,8 @@ fallback when staging the real userland is not possible.
 
 ## Next
 
-1. Verify the Foundation-based daemons of `d` after the CI artifact includes
-   CoreFoundation/Foundation/ICU. `cfprefsd` now loads and checks its daemon
-   service in from the expanded artifact; exercise CFPreferences read/write
-   requests from a guest client next.
+1. Exercise CFPreferences read/write requests from a guest client; `cfprefsd`
+   already loads and checks its daemon service in the staged runtime.
 2. Replace the console-shell job with a stable login/`getty` job that owns the
    console.
 3. Replace the `lookuptest` diagnostic with a real `launchctl`-like tool for

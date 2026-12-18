@@ -97,17 +97,14 @@ not a from-source build), and `/sbin/launchd` is pearOS's own launchd from
 [pearOS-bsd/d](https://github.com/pearOS-bsd/d).
 
 ```sh
-./scripts/fetch-puredarwin-userland.sh   # download dyld/libSystem/shells/toybox
-./scripts/build-launchd.sh               # pearOS launchd + notifyd
-./scripts/build-pearos-daemons.sh        # distnoted, opendirectoryd, ...
-./scripts/stage-darwin-userland.sh       # install into the root image
-./scripts/test-darwin-shell-qemu.sh --toybox --services   # boot and drive it
+./scripts/build-pearos-userland.sh        # compile, verify, and stage the full userland
 ```
 
 dyld runs, resolves libSystem/libobjc/libc++ and loads launchd, which serves
 the bootstrap port, loads the job plists and starts `notifyd` plus an
 interactive `/bin/bash` on the serial console (the daemons check in on demand).
-See [docs/DARWIN-USERLAND.md](docs/DARWIN-USERLAND.md).
+The build command does not run QEMU; see [docs/DARWIN-USERLAND.md](docs/DARWIN-USERLAND.md)
+and [docs/BUILDING.md](docs/BUILDING.md) for the build and test procedures.
 
 ## Documentation
 

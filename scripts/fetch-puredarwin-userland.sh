@@ -77,7 +77,30 @@ if [ "$CHECK_CACHE" = 1 ]; then
 fi
 
 ENVFILE=$OUT/store-paths.env
-if [ "$FORCE" != 1 ] && [ -f "$ENVFILE" ]; then
+# Keep this list aligned with the package manifest below. Reusing an older
+# manifest after a target is added would silently omit that dependency.
+REQUIRED_VARS=(
+    PD_LIBSYSTEM PD_LIBOBJC PD_LIBCXX PD_LIBCXXABI PD_BASH PD_ZSH PD_TOYBOX
+    PD_COREF PD_FOUNDATION PD_ICU PD_ONYX2D PD_LIBSYSTEM_LINK PD_CORETEXT
+    PD_COREGRAPHICS PD_FREETYPE PD_LIBPNG PD_LIBJPEG PD_ZLIB PD_LIBZ_DYLIB
+    PD_LIBICONV PD_FONTCONFIG PD_EXPAT PD_MESA PD_LLVM PD_VIRGL_SHIM \
+    PD_APP_FRAMEWORKS PD_APPKIT \
+    PD_AUDIO_TOOLBOX PD_COREVIDEO PD_IOSURFACE PD_OPENGL_FRAMEWORK \
+    PD_GLU PD_DISK_ARBITRATION PD_SECURITY PD_IOKIT PD_SYSTEM_CONFIGURATION \
+    PD_SYMPTOM_REPORTER PD_SQLITE3 PD_LIBSQLITE3
+)
+paths_current=1
+if [ ! -f "$ENVFILE" ]; then
+    paths_current=0
+else
+    for var in "${REQUIRED_VARS[@]}"; do
+        if ! rg -q "^${var}=" "$ENVFILE"; then
+            paths_current=0
+            break
+        fi
+    done
+fi
+if [ "$FORCE" != 1 ] && [ "$paths_current" = 1 ]; then
     echo "==> PureDarwin store paths already recorded ($ENVFILE); pass --force to refresh"
     cat "$ENVFILE"
     exit 0
@@ -142,8 +165,40 @@ ATTRS=(
     "pd.x86_64.libpng:PD_LIBPNG"
     "pd.x86_64.libjpeg:PD_LIBJPEG"
     "pd.x86_64.zlib:PD_ZLIB"
+    "pd.x86_64.libzDylib:PD_LIBZ_DYLIB"
+    "pd.x86_64.libiconv:PD_LIBICONV"
     "pd.x86_64.fontconfig:PD_FONTCONFIG"
     "pd.x86_64.expat:PD_EXPAT"
+    # AppKit's OpenGL public headers forward to Mesa's GL headers.
+    "pd.x86_64.mesaNox:PD_MESA"
+    # OpenGL.framework re-exports Mesa GL, whose Gallium backend uses LLVM
+    # and PureDarwin's XNU virgl client shim.
+    "pd.x86_64.llvm:PD_LLVM"
+    "pd.x86_64.pdVirglShim:PD_VIRGL_SHIM"
+    # Source-built runtime stubs and public headers for the open framework
+    # APIs used by the upstream pearOS apps.
+    "pd.x86_64.app-frameworks:PD_APP_FRAMEWORKS"
+    # Full open AppKit API headers support the broad upstream app inventory.
+    "pd.x86_64.appkit:PD_APPKIT"
+    # AVFoundation's runtime closure includes CoreAudio and CoreVideo.
+    "pd.x86_64.audiotoolbox:PD_AUDIO_TOOLBOX"
+    "pd.x86_64.corevideo:PD_COREVIDEO"
+    "pd.x86_64.iosurface:PD_IOSURFACE"
+    "pd.x86_64.openglFrameworkNox:PD_OPENGL_FRAMEWORK"
+    "pd.x86_64.gluNox:PD_GLU"
+    # DiskArbitration and apps consuming the network/system configuration APIs
+    # need PureDarwin's source-built framework at runtime, not just the SDK stub.
+    "pd.x86_64.systemConfiguration:PD_SYSTEM_CONFIGURATION"
+    "pd.x86_64.symptomReporter:PD_SYMPTOM_REPORTER"
+    "pd.x86_64.diskArbitration:PD_DISK_ARBITRATION"
+    # Security.framework is needed by Keychain Access and by apps using
+    # certificate, identity, authorization, and keychain APIs.
+    "pd.x86_64.security:PD_SECURITY"
+    # The loginwindow session agent uses the public power-management APIs.
+    "pd.x86_64.iokit:PD_IOKIT"
+    # Photos uses sqlite3; fetch both the Darwin dylib and upstream headers.
+    "pd.x86_64.sqlite:PD_SQLITE3"
+    "pd.x86_64.libsqlite3Dylib:PD_LIBSQLITE3"
 )
 
 echo "==> substituting from the PureDarwin binary cache"

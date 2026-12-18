@@ -132,37 +132,35 @@ jobs:
             build/darwin/.obj/desktop-frameworks/build.log
             build/darwin/.obj/desktop-dependencies/build.log
             build/darwin/.obj/desktop-apps/build.log
+            /tmp/pearos-userland
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Build kexts and stage the Darwin root filesystem
+      - name: Build and stage the complete Darwin userland
         run: |
           set -euo pipefail
           ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
-          ./scripts/build-userland.sh
-          ./scripts/build-rootfs.sh --force
-          ./scripts/build-launchd.sh --force
-          ./scripts/build-pearos-daemons.sh --force
-          ./scripts/build-pearframebuffer-client.sh --force
           if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            ./scripts/build-windowserver.sh --force
-            SDK_ROOT=$(nix build --no-link --print-out-paths \
-              "$RUNNER_TEMP/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk" | tail -1)
-            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
-              PEAROS_BUILD_ONYX2D_FROM_SOURCE=1 \
-              PEAROS_BUILD_COREGRAPHICS_FROM_SOURCE=1 \
-              ./scripts/build-desktop-frameworks.sh
-            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
-              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
-              ./scripts/build-desktop-dependencies.sh
-            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
-              PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
-              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
-              ./scripts/build-desktop-apps.sh
+            # Use PureDarwin's pinned cached runtime/toolchain outputs; the
+            # unified builder compiles the pearOS-bsd source targets here.
+            PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" \
+              PEAROS_PD_OUT="$PWD/build/darwin-pd" \
+              PEAROS_USERLAND_OUT="$PWD/build/darwin" \
+              PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland \
+              ./scripts/build-pearos-userland.sh
+            USERLAND_BIN="$PWD/build/darwin/bootstrap/bin" \
+              ROOTFS_SIZE_MB=auto \
+              ROOTFS_STAGE_DIR="$PWD/build/darwin/stage" \
+              ./scripts/build-rootfs.sh --force
             PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
               PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
               ./scripts/stage-darwin-userland.sh
+            ./scripts/stage-pearos-userland-image.sh \
+              --tree "$PWD/build/darwin/stage" \
+              --image "$PWD/build/kexts/ramdisk.ext4"
           else
+            ./scripts/build-userland.sh
+            ./scripts/build-rootfs.sh --force
             echo "::notice title=Bootstrap root image::Skipping the Darwin userland and WindowServer stages; the ISO carries the static bootstrap shell."
           fi
 

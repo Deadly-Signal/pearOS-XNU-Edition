@@ -1,0 +1,64 @@
+diff --git a/build-bsd.sh b/build-bsd.sh
+--- a/build-bsd.sh
++++ b/build-bsd.sh
+@@ -19 +19 @@
+-OBJC="$T -x objective-c -fobjc-runtime=macosx-14.0 -fobjc-arc -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion -O1 -isystem $OUT/ravyn -isystem $W/sdk/stubs -I$H/compat -include $H/compat/ISCompat.h"
++OBJC="$T -x objective-c -fobjc-runtime=macosx-14.0 -fobjc-arc -DPEAROS_PUREDARWIN_FOUNDATION=1 -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion -O1 -isystem $OUT/ravyn -isystem $W/sdk/stubs -I$H/compat -include $H/compat/ISCompat.h"
+diff --git a/compat/ISCompat.h b/compat/ISCompat.h
+--- a/compat/ISCompat.h
++++ b/compat/ISCompat.h
+@@ -2,3 +2,8 @@
+ #import <Foundation/Foundation.h>
+ #include <uuid/uuid.h>
++#if defined(PEAROS_PUREDARWIN_FOUNDATION)
++@interface NSString (ISFormatCompat)
++- (NSString *)stringByAppendingFormat:(NSString *)format, ...;
++@end
++#endif
+ Protocol *NSProtocolFromString(NSString *namestr);
+@@ -6,8 +11,10 @@
+ - (BOOL)containsString:(NSString *)str;
+ @end
++#if !defined(PEAROS_PUREDARWIN_FOUNDATION)
+ @interface NSUUID : NSObject <NSCopying, NSSecureCoding>
+ - (instancetype)initWithUUIDBytes:(const unsigned char *)bytes;
+ - (void)getUUIDBytes:(unsigned char *)uuid;
+ @property (readonly, copy) NSString *UUIDString;
+ @end
++#endif
+ /* NSXPCConnection.h */
+@@ -13,27 +20,34 @@
+ /* NSXPCConnection.h */
++#if !defined(PEAROS_PUREDARWIN_FOUNDATION)
+ enum { NSXPCConnectionPrivileged = (1 << 12) };
+ typedef NSUInteger NSXPCConnectionOptions;
+ @class NSXPCListener, NSXPCConnection;
+ @interface NSXPCInterface : NSObject
+ + (NSXPCInterface *)interfaceWithProtocol:(Protocol *)protocol;
+ @end
+ @protocol NSXPCListenerDelegate <NSObject>
+ @optional
+ - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)newConnection;
+ @end
+ @interface NSXPCConnection : NSObject
+ - (instancetype)initWithMachServiceName:(NSString *)name options:(NSXPCConnectionOptions)options;
+ @property (retain) NSXPCInterface *exportedInterface;
+ @property (retain) id exportedObject;
+ @property (retain) NSXPCInterface *remoteObjectInterface;
+ @property (copy) void (^invalidationHandler)(void);
+ @property (copy) void (^interruptionHandler)(void);
+ - (void)resume;
+ - (id)remoteObjectProxyWithErrorHandler:(void (^)(NSError *error))handler;
+ - (id)synchronousRemoteObjectProxyWithErrorHandler:(void (^)(NSError *error))handler;
+ @end
+ @interface NSXPCListener : NSObject
+ - (instancetype)initWithMachServiceName:(NSString *)name;
+ @property (weak) id <NSXPCListenerDelegate> delegate;
+ - (void)resume;
+ @end
++#else
++@protocol NSXPCListenerDelegate <NSObject>
++@optional
++- (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)newConnection;
++@end
++#endif

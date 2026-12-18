@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000044 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] sdk: use portable Security declarations without Apple headers
+
+The pearOS SDK provides fallback Security and Authorization declarations for
+open-source cross-builds. Prefer the platform SDK only when a later include
+directory actually provides those headers.
+---
+diff --git a/include/Security/Security.h b/include/Security/Security.h
+--- a/include/Security/Security.h
++++ b/include/Security/Security.h
+@@ -3,2 +3,2 @@
+-#if defined(__APPLE__)
+-#include_next <Security/Security.h>
++#if defined(__APPLE__) && __has_include_next(<Security/Security.h>)
++#include_next <Security/Security.h>
+@@ -8 +8,3 @@
+-#include <CoreServices/CoreServices.h>                      /* noErr and the other classic result codes, as Apple's Security.h brings in MacTypes.h */
++#include <MacTypes.h>
++typedef struct __SecTrust *SecTrustRef;
++typedef struct __SecIdentity *SecIdentityRef;
+diff --git a/include/Security/Authorization.h b/include/Security/Authorization.h
+--- a/include/Security/Authorization.h
++++ b/include/Security/Authorization.h
+@@ -4,2 +4,2 @@
+-#if defined(__APPLE__)
+-#include_next <Security/Authorization.h>
++#if defined(__APPLE__) && __has_include_next(<Security/Authorization.h>)
++#include_next <Security/Authorization.h>
+diff --git a/include/CoreServices/CoreServices.h b/include/CoreServices/CoreServices.h
+--- a/include/CoreServices/CoreServices.h
++++ b/include/CoreServices/CoreServices.h
+@@ -4,2 +4,2 @@
+-#if defined(__APPLE__)
+-#include_next <CoreServices/CoreServices.h>
++#if defined(__APPLE__) && __has_include_next(<CoreServices/CoreServices.h>)
++#include_next <CoreServices/CoreServices.h>
+@@ -50,1 +49,0 @@
+-typedef struct ProcessSerialNumber { uint32_t highLongOfPSN, lowLongOfPSN; } ProcessSerialNumber;
+@@ -60 +60 @@
+-enum { noErr = 0, userCanceledErr = -128, fnfErr = -43, paramErr = -50, permErr = -54 };
++enum { userCanceledErr = -128, fnfErr = -43, paramErr = -50, permErr = -54 };

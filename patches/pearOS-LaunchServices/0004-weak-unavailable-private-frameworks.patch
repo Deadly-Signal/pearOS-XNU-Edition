@@ -1,0 +1,14 @@
+diff --git a/libLaunchServicesSupport/build-bsd.sh b/libLaunchServicesSupport/build-bsd.sh
+--- a/libLaunchServicesSupport/build-bsd.sh
++++ b/libLaunchServicesSupport/build-bsd.sh
+@@ -37,7 +37,8 @@
+ M="$R/darwinator/tests/macho-toolchain"
++# Runtime implementations for these private APIs are not in the open runtime.
+ $LD -arch x86_64 -platform_version macos 14.0 14.0 -dylib -install_name /usr/lib/libLaunchServicesSupport.dylib \
+ 	-compatibility_version 1.0.0 -current_version 1.0.0 -exported_symbols_list "$H/exports.txt" -undefined dynamic_lookup \
+ 	-F"$OUT/fw" -L"$OUT/lib" -L"$M" -L"$M/objc" \
+-	-framework CoreServices -framework AppServerSupport -framework BackgroundTaskManagement -framework CoreAnalytics -framework CoreGraphics \
++	-framework CoreServices -weak_framework AppServerSupport -weak_framework BackgroundTaskManagement -framework CoreAnalytics -framework CoreGraphics \
+ 	-framework Foundation -weak-lquit -framework QuartzCore -framework Security -framework SkyLight -lobjc -lc++ -lSystem -framework CoreFoundation \
+ 	-o "$OUT/libLaunchServicesSupport.dylib" "$OUT/o/Support.o" "$OUT/o/CFSupport.o" "$OUT/o/QuitSupport.o"
+ file "$OUT/libLaunchServicesSupport.dylib" | cut -c1-120

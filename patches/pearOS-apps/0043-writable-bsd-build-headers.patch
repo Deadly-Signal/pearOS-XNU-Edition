@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000043 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] apps: make private SDK header copies writable
+
+The BSD Control Center build copies headers from immutable Nix outputs and
+then edits its private copy in place. Normalize permissions on that copy before
+the ABI adjustments so the recipe works with read-only package-store inputs.
+---
+diff --git a/controlcenter-cocoa/build-bsd.sh b/controlcenter-cocoa/build-bsd.sh
+--- a/controlcenter-cocoa/build-bsd.sh
++++ b/controlcenter-cocoa/build-bsd.sh
+@@ -11 +11 @@
+-cp -R "$W/sdk/ravyn" "$OUT/ravyn"; grep -rl "typedef float CGFloat;" "$OUT/ravyn" | while read f; do sed -i.bak "s/typedef float CGFloat;/typedef double CGFloat;/" "$f"; rm -f "$f.bak"; done
++cp -R "$W/sdk/ravyn" "$OUT/ravyn"; chmod -R u+w "$OUT/ravyn"; grep -rl "typedef float CGFloat;" "$OUT/ravyn" | while read f; do sed -i.bak "s/typedef float CGFloat;/typedef double CGFloat;/" "$f"; rm -f "$f.bak"; done
+@@ -22 +22 @@
+-T="--target=x86_64-apple-macosx14.0 -DXNU_PLATFORM_MacOSX -nostdinc -isystem $RES -isystem $I"
++T="--target=x86_64-apple-macosx14.0 -DXNU_PLATFORM_MacOSX -nostdinc -isystem $RES -isystem $I -isystem $W/sdk/ravyn"
+@@ -24 +24 @@
+-set +e; for f in CCModuleWindow main CCServices CCStatusBar CCSkyLight CCSkyLightStartup CCPrefs CCPanel CCInput CCBanner CCDraw CCSymbols CCControls CCBento CCChrono CCGallery CCExtras CCAppStatusItems ../dock-cocoa/DockWindow ../dock-cocoa/SkyLightAPI; do clang $OBJC -c "$H/$f.m" -o "$OUT/o/$(basename $f).o" 2>&1 | grep "error"; done; set -e
++for f in CCModuleWindow main CCServices CCStatusBar CCSkyLight CCSkyLightStartup CCPrefs CCPanel CCInput CCBanner CCDraw CCSymbols CCControls CCBento CCChrono CCGallery CCExtras CCAppStatusItems ../dock-cocoa/DockWindow ../dock-cocoa/SkyLightAPI; do clang $OBJC -c "$H/$f.m" -o "$OUT/o/$(basename $f).o"; done
+@@ -23 +23 @@
+-OBJC="$T -x objective-c -fobjc-runtime=macosx-14.0 -fobjc-arc -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion -O1 -isystem $OUT/ravyn -isystem $W/sdk/stubs -isystem $OUT/hdr -isystem $P/SDK/include -I$P/QuartzCore/include -I$H/compat -include $H/compat/CCCompat.h -I$H -I$H/../dock-cocoa"
++OBJC="$T -x objective-c -fobjc-runtime=macosx-14.0 -fobjc-arc -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion -O1 -isystem $OUT/ravyn -isystem $W/sdk/stubs -I$PEAROS_PD_CORETEXT/usr/include -isystem $OUT/hdr -isystem $P/SDK/include -I$P/QuartzCore/include -I$H/compat -include $H/compat/CCCompat.h -I$H -I$H/../dock-cocoa"

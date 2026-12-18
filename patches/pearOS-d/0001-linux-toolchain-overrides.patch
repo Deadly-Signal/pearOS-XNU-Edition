@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000001 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] darwin: honor selected host cross-toolchain
+
+Keep the upstream FreeBSD defaults, but let Linux builds select their clang
+and ld64.lld without requiring a matching /usr/local/llvm21 installation.
+
+---
+diff --git a/darwin/build.sh b/darwin/build.sh
+--- a/darwin/build.sh
++++ b/darwin/build.sh
+@@ -6 +6 @@
+-for d in launchd notifyd wsbridge; do mkdir -p "$O/$d"; cp -R "$H/$d/." "$O/$d/"; (cd "$O/$d" && make "$d" >/dev/null) && echo "built $O/$d/$d"; done
++for d in launchd notifyd wsbridge; do mkdir -p "$O/$d"; cp -R "$H/$d/." "$O/$d/"; (cd "$O/$d" && make LD="${LD64:-ld64.lld}" CC="${CC:-cc}" "$d" >/dev/null) && echo "built $O/$d/$d"; done
+diff --git a/darwin/lsd-stub/build.sh b/darwin/lsd-stub/build.sh
+--- a/darwin/lsd-stub/build.sh
++++ b/darwin/lsd-stub/build.sh
+@@ -4,3 +4,4 @@
+ H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/out}"; mkdir -p "$O"
+-cc --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/lsd-stub.c" -o "$O/lsd-stub.o"
+-/usr/local/llvm21/bin/ld64.lld -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/lsd-stub" "$O/lsd-stub.o" -L"$H" -lSystem
++CC="${CC:-cc}"; LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
++"$CC" --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/lsd-stub.c" -o "$O/lsd-stub.o"
++"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/lsd-stub" "$O/lsd-stub.o" -L"$H" -lSystem
+diff --git a/darwin/lsd-stub/lsd-stub.c b/darwin/lsd-stub/lsd-stub.c
+--- a/darwin/lsd-stub/lsd-stub.c
++++ b/darwin/lsd-stub/lsd-stub.c
+@@ -28,1 +28,2 @@
+ extern xpc_object_t xpc_dictionary_create(const char *const *keys, const xpc_object_t *values, unsigned long count);
++extern _Bool xpc_dictionary_apply(xpc_object_t dictionary, _Bool (^applier)(const char *key, xpc_object_t value));
+diff --git a/darwin/svc-stub/build.sh b/darwin/svc-stub/build.sh
+--- a/darwin/svc-stub/build.sh
++++ b/darwin/svc-stub/build.sh
+@@ -4,3 +4,4 @@
+ H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/out}"; mkdir -p "$O"
+-cc --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/svc-stub.c" -o "$O/svc-stub.o"
+-/usr/local/llvm21/bin/ld64.lld -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/svc-stub" "$O/svc-stub.o" -L"$H" -lSystem
++CC="${CC:-cc}"; LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
++"$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/svc-stub.c" -o "$O/svc-stub.o"
++"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/svc-stub" "$O/svc-stub.o" -L"$H" -lSystem
+diff --git a/darwin/carender-stub/build.sh b/darwin/carender-stub/build.sh
+--- a/darwin/carender-stub/build.sh
++++ b/darwin/carender-stub/build.sh
+@@ -4,3 +4,4 @@
+ H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/out}"; mkdir -p "$O"
+-cc --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/carender-stub.c" -o "$O/carender-stub.o"
+-/usr/local/llvm21/bin/ld64.lld -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/carender-stub" "$O/carender-stub.o" -L"$H" -lSystem
++CC="${CC:-cc}"; LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
++"$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/carender-stub.c" -o "$O/carender-stub.o"
++"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/carender-stub" "$O/carender-stub.o" -L"$H" -lSystem
+diff --git a/darwin/runningboardd/build.sh b/darwin/runningboardd/build.sh
+--- a/darwin/runningboardd/build.sh
++++ b/darwin/runningboardd/build.sh
+@@ -4,3 +4,4 @@
+ H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/out}"; mkdir -p "$O"
+-cc --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/runningboardd.c" -o "$O/runningboardd.o"
+-/usr/local/llvm21/bin/ld64.lld -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/runningboardd" "$O/runningboardd.o" -L"$H" -lSystem
++CC="${CC:-cc}"; LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
++"$CC" --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/runningboardd.c" -o "$O/runningboardd.o"
++"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/runningboardd" "$O/runningboardd.o" -L"$H" -lSystem
+-- 
+2.39.2

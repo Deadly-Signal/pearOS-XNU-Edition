@@ -33,3 +33,21 @@
 [submodule "third_party/pearOS-LaunchServices"]
 	path = third_party/pearOS-LaunchServices
 	url = https://github.com/pearOS-bsd/LaunchServices.git
+[submodule "third_party/pearOS-dyld"]
+	path = third_party/pearOS-dyld
+	url = https://github.com/pearOS-bsd/dyld.git
+[submodule "third_party/pearOS-IOKit"]
+	path = third_party/pearOS-IOKit
+	url = https://github.com/pearOS-bsd/IOKit.git
+[submodule "third_party/pearOS-open"]
+	path = third_party/pearOS-open
+	url = https://github.com/pearOS-bsd/open.git
+[submodule "third_party/pearOS-darwinator"]
+	path = third_party/pearOS-darwinator
+	url = https://github.com/pearOS-bsd/darwinator.git
+[submodule "third_party/pearOS-SDK"]
+	path = third_party/pearOS-SDK
+	url = https://github.com/pearOS-bsd/SDK.git
+[submodule "third_party/pearOS-CoreText"]
+	path = third_party/pearOS-CoreText
+	url = https://github.com/pearOS-bsd/CoreText.git

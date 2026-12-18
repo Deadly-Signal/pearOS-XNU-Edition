@@ -1,18 +1,40 @@
-# The daemons of pearOS's d that are built into the root image, one per line:
+# The supported daemon executables from pearOS-bsd/d, one per line:
 #
-#   name | C source (relative to third_party/pearOS-d/darwin) | system job plist | compile flags | link flags
+#   install name | representative source | system job plist | build flags | link flags | aggregate output
 #
-# Daemons are listed when their runtime dependencies can be staged: most use
-# libSystem alone; cfprefsd also uses CoreFoundation and is staged only when
-# that framework is available. Foundation-based daemons still wait for their
-# dependencies. The plist is the job launchd loads from
+# Targets with an aggregate output are produced by d/darwin/build.sh. An empty
+# final column identifies source targets built after their framework dependency
+# phase by build-pearos-daemon-extras.sh. The representative source column
+# makes missing pinned sources fail early. The plist is the job launchd loads from
 # /usr/libexec/pearos/jobs; the program is installed as
 # /usr/libexec/pearos/<name>, which is the path every plist names.
 #
-# Keep this list in sync with scripts/build-pearos-daemons.sh and
-# scripts/stage-darwin-userland.sh (both read it).
-distnoted|distnoted/distnoted.c|distnoted/launchd/com.apple.distnoted.xpc.daemon.plist|-fblocks|
-opendirectoryd|opendirectoryd/opendirectoryd.c|opendirectoryd/launchd/com.apple.opendirectoryd.plist|-fblocks|
-runningboardd|runningboardd/runningboardd.c|runningboardd/launchd/com.apple.runningboardd.plist|-fblocks|
-tccd|tccd/tccd.c|tccd/launchd/com.apple.tccd.system.plist|-fblocks|-weak-lsqlite3
-cfprefsd|cfprefsd/cfprefsd.c|cfprefsd/launchd/com.apple.cfprefsd.xpc.daemon.plist|-fblocks|CoreFoundation
+#
+# The aggregate intentionally excludes lsd-objc and wm-stub; the Linux build
+# supplies PureDarwin's open SDK and framework dependencies. PureDarwin's
+# pinned diskArbitration output supplies the maintained XNU-compatible daemon.
+launchd|launchd/launchd.c|||-|launchd/launchd
+notifyd|notifyd/notifyd.c|||-|notifyd/notifyd
+wsbridge|wsbridge/wsbridge.c|||-|wsbridge/wsbridge
+lsd-stub|lsd-stub/lsd-stub.c|||-|lsd-stub/out/lsd-stub
+svc-stub|svc-stub/svc-stub.c|||-|svc-stub/out/svc-stub
+carender-stub|carender-stub/carender-stub.c|||-|carender-stub/out/carender-stub
+tccd|tccd/tccd.c|tccd/launchd/com.apple.tccd.system.plist|-fblocks|-weak-lsqlite3|tccd/out/tccd
+opendirectoryd|opendirectoryd/opendirectoryd.c|opendirectoryd/launchd/com.apple.opendirectoryd.plist|-fblocks||opendirectoryd/out/opendirectoryd
+distnoted|distnoted/distnoted.c|distnoted/launchd/com.apple.distnoted.xpc.daemon.plist|-fblocks||distnoted/out/distnoted
+cfprefsd|cfprefsd/cfprefsd.c|cfprefsd/launchd/com.apple.cfprefsd.xpc.daemon.plist|-fblocks|CoreFoundation|cfprefsd/out/cfprefsd
+runningboardd|runningboardd/runningboardd.c|runningboardd/launchd/com.apple.runningboardd.plist|-fblocks||runningboardd/out/runningboardd
+WindowManager|windowmanager/WindowManager.m|windowmanager/launchd/com.apple.WindowManager.agent.plist|-fblocks||windowmanager/out/WindowManager
+WallpaperAgent|wallpaperagent/WallpaperAgent.m|wallpaperagent/launchd/com.apple.wallpaper.agent.plist|-fblocks||wallpaperagent/out/WallpaperAgent
+usernoted|usernoted/usernoted.c|usernoted/launchd/com.apple.usernoted.plist|-fblocks||usernoted/out/usernoted
+appleeventsd|appleeventsd/appleeventsd.c|appleeventsd/launchd/com.apple.coreservices.appleevents.plist|-fblocks||appleeventsd/out/appleeventsd
+analyticsd|analyticsd/analyticsd.c|analyticsd/launchd/com.apple.analyticsd.plist|-fblocks||analyticsd/out/analyticsd
+filecoordinationd|filecoordinationd/filecoordinationd.m|filecoordinationd/launchd/com.apple.FileCoordination.plist|-fblocks||filecoordinationd/out/filecoordinationd
+csnameddatad|csnameddatad/csnameddatad.m|csnameddatad/launchd/com.apple.carboncore.csnameddata.plist|-fblocks||csnameddatad/out/csnameddatad
+dmd|dmd/dmd.m|dmd/launchd/com.apple.dmd.plist|-fblocks||dmd/out/dmd
+useractivityd|useractivityd/useractivityd.m|useractivityd/launchd/com.apple.coreservices.useractivityd.plist|-fblocks||useractivityd/out/useractivityd
+uninstalld|uninstalld/uninstalld.m|uninstalld/launchd/com.apple.uninstalld.plist|-fblocks||uninstalld/out/uninstalld
+pbs|pbs/pbs.m|pbs/launchd/com.apple.pbs.plist|-fblocks||pbs/out/pbs
+lsd-objc|lsd-objc/lsd.m||-fobjc-arc|Foundation CoreServices|
+wm-stub|wm-stub/wm-stub.m||-fblocks -fno-objc-arc|Foundation|
+diskarbitrationd|diskarbitrationd/build.sh|diskarbitrationd/launchd/com.apple.diskarbitrationd.plist|PureDarwin|DiskArbitration|

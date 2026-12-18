@@ -1,26 +1,38 @@
 name: Darwin userland from source
 
-# Build dyld, libSystem, the shells and the shell toolbox from source in CI.
+# Build and stage the complete pearOS-bsd userland from its pinned sources.
+# PureDarwin runtime and toolchain outputs come from its signed Nix binary
+# cache; an optional input enables the expensive upstream source rebuild check.
 #
-# Why this exists: the root image needs real x86_64 Mach-O dyld/libSystem,
-# real bash/zsh and the basic utilities a shell expects. Those are
-# Apple/PSL-licensed or large, so they are not in this
-# repository. Two ways to obtain them:
+# The root image needs x86_64 Mach-O dyld/libSystem, shells, the basic shell
+# toolbox, graphics/audio frameworks, and the runtime closure consumed by the
+# pearOS daemons and desktop apps. Those sources are Apple-open-source or
+# upstream pearOS-bsd projects, so they are not duplicated in this repository.
+# PureDarwin dependencies have two ways to be obtained:
 #
-#   1. scripts/fetch-puredarwin-userland.sh substitutes the prebuilt PureDarwin
-#      artifacts from its binary cache (a few MB, what a normal build does).
-#   2. this workflow, which *compiles* the components from source, so the
-#      from-source path stays known-good and we can ship our own artifacts.
+#   1. scripts/fetch-puredarwin-userland.sh substitutes the pinned prebuilt
+#      outputs from Hydra (the normal, fast path).
+#   2. opt in at dispatch to rebuild the manifest outputs and compare them
+#      against their pinned references before building pearOS-bsd.
 #
 # The sources are PureDarwin's: it assembles an SDK from open headers (no Apple
-# SDK is downloaded or redistributed) and builds each Apple open-source
-# component against it. Only the dependencies come from the binary cache;
-# `nix build --rebuild` forces the component itself to compile here.
+# SDK is downloaded or redistributed) and builds open-source components against
+# it. The default job uses cached outputs and compiles the pearOS-bsd targets.
+# The optional rebuild mode uses Nix `--rebuild` to compile each manifest
+# output locally before pearOS is built.
+# `--fallback` also rebuilds an output locally when a substitute is missing or
+# fails its content-hash check, while still using valid cached bootstrap inputs.
 #
 # Trigger: manually, or on a schedule. Not on every push: it is a long job.
 
 on:
   workflow_dispatch:
+    inputs:
+      rebuild_puredarwin:
+        description: Rebuild all PureDarwin dependencies from source (slow)
+        required: false
+        type: boolean
+        default: false
   schedule:
     # weekly, so an upstream change is noticed without a manual run
     - cron: "0 4 * * 1"
@@ -32,35 +44,66 @@ concurrency:
   group: darwin-userland-source
   cancel-in-progress: true
 
-env:
-  # Everything this job compiles, as flake attributes.
-  ATTRS: >-
-    pd.x86_64.libSystem
-    pd.x86_64.libobjc
-    pd.x86_64.libcxx-dylib
-    pd.x86_64.libcxxabi-dylib
-    pd.x86_64.bash
-    pd.x86_64.zsh
-    pd.x86_64.toybox
-    pd.x86_64.corefoundation
-    pd.x86_64.foundation
-    pd.x86_64.icu
-    pd.x86_64.onyx2d
-    pd.x86_64.coretext
-    pd.x86_64.coregraphics
-    pd.x86_64.freetype2
-    pd.x86_64.libpng
-    pd.x86_64.libjpeg
-    pd.x86_64.zlib
-    pd.x86_64.fontconfig
-
 jobs:
   build:
-    name: Compile dyld, libSystem, bash, zsh, toybox
+    name: Build and stage pearOS-bsd userland
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check out pinned pearOS source projects
+        run: |
+          git submodule update --init --recursive -- \
+            third_party/pearOS-apps \
+            third_party/pearOS-d \
+            third_party/pearOS-WindowServer \
+            third_party/pearOS-SkyLight \
+            third_party/pearOS-QuartzCore \
+            third_party/pearOS-AppKit \
+            third_party/pearOS-LaunchServices \
+            third_party/pearOS-IconServices \
+            third_party/pearOS-IOKit \
+            third_party/pearOS-CoreText \
+            third_party/pearOS-CoreGraphics \
+            third_party/pearOS-CoreUI \
+            third_party/pearOS-SDK \
+            third_party/pearOS-darwinator \
+            third_party/pearOS-open
+
+      - name: Install host tools for cross-building pearOS sources
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld cmake ninja-build git ripgrep file fd-find \
+            curl flex bison autoconf automake pkg-config python3-pil \
+            libssl-dev libxml2-dev zlib1g-dev libbz2-dev libzstd-dev \
+            libedit-dev libncurses-dev uuid-dev unifdef tcsh \
+            fonts-inter fonts-dejavu-core
+
+      - name: Install Rust with the Darwin target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Initialize the pinned XNU headers
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --depth 1 -- xnu
+
+      - name: Build the host toolchain and stage XNU headers
+        run: |
+          set -euo pipefail
+          ./scripts/bootstrap-xnu-toolchain.sh --jobs 2 \
+            >/tmp/pear-xnu-toolchain.log 2>&1 || {
+              tail -100 /tmp/pear-xnu-toolchain.log
+              exit 1
+            }
+          ./scripts/stage-xnu-fakeroot.sh --jobs 2 \
+            >/tmp/pear-xnu-fakeroot.log 2>&1 || {
+              tail -100 /tmp/pear-xnu-fakeroot.log
+              exit 1
+            }
 
       # The flake takes `corecrypto-src` from ./external/corecrypto, which is a
       # git submodule. Without it the native-ld build fails at configure with
@@ -111,11 +154,14 @@ jobs:
       # --rebuild does not work: it errors with "some outputs ... are not valid,
       # so checking is not possible" when there is nothing to compare against.
       - name: Fetch dependencies and reference outputs
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_puredarwin }}
         run: |
           set -euo pipefail
+          mapfile -t ATTRS < <(awk 'NF && $1 !~ /^#/ { print $1 }' \
+            scripts/lib/puredarwin-source-targets.list)
           : > /tmp/all.paths
-          for a in $ATTRS; do
-            nix build -L --no-link --print-out-paths \
+          for a in "${ATTRS[@]}"; do
+            nix build -L --fallback --no-link --print-out-paths \
               "$PWD/third_party/PureDarwin#$a" >> /tmp/all.paths
           done
           sort -u /tmp/all.paths -o /tmp/all.paths
@@ -127,12 +173,15 @@ jobs:
       # work: nixpkgs' bootstrap sources (stage0-posix and friends) exist only as
       # cache artifacts and cannot be built from nothing here.
       - name: Compile everything from source
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_puredarwin }}
         run: |
           set -euo pipefail
+          mapfile -t ATTRS < <(awk 'NF && $1 !~ /^#/ { print $1 }' \
+            scripts/lib/puredarwin-source-targets.list)
           : > /tmp/built.paths
-          for a in $ATTRS; do
+          for a in "${ATTRS[@]}"; do
             echo "==> compiling $a"
-            nix build -L --rebuild --no-link --print-out-paths \
+            nix build -L --rebuild --fallback --no-link --print-out-paths \
               "$PWD/third_party/PureDarwin#$a" | tee -a /tmp/built.paths
           done
           test -s /tmp/built.paths
@@ -140,26 +189,54 @@ jobs:
 
       # Verify what we built really is x86_64 Mach-O and the pieces we stage.
       - name: Verify the outputs
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_puredarwin }}
         run: |
           set -euo pipefail
-          # One output path per attribute, recorded in the same order as $ATTRS.
-          mapfile -t P < /tmp/built.paths
-          LIBSYSTEM=${P[0]}
-          RUNTIME=("${P[1]}" "${P[2]}" "${P[3]}")
-          BASH=${P[4]}
-          ZSH=${P[5]}
-          TOYBOX=${P[6]}
-          COREF=${P[7]}
-          FOUNDATION=${P[8]}
-          ICU=${P[9]}
-          ONYX2D=${P[10]}
-          CORETEXT=${P[11]}
-          COREGRAPHICS=${P[12]}
-          FREETYPE=${P[13]}
-          LIBPNG=${P[14]}
-          LIBJPEG=${P[15]}
-          ZLIB=${P[16]}
-          FONTCONFIG=${P[17]}
+          mapfile -t ATTRS < <(awk 'NF && $1 !~ /^#/ { print $1 }' \
+            scripts/lib/puredarwin-source-targets.list)
+          mapfile -t PATHS < /tmp/built.paths
+          if [ "${#ATTRS[@]}" -ne "${#PATHS[@]}" ]; then
+            echo "PureDarwin target list and built output list differ in length" >&2
+            exit 1
+          fi
+          declare -A OUTPUTS=()
+          for i in "${!ATTRS[@]}"; do
+            name=${ATTRS[$i]##*.}
+            OUTPUTS["$name"]=${PATHS[$i]}
+          done
+          LIBSYSTEM=${OUTPUTS[libSystem]}
+          RUNTIME=("${OUTPUTS[libobjc]}" "${OUTPUTS[libcxx-dylib]}" \
+            "${OUTPUTS[libcxxabi-dylib]}")
+          BASH=${OUTPUTS[bash]}
+          ZSH=${OUTPUTS[zsh]}
+          TOYBOX=${OUTPUTS[toybox]}
+          COREF=${OUTPUTS[corefoundation]}
+          FOUNDATION=${OUTPUTS[foundation]}
+          ICU=${OUTPUTS[icu]}
+          ONYX2D=${OUTPUTS[onyx2d]}
+          CORETEXT=${OUTPUTS[coretext]}
+          COREGRAPHICS=${OUTPUTS[coregraphics]}
+          FREETYPE=${OUTPUTS[freetype2]}
+          LIBPNG=${OUTPUTS[libpng]}
+          LIBJPEG=${OUTPUTS[libjpeg]}
+          ZLIB=${OUTPUTS[zlib]}
+          LIBZ=${OUTPUTS[libzDylib]}
+          LIBICONV=${OUTPUTS[libiconv]}
+          FONTCONFIG=${OUTPUTS[fontconfig]}
+          EXPAT=${OUTPUTS[expat]}
+          MESA=${OUTPUTS[mesaNox]}
+          LLVM=${OUTPUTS[llvm]}
+          VIRGL_SHIM=${OUTPUTS[pdVirglShim]}
+          APP_FRAMEWORKS=${OUTPUTS[app-frameworks]}
+          APPKIT=${OUTPUTS[appkit]}
+          AUDIO_TOOLBOX=${OUTPUTS[audiotoolbox]}
+          COREVIDEO=${OUTPUTS[corevideo]}
+          IOSURFACE=${OUTPUTS[iosurface]}
+          OPENGL_FRAMEWORK=${OUTPUTS[openglFrameworkNox]}
+          GLU=${OUTPUTS[gluNox]}
+          SYSTEM_CONFIGURATION=${OUTPUTS[systemConfiguration]}
+          SYMPTOM_REPORTER=${OUTPUTS[symptomReporter]}
+          DISK_ARBITRATION=${OUTPUTS[diskArbitration]}
           test -f "$LIBSYSTEM/usr/lib/dyld"
           test -f "$LIBSYSTEM/usr/lib/libSystem.B.dylib"
           test -f "$LIBSYSTEM/usr/lib/system/libdyld.dylib"
@@ -173,7 +250,7 @@ jobs:
           # Foundation's NSKeyValueCoding implementation imports this
           # CoreFoundation-private ABI; verify the matched runtime pair.
           llvm-nm -g "$COREF/usr/lib/libCoreFoundation.dylib" \
-            | grep -q ' __CFArrayIsMutable$'
+            | awk '$NF == "__CFArrayIsMutable" { found = 1 } END { exit !found }'
           test -f "$ICU/usr/lib/libicucore.A.dylib"
           test -f "$ONYX2D/usr/lib/libOnyx2D.dylib"
           test -f "$CORETEXT/usr/lib/libCoreText.dylib"
@@ -182,7 +259,27 @@ jobs:
           test -d "$LIBPNG/lib"
           test -d "$LIBJPEG/lib"
           test -d "$ZLIB/lib"
+          test -f "$LIBZ/usr/lib/libz.1.dylib"
+          test -f "$LIBICONV/usr/lib/libiconv.2.dylib"
           test -d "$FONTCONFIG/lib"
+          test -f "$EXPAT/lib/libexpat.a"
+          test -f "$MESA/usr/include/GL/gl.h"
+          test -f "$MESA/usr/lib/libGL.1.dylib"
+          test -f "$LLVM/usr/lib/libLLVM.dylib"
+          test -f "$VIRGL_SHIM/usr/lib/libpd_virgl_shim.dylib"
+          test -d "$APP_FRAMEWORKS/System/Library/Frameworks"
+          test -f "$APPKIT/System/Library/Frameworks/AppKit.framework/Versions/A/AppKit"
+          test -f "$AUDIO_TOOLBOX/System/Library/Frameworks/CoreAudio.framework/Versions/A/CoreAudio"
+          test -f "$AUDIO_TOOLBOX/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox"
+          test -f "$COREVIDEO/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo"
+          test -f "$IOSURFACE/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface"
+          test -f "$OPENGL_FRAMEWORK/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL"
+          test -f "$GLU/usr/lib/libGLU.1.dylib"
+          test -f "$SYSTEM_CONFIGURATION/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration"
+          test -f "$SYMPTOM_REPORTER/System/Library/PrivateFrameworks/SymptomReporter.framework/Versions/A/SymptomReporter"
+          test -x "$SYSTEM_CONFIGURATION/usr/libexec/configd"
+          test -f "$DISK_ARBITRATION/usr/libexec/diskarbitrationd"
+          test -f "$DISK_ARBITRATION/System/Library/Frameworks/DiskArbitration.framework/Versions/A/DiskArbitration"
           fail=0
           for f in "$LIBSYSTEM/usr/lib/dyld" \
                    "$LIBSYSTEM/usr/lib/libSystem.B.dylib" \
@@ -191,11 +288,30 @@ jobs:
                    "$BASH/bin/bash" "$ZSH/bin/zsh" "$TOYBOX/bin/toybox" \
                    "$COREF/usr/lib/libCoreFoundation.dylib" \
                    "$FOUNDATION/usr/lib/libFoundation.dylib" \
+                   "$APPKIT/System/Library/Frameworks/AppKit.framework/Versions/A/AppKit" \
+                   "$AUDIO_TOOLBOX/System/Library/Frameworks/CoreAudio.framework/Versions/A/CoreAudio" \
+                   "$AUDIO_TOOLBOX/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox" \
+                   "$COREVIDEO/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo" \
+                   "$IOSURFACE/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface" \
+                   "$OPENGL_FRAMEWORK/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL" \
+                   "$GLU/usr/lib/libGLU.1.dylib" \
+                   "$SYSTEM_CONFIGURATION/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration" \
+                   "$SYMPTOM_REPORTER/System/Library/PrivateFrameworks/SymptomReporter.framework/Versions/A/SymptomReporter" \
+                   "$LIBZ/usr/lib/libz.1.dylib" \
+                   "$LIBICONV/usr/lib/libiconv.2.dylib" \
+                   "$SYSTEM_CONFIGURATION/usr/libexec/configd" \
+                    "$MESA/usr/lib/libGL.1.dylib" \
+                    "$MESA"/usr/lib/libgallium-*.dylib \
+                    "$GLU/usr/lib/libGLU.1.dylib" \
+                    "$LLVM/usr/lib/libLLVM.dylib" \
+                   "$VIRGL_SHIM/usr/lib/libpd_virgl_shim.dylib" \
                    "$ICU/usr/lib/libicucore.A.dylib" \
-                   "$ONYX2D/usr/lib/libOnyx2D.dylib" \
-                   "$CORETEXT/usr/lib/libCoreText.dylib" \
-                   "$COREGRAPHICS/usr/lib/libCoreGraphicsObjC.dylib"; do
-            if file "$f" | grep -q 'Mach-O 64-bit x86_64'; then
+                    "$ONYX2D/usr/lib/libOnyx2D.dylib" \
+                    "$CORETEXT/usr/lib/libCoreText.dylib" \
+                    "$COREGRAPHICS/usr/lib/libCoreGraphicsObjC.dylib" \
+                    "$DISK_ARBITRATION/usr/libexec/diskarbitrationd" \
+                    "$DISK_ARBITRATION/System/Library/Frameworks/DiskArbitration.framework/Versions/A/DiskArbitration"; do
+            if file "$f" | rg 'Mach-O 64-bit x86_64' >/dev/null; then
               echo "ok: $f"
             else
               echo "NOT x86_64 Mach-O: $f" >&2
@@ -207,25 +323,51 @@ jobs:
       # Package exactly what scripts/stage-darwin-userland.sh installs, so the
       # artifact can be used without Nix.
       - name: Package the userland
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_puredarwin }}
         run: |
           set -euo pipefail
-          mapfile -t P < /tmp/built.paths
-          LIBSYSTEM=${P[0]}
-          RUNTIME=("${P[1]}" "${P[2]}" "${P[3]}")
-          BASH=${P[4]}
-          ZSH=${P[5]}
-          TOYBOX=${P[6]}
-          COREF=${P[7]}
-          FOUNDATION=${P[8]}
-          ICU=${P[9]}
-          ONYX2D=${P[10]}
-          CORETEXT=${P[11]}
-          COREGRAPHICS=${P[12]}
-          FREETYPE=${P[13]}
-          LIBPNG=${P[14]}
-          LIBJPEG=${P[15]}
-          ZLIB=${P[16]}
-          FONTCONFIG=${P[17]}
+          mapfile -t ATTRS < <(awk 'NF && $1 !~ /^#/ { print $1 }' \
+            scripts/lib/puredarwin-source-targets.list)
+          mapfile -t PATHS < /tmp/built.paths
+          if [ "${#ATTRS[@]}" -ne "${#PATHS[@]}" ]; then
+            echo "PureDarwin target list and built output list differ in length" >&2
+            exit 1
+          fi
+          declare -A OUTPUTS=()
+          for i in "${!ATTRS[@]}"; do
+            name=${ATTRS[$i]##*.}
+            OUTPUTS["$name"]=${PATHS[$i]}
+          done
+          LIBSYSTEM=${OUTPUTS[libSystem]}
+          RUNTIME=("${OUTPUTS[libobjc]}" "${OUTPUTS[libcxx-dylib]}" \
+            "${OUTPUTS[libcxxabi-dylib]}")
+          BASH=${OUTPUTS[bash]}
+          ZSH=${OUTPUTS[zsh]}
+          TOYBOX=${OUTPUTS[toybox]}
+          COREF=${OUTPUTS[corefoundation]}
+          FOUNDATION=${OUTPUTS[foundation]}
+          ICU=${OUTPUTS[icu]}
+          ONYX2D=${OUTPUTS[onyx2d]}
+          CORETEXT=${OUTPUTS[coretext]}
+          COREGRAPHICS=${OUTPUTS[coregraphics]}
+          FREETYPE=${OUTPUTS[freetype2]}
+          LIBPNG=${OUTPUTS[libpng]}
+          LIBJPEG=${OUTPUTS[libjpeg]}
+          ZLIB=${OUTPUTS[zlib]}
+          FONTCONFIG=${OUTPUTS[fontconfig]}
+          APP_FRAMEWORKS=${OUTPUTS[app-frameworks]}
+          DISK_ARBITRATION=${OUTPUTS[diskArbitration]}
+          SYSTEM_CONFIGURATION=${OUTPUTS[systemConfiguration]}
+          SYMPTOM_REPORTER=${OUTPUTS[symptomReporter]}
+          AUDIO_TOOLBOX=${OUTPUTS[audiotoolbox]}
+          COREVIDEO=${OUTPUTS[corevideo]}
+          IOSURFACE=${OUTPUTS[iosurface]}
+          OPENGL_FRAMEWORK=${OUTPUTS[openglFrameworkNox]}
+          GLU=${OUTPUTS[gluNox]}
+          LIBZ=${OUTPUTS[libzDylib]}
+          LIBICONV=${OUTPUTS[libiconv]}
+          LLVM=${OUTPUTS[llvm]}
+          VIRGL_SHIM=${OUTPUTS[pdVirglShim]}
           OUT=darwin-userland
           mkdir -p "$OUT/usr/lib/system" "$OUT/bin" "$OUT/share/toybox"
           cp "$LIBSYSTEM/usr/lib/dyld" "$OUT/usr/lib/"
@@ -247,6 +389,28 @@ jobs:
           # framework layouts (including versioned framework symlinks).
           cp "$COREF/usr/lib/libCoreFoundation.dylib" "$OUT/usr/lib/"
           cp "$FOUNDATION/usr/lib/libFoundation.dylib" "$OUT/usr/lib/"
+          mkdir -p "$OUT/usr/libexec"
+          cp "$DISK_ARBITRATION/usr/libexec/diskarbitrationd" "$OUT/usr/libexec/"
+          mkdir -p "$OUT/System/Library/Frameworks"
+          cp -a "$DISK_ARBITRATION/System/Library/Frameworks/DiskArbitration.framework" \
+            "$OUT/System/Library/Frameworks/"
+          # DiskArbitrationd and the networking/configuration clients use the
+          # real PureDarwin SystemConfiguration framework and configd service.
+          mkdir -p "$OUT/System" "$OUT/usr"
+          cp -a "$SYSTEM_CONFIGURATION/System/." "$OUT/System/"
+          cp -a "$SYSTEM_CONFIGURATION/usr/." "$OUT/usr/"
+          cp -a "$SYMPTOM_REPORTER/System/." "$OUT/System/"
+          cp -a "$AUDIO_TOOLBOX/System/." "$OUT/System/"
+          cp -a "$AUDIO_TOOLBOX/usr/." "$OUT/usr/"
+          cp -a "$COREVIDEO/System/." "$OUT/System/"
+          cp -a "$COREVIDEO/usr/." "$OUT/usr/"
+          cp -a "$IOSURFACE/System/." "$OUT/System/"
+          cp -a "$IOSURFACE/usr/." "$OUT/usr/"
+          cp -a "$OPENGL_FRAMEWORK/System/." "$OUT/System/"
+          cp -a "$OPENGL_FRAMEWORK/usr/." "$OUT/usr/"
+          cp -a "$GLU/usr/." "$OUT/usr/"
+          cp -a "$LIBZ/usr/lib/." "$OUT/usr/lib/"
+          cp -a "$LIBICONV/usr/lib/." "$OUT/usr/lib/"
           # CoreFoundation links the ICU core dylib; include the package's
           # runtime dylibs so dyld can resolve it without the Nix store.
           # Preserve the ICU ABI symlinks: copying through them duplicates
@@ -260,9 +424,16 @@ jobs:
           ln -sfn libCoreGraphicsObjC.dylib "$OUT/usr/lib/libCoreGraphics.dylib"
           for dep in "$FREETYPE"/lib/*.dylib "$LIBPNG"/lib/*.dylib \
                      "$LIBJPEG"/lib/*.dylib "$ZLIB"/lib/*.dylib \
-                     "$FONTCONFIG"/lib/*.dylib "$FONTCONFIG"/usr/lib/*.dylib; do
+                     "$FONTCONFIG"/lib/*.dylib "$FONTCONFIG"/usr/lib/*.dylib \
+                     "$MESA"/usr/lib/libGL.1.dylib \
+                     "$MESA"/usr/lib/libgallium-*.dylib \
+                     "$GLU"/usr/lib/libGLU.1.dylib \
+                     "$LLVM"/usr/lib/libLLVM.dylib \
+                     "$VIRGL_SHIM"/usr/lib/libpd_virgl_shim.dylib; do
             [ -e "$dep" ] || continue
-            cp -a "$dep" "$OUT/usr/lib/"
+            # Nix outputs may express unversioned ABI paths as symlinks into
+            # the store; materialize the payload under the dyld install name.
+            cp -L "$dep" "$OUT/usr/lib/"
           done
           mkdir -p "$OUT/usr/include"
           cp -a "$COREGRAPHICS/usr/include/CoreGraphics" "$OUT/usr/include/"
@@ -280,6 +451,21 @@ jobs:
             "$OUT/System/Library/Frameworks/"
           cp -a "$FOUNDATION/System/Library/Frameworks/Foundation.framework" \
             "$OUT/System/Library/Frameworks/"
+          # PureDarwin's open adapters provide headers/runtime stubs for
+          # frameworks used by the broader upstream pearOS app inventory.
+          cp -a "$APP_FRAMEWORKS/System/Library/Frameworks/." \
+            "$OUT/System/Library/Frameworks/"
+          # Retain PureDarwin's full AppKit API/runtime dependency in the
+          # source-built artifact; pearOS's framework overlays it at staging.
+          cp -a "$APPKIT/System/Library/Frameworks/AppKit.framework" \
+            "$OUT/System/Library/Frameworks/"
+          cp -a "$APPKIT/usr/include/AppKit" "$OUT/usr/include/"
+          cp -a "$MESA/usr/include/GL" "$OUT/usr/include/"
+          if [ -d "$APP_FRAMEWORKS/System/Library/PrivateFrameworks" ]; then
+            mkdir -p "$OUT/System/Library/PrivateFrameworks"
+            cp -a "$APP_FRAMEWORKS/System/Library/PrivateFrameworks/." \
+              "$OUT/System/Library/PrivateFrameworks/"
+          fi
           # Foundation's framework Headers link points into its package's
           # usr/include tree. Preserve that tree in the artifact and repair the
           # upstream relative link so framework-style includes work after staging.
@@ -291,11 +477,48 @@ jobs:
           ls -l darwin-userland-x86_64.tar.gz
           sha256sum darwin-userland-x86_64.tar.gz | tee darwin-userland-x86_64.tar.gz.sha256
 
-      - name: Upload the artifact
+      - name: Build, verify, and stage the complete pearOS-bsd userland
+        env:
+          PEAROS_PD_FLAKE: ${{ github.workspace }}/third_party/PureDarwin
+          PEAROS_PD_OUT: ${{ github.workspace }}/build/darwin-pd
+          PEAROS_USERLAND_OUT: ${{ github.workspace }}/build/pearos-userland
+          PEAROS_BUILD_LOG_DIR: /tmp/pearos-userland
+        run: |
+          set -euo pipefail
+          ./scripts/build-pearos-userland.sh
+          tar -czf pearos-userland-stage-x86_64.tar.gz \
+            -C build/pearos-userland/stage .
+          sha256sum pearos-userland-stage-x86_64.tar.gz \
+            | tee pearos-userland-stage-x86_64.tar.gz.sha256
+
+      - name: Upload complete userland build diagnostics
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: darwin-userland-x86_64
+          name: pearos-userland-build-logs
+          path: |
+            /tmp/pear-xnu-toolchain.log
+            /tmp/pear-xnu-fakeroot.log
+            /tmp/pearos-userland
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the optional PureDarwin source-build artifact
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_puredarwin }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: puredarwin-runtime-x86_64
           path: |
             darwin-userland-x86_64.tar.gz
             darwin-userland-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the complete pearOS userland
+        uses: actions/upload-artifact@v4
+        with:
+          name: pearos-userland-stage-x86_64
+          path: |
+            pearos-userland-stage-x86_64.tar.gz
+            pearos-userland-stage-x86_64.tar.gz.sha256
           if-no-files-found: error

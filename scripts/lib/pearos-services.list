@@ -1,0 +1,8 @@
+# Mach-O userland services built from the peer pearOS-BSD source repositories.
+# Columns: output name | repository | launchd plist under that repository | image install path | output kind
+lsd|LaunchServices|launchd/com.apple.lsd.plist|/usr/libexec/pearos/lsd|executable
+launchservicesd|LaunchServices|launchd/com.apple.coreservices.launchservicesd.plist|/usr/libexec/pearos/launchservicesd|executable
+settingspanes|LaunchServices||/usr/libexec/pearos/settingspanes|executable
+iconservicesagent|IconServices|launchd/com.apple.iconservices.iconservicesagent.plist|/usr/libexec/pearos/iconservicesagent|executable
+iconservicesd|IconServices|launchd/com.apple.iconservices.iconservicesd.plist|/usr/libexec/pearos/iconservicesd|executable
+libLaunchServicesSupport.dylib|LaunchServices||/usr/lib/libLaunchServicesSupport.dylib|library

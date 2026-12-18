@@ -592,6 +592,13 @@ if [ -f "$DAEMON_LIST" ]; then
         else
             echo "==> the job plist of $name is missing ($DSRC/darwin/$plist)" >&2
         fi
+        if [ "$name" = cfprefsd ]; then
+            # GUI jobs currently run as root in launchd's system domain. CFPreferences
+            # talks to the per-user agent, not just the system daemon, so provide the
+            # matching root agent in that same bootstrap domain.
+            install_file "$ROOT/scripts/lib/pearos-cfprefsd-agent.plist" \
+                /usr/libexec/pearos/jobs/com.apple.cfprefsd.xpc.agent.plist 0100644
+        fi
         DAEMON_COUNT=$((DAEMON_COUNT + 1))
     done < "$DAEMON_LIST"
 fi

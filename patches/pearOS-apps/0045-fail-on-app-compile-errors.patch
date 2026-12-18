@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000045 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] apps: fail recipes when a source file does not compile
+
+Several BSD app recipes piped clang diagnostics through grep/head and ignored
+the compiler status. Compile directly so set -e stops the build on the first
+failed translation unit instead of linking a partial application.
+---
+diff --git a/finder-cocoa/build-bsd.sh b/finder-cocoa/build-bsd.sh
+--- a/finder-cocoa/build-bsd.sh
++++ b/finder-cocoa/build-bsd.sh
+@@ -17 +17 @@
+-for f in "$H"/*.m $FC_EXTRA_SRC; do clang $OBJC -c "$f" -o "$OUT/o/$(basename "$f" .m).o" 2>&1 | grep -E "error" -A3 | head -${FC_ERRORS:-12}; done
++for f in "$H"/*.m $FC_EXTRA_SRC; do clang $OBJC -c "$f" -o "$OUT/o/$(basename "$f" .m).o"; done
+diff --git a/notificationcenter-cocoa/build-bsd.sh b/notificationcenter-cocoa/build-bsd.sh
+--- a/notificationcenter-cocoa/build-bsd.sh
++++ b/notificationcenter-cocoa/build-bsd.sh
+@@ -16 +16 @@
+-for f in "$H"/*.m; do clang $OBJC -c "$f" -o "$OUT/o/$(basename "$f" .m).o" 2>&1 | grep -E "error" -A3 | head -${FC_ERRORS:-12}; done
++for f in "$H"/*.m; do clang $OBJC -c "$f" -o "$OUT/o/$(basename "$f" .m).o"; done
+diff --git a/windowmanager-cocoa/build-bsd.sh b/windowmanager-cocoa/build-bsd.sh
+--- a/windowmanager-cocoa/build-bsd.sh
++++ b/windowmanager-cocoa/build-bsd.sh
+@@ -15 +15 @@
+-for f in "$H"/*.m; do clang $OBJC -c "$f" -o "$OUT/o/$(basename "$f" .m).o" 2>&1 | grep -E "error" -A3 | head -${FC_ERRORS:-12}; done
++for f in "$H"/*.m; do clang $OBJC -c "$f" -o "$OUT/o/$(basename "$f" .m).o"; done
+@@ -16 +16 @@
+-for f in "$H"/*.c; do clang $T -x c -Wno-everything -O1 -c "$f" -o "$OUT/o/$(basename "$f" .c).o" 2>&1 | grep -E "error" -A3 | head -12; done
++for f in "$H"/*.c; do clang $T -x c -Wno-everything -O1 -c "$f" -o "$OUT/o/$(basename "$f" .c).o"; done

@@ -1,0 +1,6 @@
+diff --git a/build-bsd.sh b/build-bsd.sh
+--- a/build-bsd.sh
++++ b/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${PEAROS_CLANG_RESOURCE_INCLUDE:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}

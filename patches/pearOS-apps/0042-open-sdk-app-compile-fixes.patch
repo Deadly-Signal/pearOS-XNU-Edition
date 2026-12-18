@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000042 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] apps: adapt upstream sources to the open SDK
+
+Keep source-level SDK adaptations together: type ambiguous Objective-C
+expressions, use public CoreGraphics declarations instead of duplicate shims,
+and add missing type information where the open SDK is intentionally smaller
+than Apple's SDK. Build-wide declarations belong in the Cocoa compatibility
+overlay; only genuine source-level fixes belong here.
+
+---
+diff --git a/common/MenuSpec.h b/common/MenuSpec.h
+--- a/common/MenuSpec.h
++++ b/common/MenuSpec.h
+@@ -51 +51 @@ static NSArray<NSString *> *DefaultKeys(NSInteger tab) {
+-		if (tags[title]) it.tag = tags[title].integerValue;
++		NSNumber *tag = tags[title];
++		if (tag) it.tag = tag.integerValue;
+diff --git a/activitymonitor/src/main.m b/activitymonitor/src/main.m
+--- a/activitymonitor/src/main.m
++++ b/activitymonitor/src/main.m
+@@ -8,0 +9,2 @@
++#include <string.h>
++#include <stdio.h>
+@@ -97 +99 @@
+-		AMProc *p = self.procs[@(pid)]; if (!p) { p = [AMProc new]; p.pid = pid; p.limited = YES; p.uid = kp[i].kp_eproc.e_ucred.cr_uid; char nm[256]; if (proc_name(pid, nm, sizeof nm) <= 0) strlcpy(nm, kp[i].kp_proc.p_comm, sizeof nm); p.name = @(nm); struct passwd *pw = getpwuid(p.uid); p.user = pw ? @(pw->pw_name) : @(p.uid).stringValue; self.procs[@(pid)] = p; }
++		AMProc *p = self.procs[@(pid)]; if (!p) { p = [AMProc new]; p.pid = pid; p.limited = YES; p.uid = kp[i].kp_eproc.e_ucred.cr_uid; char nm[256]; if (proc_name(pid, nm, sizeof nm) <= 0) snprintf(nm, sizeof nm, "%s", kp[i].kp_proc.p_comm); p.name = @(nm); struct passwd *pw = getpwuid(p.uid); p.user = pw ? @(pw->pw_name) : @(p.uid).stringValue; self.procs[@(pid)] = p; }
+@@ -118 +120 @@
+-	for (NSArray *d in Columns(self.tab, self.extraCols, self.removedCols)) { NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier: d[0]]; c.title = d[1]; c.width = [d[2] doubleValue]; c.minWidth = 40; c.sortDescriptorPrototype = [NSSortDescriptor sortDescriptorWithKey: [d[0] isEqual: @"gpu"] || [d[0] isEqual: @"gpuTime"] ? @"pid" : d[0] ascending: [d[0] isEqual: @"name"] || [d[0] isEqual: @"user"]]; if (![d[0] isEqual: @"name"] && ![d[0] isEqual: @"user"]) c.headerCell.alignment = NSTextAlignmentRight; [self.table addTableColumn: c]; }
++	for (NSArray *d in Columns(self.tab, self.extraCols, self.removedCols)) { NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier: d[0]]; c.title = d[1]; c.width = [d[2] doubleValue]; c.minWidth = 40; c.sortDescriptorPrototype = [NSSortDescriptor sortDescriptorWithKey: [d[0] isEqual: @"gpu"] || [d[0] isEqual: @"gpuTime"] ? @"pid" : d[0] ascending: [d[0] isEqual: @"name"] || [d[0] isEqual: @"user"]]; if (![d[0] isEqual: @"name"] && ![d[0] isEqual: @"user"]) [(NSCell *)c.headerCell setAlignment:NSTextAlignmentRight]; [self.table addTableColumn: c]; }
+diff --git a/calculator/src/main.m b/calculator/src/main.m
+--- a/calculator/src/main.m
++++ b/calculator/src/main.m
+@@ -3,0 +4 @@
++#include <string.h>
+@@ -175 +176 @@
+-	for (NSString *k in self.opButtons) { self.opButtons[k].active = last && [last isEqualToString: k] && !self.engine.result; self.opButtons[k].needsDisplay = YES; }
++	for (NSString *k in self.opButtons) { CalcButton *button = self.opButtons[k]; button.active = last && [last isEqualToString: k] && !self.engine.result; button.needsDisplay = YES; }
+diff --git a/console/src/main.m b/console/src/main.m
+--- a/console/src/main.m
++++ b/console/src/main.m
+@@ -189 +189 @@
+-	if (a == @selector(toggleSources:)) { m.title = self.split.splitViewItems.firstObject.collapsed ? @"Show Sources" : @"Hide Sources"; return YES; }
++	if (a == @selector(toggleSources:)) { m.title = ((NSSplitViewItem *)self.split.splitViewItems.firstObject).collapsed ? @"Show Sources" : @"Hide Sources"; return YES; }
+diff --git a/controlcenter-cocoa/compat/ApplicationServices/ApplicationServices.h b/controlcenter-cocoa/compat/ApplicationServices/ApplicationServices.h
+--- a/controlcenter-cocoa/compat/ApplicationServices/ApplicationServices.h
++++ b/controlcenter-cocoa/compat/ApplicationServices/ApplicationServices.h
+@@ -7,13 +7,0 @@
+-typedef struct __CGEvent *CGEventRef;
+-typedef struct __CGEventTapProxy *CGEventTapProxy;
+-typedef uint32_t CGEventType;
+-typedef uint64_t CGEventMask;
+-typedef uint32_t CGEventField;
+-typedef uint32_t CGEventTapLocation;
+-typedef uint32_t CGEventTapPlacement;
+-typedef uint32_t CGEventTapOptions;
+-enum { kCGEventLeftMouseDown = 1, kCGEventLeftMouseUp = 2, kCGEventRightMouseDown = 3, kCGEventRightMouseUp = 4, kCGEventMouseMoved = 5, kCGEventLeftMouseDragged = 6, kCGEventKeyDown = 10, kCGEventScrollWheel = 22, kCGEventTapDisabledByTimeout = 0xFFFFFFFE, kCGEventTapDisabledByUserInput = 0xFFFFFFFF };
+-enum { kCGSessionEventTap = 1, kCGAnnotatedSessionEventTap = 2 };
+-enum { kCGHeadInsertEventTap = 0 };
+-enum { kCGEventTapOptionDefault = 0, kCGEventTapOptionListenOnly = 1 };
+-enum { kCGKeyboardEventKeycode = 9, kCGScrollWheelEventPointDeltaAxis1 = 96 };
+  #define CGEventMaskBit(type) ((CGEventMask)1 << (type))
+  typedef CGEventRef (*CGEventTapCallBack)(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *userInfo);
+diff --git a/controlcenter-cocoa/compat/CCCompat.h b/controlcenter-cocoa/compat/CCCompat.h
+--- a/controlcenter-cocoa/compat/CCCompat.h
++++ b/controlcenter-cocoa/compat/CCCompat.h
+@@ -2 +2,2 @@
+ #import <Foundation/Foundation.h>
++#import <CoreGraphics/CoreGraphics.h>
+@@ -8 +7,0 @@
+-CGRect CTLineGetBoundsWithOptions(CTLineRef line, uint64_t options);
+@@ -10,14 +10,0 @@
+-@interface NSXPCInterface : NSObject
+-+ (NSXPCInterface *)interfaceWithProtocol:(Protocol *)protocol;
+-@end
+-@interface NSXPCConnection : NSObject
+-- (instancetype)initWithMachServiceName:(NSString *)name options:(NSUInteger)options;
+-@property (retain) NSXPCInterface *remoteObjectInterface;
+-@property (copy) void (^invalidationHandler)(void);
+-@property (copy) void (^interruptionHandler)(void);
+-@property (retain) NSXPCInterface *exportedInterface;
+-@property (retain) id exportedObject;
+-- (void)resume;
+-- (id)remoteObjectProxy;
+-- (id)remoteObjectProxyWithErrorHandler:(void (^)(NSError *error))handler;
+-@end
+@@ -29,5 +15,0 @@
+-@interface NSXPCListener : NSObject
+-- (instancetype)initWithMachServiceName:(NSString *)name;
+-@property (assign) id<NSXPCListenerDelegate> delegate;
+-- (void)resume;
+-@end
+@@ -35,2 +36,0 @@
+-CGPathRef CGPathCreateWithRoundedRect(CGRect rect, CGFloat cornerWidth, CGFloat cornerHeight, const CGAffineTransform *transform);
+-CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef name);
+@@ -38 +36,0 @@
+-int posix_spawn(pid_t *pid, const char *path, const void *file_actions, const void *attrp, char *const argv[], char *const envp[]);
+@@ -40,5 +39,0 @@
+-/* gradients (the open CoreGraphics headers lack them) */
+-typedef struct CGGradient *CGGradientRef;
+-CGGradientRef CGGradientCreateWithColorComponents(CGColorSpaceRef space, const CGFloat *components, const CGFloat *locations, size_t count);
+-void CGContextDrawLinearGradient(CGContextRef c, CGGradientRef gradient, CGPoint start, CGPoint end, uint32_t options);
+-void CGGradientRelease(CGGradientRef gradient);
+@@ -68,2 +44,0 @@
+-extern const void *CTFontDescriptorCreateWithAttributes(CFDictionaryRef attributes);
+-extern const struct __CTFont *CTFontCreateCopyWithAttributes(const struct __CTFont *font, double size, const void *matrix, const void *attributes);
+diff --git a/controlcenter-cocoa/CCStatusBar.m b/controlcenter-cocoa/CCStatusBar.m
+--- a/controlcenter-cocoa/CCStatusBar.m
++++ b/controlcenter-cocoa/CCStatusBar.m
+@@ -143 +143 @@ static CTFontRef clockFont(void)
+-	f = CTFontCreateCopyWithAttributes(base, 13, NULL, d); CFRelease(d); CFRelease(base);
++	f = CTFontCreateCopyWithAttributes(base, 13, NULL, d); CFRelease(d); CFRelease((__bridge CFTypeRef)base);
+@@ -149 +149 @@ static CTLineRef clockLine(CGFloat ink, CGFloat alpha)
+-	NSDictionary *a = @{ (id)kCTFontAttributeName: (__bridge id)clockFont(), (id)kCTForegroundColorAttributeName: (__bridge id)col };
++	NSDictionary *a = @{ (id)kCTFontAttributeName: (id)clockFont(), (id)kCTForegroundColorAttributeName: (__bridge id)col };
+diff --git a/controlcenter-cocoa/CCDraw.m b/controlcenter-cocoa/CCDraw.m
+--- a/controlcenter-cocoa/CCDraw.m
++++ b/controlcenter-cocoa/CCDraw.m
+@@ -73 +73 @@ static CTLineRef line(NSString *s, CGFloat size, BOOL bold, CGFloat grey)
+-	NSDictionary *a = @{ (id)kCTFontAttributeName: (__bridge id)f, (id)kCTForegroundColorAttributeName: (__bridge id)col };
++	NSDictionary *a = @{ (id)kCTFontAttributeName: (id)f, (id)kCTForegroundColorAttributeName: (__bridge id)col };
+@@ -75 +75 @@ static CTLineRef line(NSString *s, CGFloat size, BOOL bold, CGFloat grey)
+-	CFRelease(f); CGColorRelease(col); return l;
++	CFRelease((__bridge CFTypeRef)f); CGColorRelease(col); return l;
+diff --git a/dictionary/src/main.m b/dictionary/src/main.m
+--- a/dictionary/src/main.m
++++ b/dictionary/src/main.m
+@@ -35 +35 @@
+-	self.window.toolbar.items.firstObject.enabled = self.pos > 0; [self.window.toolbar validateVisibleItems];
++	((NSToolbarItem *)self.window.toolbar.items.firstObject).enabled = self.pos > 0; [self.window.toolbar validateVisibleItems];
+diff --git a/diskutility/src/main.m b/diskutility/src/main.m
+--- a/diskutility/src/main.m
++++ b/diskutility/src/main.m
+@@ -141 +141 @@
+-- (NSInteger)outlineView: (NSOutlineView *)o numberOfChildrenOfItem: (id)item {
++- (int)outlineView: (NSOutlineView *)o numberOfChildrenOfItem: (id)item {
+@@ -144 +144 @@
+-- (id)outlineView: (NSOutlineView *)o child: (NSInteger)i ofItem: (id)item {
++- (id)outlineView: (NSOutlineView *)o child: (int)i ofItem: (id)item {
+@@ -192 +192 @@
+-	[NSLayoutConstraint activateConstraints: @[ [g.leadingAnchor constraintEqualToAnchor: tbl.contentView.leadingAnchor constant: 10], [g.trailingAnchor constraintEqualToAnchor: tbl.contentView.trailingAnchor constant: -10], [g.topAnchor constraintEqualToAnchor: tbl.contentView.topAnchor constant: 10], [g.bottomAnchor constraintEqualToAnchor: tbl.contentView.bottomAnchor constant: -10] ]];
++	NSView *tableContent = (NSView *)tbl.contentView; [NSLayoutConstraint activateConstraints: @[ [g.leadingAnchor constraintEqualToAnchor: tableContent.leadingAnchor constant: 10], [g.trailingAnchor constraintEqualToAnchor: tableContent.trailingAnchor constant: -10], [g.topAnchor constraintEqualToAnchor: tableContent.topAnchor constant: 10], [g.bottomAnchor constraintEqualToAnchor: tableContent.bottomAnchor constant: -10] ]];
+diff --git a/fontbook/src/main.m b/fontbook/src/main.m
+--- a/fontbook/src/main.m
++++ b/fontbook/src/main.m
+@@ -135 +135 @@
+-- (NSInteger)numberOfRowsInTableView: (NSTableView *)t { return self.shown.count; }
++- (int)numberOfRowsInTableView: (NSTableView *)t { return self.shown.count; }
+diff --git a/keychainaccess/src/main.m b/keychainaccess/src/main.m
+--- a/keychainaccess/src/main.m
++++ b/keychainaccess/src/main.m
+@@ -102 +102 @@
+-- (NSInteger)outlineView: (NSOutlineView *)o numberOfChildrenOfItem: (id)item { return !item ? self.sideItems.count : 0; }
++- (int)outlineView: (NSOutlineView *)o numberOfChildrenOfItem: (id)item { return !item ? self.sideItems.count : 0; }
+@@ -103 +103 @@
+-- (id)outlineView: (NSOutlineView *)o child: (NSInteger)i ofItem: (id)item { return self.sideItems[i]; }
++- (id)outlineView: (NSOutlineView *)o child: (int)i ofItem: (id)item { return self.sideItems[i]; }
+diff --git a/launchers/compat/LAppKit.h b/launchers/compat/LAppKit.h
+--- a/launchers/compat/LAppKit.h
++++ b/launchers/compat/LAppKit.h
+@@ -18,4 +18,0 @@
+-@interface NSAppleScript : NSObject
+-- (instancetype)initWithSource:(NSString *)source;
+-- (id)executeAndReturnError:(NSDictionary **)errorInfo;
+-@end
+diff --git a/loginwindow/session/ForceQuitPanel.m b/loginwindow/session/ForceQuitPanel.m
+--- a/loginwindow/session/ForceQuitPanel.m
++++ b/loginwindow/session/ForceQuitPanel.m
+@@ -3,0 +4 @@
++#import <Cocoa/Cocoa.h>
+@@ -46 +46 @@
+-	if (!win.visible) {	/* the application that was in front is selected */
++	if (![win isVisible]) {	/* the application that was in front is selected */
+@@ -54 +54 @@
+-- (void)follow:(NSTimer *)t { if (!win.visible) { [t invalidate]; timer = nil; return; } [self scan]; }
++- (void)follow:(NSTimer *)t { if (![win isVisible]) { [t invalidate]; timer = nil; return; } [self scan]; }
+@@ -80 +80 @@
+-	a.window.level = NSModalPanelWindowLevel;
++	[(NSWindow *)a.window setLevel: NSModalPanelWindowLevel];
+diff --git a/loginwindow/session/SessionEvents.m b/loginwindow/session/SessionEvents.m
+--- a/loginwindow/session/SessionEvents.m
++++ b/loginwindow/session/SessionEvents.m
+@@ -7 +7,2 @@
+ #import <Carbon/Carbon.h>
++#import <Carbon/AppleEventsCompat.h>
+diff --git a/loginwindow/session/SystemEvent.c b/loginwindow/session/SystemEvent.c
+--- a/loginwindow/session/SystemEvent.c
++++ b/loginwindow/session/SystemEvent.c
+@@ -1 +1 @@
+-#include <CoreServices/CoreServices.h>
++#include <Carbon/AppleEventsCompat.h>
+@@ -7 +7 @@ int LWSendSystemEvent(uint32_t eventID)
+-	const uint32_t psn[2] = { 0, 1 /* kSystemProcess */ }, zero = 0;
++	const uint32_t psn[2] = { 0, 1 /* kSystemProcess */ };
+@@ -15,2 +15,6 @@ int LWSendSystemEvent(uint32_t eventID)
+-	if (eventID == kLWRestart || eventID == kLWShutDown || eventID == kLWReallyLogOut)
+-		AEPutAttributePtr(&ev, 'rsst', 'magn', &zero, sizeof zero);
++	if (eventID == kLWRestart || eventID == kLWShutDown || eventID == kLWReallyLogOut) {
++#ifndef PEAROS_OPEN_CORE_SERVICES
++		const uint32_t zero = 0;
++		AEPutAttributePtr(&ev, 'rsst', 'magn', &zero, sizeof zero);
++#endif
++	}
+diff --git a/loginwindow/session/build.sh b/loginwindow/session/build.sh
+--- a/loginwindow/session/build.sh
++++ b/loginwindow/session/build.sh
+@@ -9 +9 @@
+-FW="-framework AppKit -framework Carbon -framework IOKit -framework CoreServices"
++FW="-framework AppKit -framework IOKit -framework CoreServices"
+@@ -12 +12 @@
+-clang ${ARCHS:--arch x86_64} -mmacosx-version-min=14.0 -Wall -Wno-four-char-constants "$D/sysevent.c" "$D/SystemEvent.c" -framework CoreServices -o "$OUT/sysevent"
++clang ${ARCHS:--arch x86_64} -mmacosx-version-min=14.0 -Wall -Wno-four-char-constants -DPEAROS_OPEN_CORE_SERVICES "$D/sysevent.c" "$D/SystemEvent.c" -framework CoreServices -o "$OUT/sysevent"
+diff --git a/notificationcenter-cocoa/compat/NCAppKit.h b/notificationcenter-cocoa/compat/NCAppKit.h
+--- a/notificationcenter-cocoa/compat/NCAppKit.h
++++ b/notificationcenter-cocoa/compat/NCAppKit.h
+@@ -8 +8,3 @@
+-enum { NSCalendarUnitYear = 4, NSCalendarUnitMonth = 8, NSCalendarUnitDay = 16, NSCalendarUnitHour = 32, NSCalendarUnitMinute = 64, NSCalendarUnitSecond = 128, NSCalendarUnitWeekday = 512 };
++#ifndef FC_OPEN_HEADERS
++enum { NSCalendarUnitYear = 4, NSCalendarUnitMonth = 8, NSCalendarUnitDay = 16, NSCalendarUnitHour = 32, NSCalendarUnitMinute = 64, NSCalendarUnitSecond = 128, NSCalendarUnitWeekday = 512 };
++#endif
+diff --git a/photobooth/build.sh b/photobooth/build.sh
+--- a/photobooth/build.sh
++++ b/photobooth/build.sh
+@@ -5 +5 @@
+-clang -arch "${ARCH:-$(uname -m)}" -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wno-deprecated-declarations "$H/src/main.m" -o "$A/MacOS/Photo Booth" -framework Cocoa -framework AVFoundation -framework CoreImage -framework CoreMedia -framework ImageIO
++clang -arch "${ARCH:-$(uname -m)}" -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wno-deprecated-declarations "$H/src/main.m" -o "$A/MacOS/Photo Booth" -framework Cocoa -framework AVFoundation -framework QuartzCore -framework CoreMedia -framework ImageIO
+diff --git a/photos/src/main.m b/photos/src/main.m
+--- a/photos/src/main.m
++++ b/photos/src/main.m
+@@ -81 +81 @@
+-@interface Cell : NSCollectionViewItem @end
++@interface Cell : NSCollectionViewItem @property (strong) NSImageView *imageView; @end
+@@ -203 +203 @@
+-- (void)newAlbum: (id)s { NSAlert *a = [NSAlert new]; a.messageText = @"New Album"; NSTextField *t = [[NSTextField alloc] initWithFrame: NSMakeRect(0, 0, 260, 24)]; t.stringValue = @"Untitled Album"; a.accessoryView = t; [a addButtonWithTitle: @"OK"]; [a addButtonWithTitle: @"Cancel"]; a.window.initialFirstResponder = t;
++- (void)newAlbum: (id)s { NSAlert *a = [NSAlert new]; a.messageText = @"New Album"; NSTextField *t = [[NSTextField alloc] initWithFrame: NSMakeRect(0, 0, 260, 24)]; t.stringValue = @"Untitled Album"; a.accessoryView = t; [a addButtonWithTitle: @"OK"]; [a addButtonWithTitle: @"Cancel"]; [(NSWindow *)a.window setInitialFirstResponder: t];
+diff --git a/quicktimeplayer/src/main.m b/quicktimeplayer/src/main.m
+--- a/quicktimeplayer/src/main.m
++++ b/quicktimeplayer/src/main.m
+@@ -6,0 +7 @@
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+@@ -46 +47 @@
+-- (void)application: (NSApplication *)a openURLs: (NSArray<NSURL *> *)us { if (!self.wins && !NSApp.running) { self.pending = [us mutableCopy]; return; } for (NSURL *u in us) [self openURL: u]; }
++- (void)application: (NSApplication *)a openURLs: (NSArray<NSURL *> *)us { if (!self.wins && !NSApp.isRunning) { self.pending = [us mutableCopy]; return; } for (NSURL *u in us) [self openURL: u]; }
+@@ -47 +48 @@
+-- (BOOL)application: (NSApplication *)a openFile: (NSString *)f { NSURL *u = [NSURL fileURLWithPath: f]; if (NSApp.running) [self openURL: u]; else { if (!self.pending) self.pending = [NSMutableArray array]; [self.pending addObject: u]; } return YES; }
++- (BOOL)application: (NSApplication *)a openFile: (NSString *)f { NSURL *u = [NSURL fileURLWithPath: f]; if (NSApp.isRunning) [self openURL: u]; else { if (!self.pending) self.pending = [NSMutableArray array]; [self.pending addObject: u]; } return YES; }
+@@ -61 +62 @@
+-	[m removeAllItems]; for (NSURL *u in NSDocumentController.sharedDocumentController.recentDocumentURLs) { NSMenuItem *i = [m addItemWithTitle: u.lastPathComponent action: @selector(recent:) keyEquivalent: @""]; i.target = self; i.representedObject = u; }
++	for (NSURL *u in [(NSDocumentController *)NSDocumentController.sharedDocumentController recentDocumentURLs]) { NSMenuItem *i = [m addItemWithTitle: u.lastPathComponent action: @selector(recent:) keyEquivalent: @""]; i.target = self; i.representedObject = u; }
+diff --git a/screencapture/src/screencapture.m b/screencapture/src/screencapture.m
+--- a/screencapture/src/screencapture.m
++++ b/screencapture/src/screencapture.m
+@@ -124 +124 @@
+-	if (which) name = [name stringByAppendingFormat: @" (%@)", which];
++	if (which) name = [name stringByAppendingString: [NSString stringWithFormat: @" (%@)", which]];
+diff --git a/scripteditor/src/main.m b/scripteditor/src/main.m
+--- a/scripteditor/src/main.m
++++ b/scripteditor/src/main.m
+@@ -15 +15 @@
+-	t.editable = editable; t.richText = NO; t.font = [NSFont fontWithName: @"Menlo" size: 11] ?: [NSFont userFixedPitchFontOfSize: 11]; t.automaticQuoteSubstitutionEnabled = NO; t.automaticDashSubstitutionEnabled = NO; t.automaticTextReplacementEnabled = NO; t.allowsUndo = editable; t.usesFindBar = YES; t.incrementalSearchingEnabled = YES; t.textContainerInset = NSMakeSize(4, 4); s.documentView = t; *sv = s; return t;
++	t.editable = editable; t.richText = NO; t.font = [NSFont fontWithName: @"Menlo" size: 11] ?: [NSFont userFixedPitchFontOfSize: 11]; t.allowsUndo = editable; t.usesFindBar = YES; t.textContainerInset = NSMakeSize(4, 4); s.documentView = t; *sv = s; return t;
+@@ -30 +30 @@
+-	if ([t isEqualToString: @"com.apple.applescript.text"]) return [src writeToURL: url atomically: YES encoding: NSUTF8StringEncoding error: e];
++	if ([t isEqualToString: @"com.apple.applescript.text"]) { NSData *data = [src dataUsingEncoding: NSUTF8StringEncoding]; return data && [data writeToURL: url atomically: YES]; }
+@@ -32 +32 @@
+-	NSString *type = [t isEqualToString: @"com.apple.applescript.script-bundle"] ? @"scptd" : @"scpt"; { NSDictionary *we = nil; BOOL ok = [s writeToURL: url ofType: type error: &we]; if (!ok && e) *e = [NSError errorWithDomain: @"OSAScriptErrorDomain" code: 1 userInfo: @{ NSLocalizedDescriptionKey: we[OSAScriptErrorMessageKey] ?: @"Could not save the script" }]; return ok; }
++	if (e) *e = [NSError errorWithDomain: @"OSAScriptErrorDomain" code: 1 userInfo: @{ NSLocalizedDescriptionKey: err[OSAScriptErrorMessageKey] ?: @"The scripting component is not available." }]; return NO;
+@@ -88 +88 @@
+-	NSToolbarItemGroup *pg = [NSToolbarItemGroup groupWithItemIdentifier: i images: @[ [NSImage imageWithSystemSymbolName: @"rectangle.bottomthird.inset.filled" accessibilityDescription: @"Show or hide results"], [NSImage imageWithSystemSymbolName: @"sidebar.right" accessibilityDescription: @"Show or hide the accessory view"] ] selectionMode: NSToolbarItemGroupSelectionModeSelectAny labels: @[ @"Results", @"Accessory" ] target: self action: @selector(paneGroup:)]; [pg setSelected: YES atIndex: 0]; return pg;
++	NSToolbarItemGroup *pg = [NSToolbarItemGroup groupWithItemIdentifier: i images: @[ [NSImage imageWithSystemSymbolName: @"rectangle.bottomthird.inset.filled" accessibilityDescription: @"Show or hide results"], [NSImage imageWithSystemSymbolName: @"sidebar.right" accessibilityDescription: @"Show or hide the accessory view"] ] selectionMode: NSToolbarItemGroupSelectionModeSelectAny labels: @[ @"Results", @"Accessory" ] target: self action: @selector(paneGroup:)]; return pg;
+@@ -60 +60 @@
+-	if (![s compileAndReturnError: &err]) { [self showPane: 1]; self.result.string = err[OSAScriptErrorMessageKey] ?: @"Compile error"; NSRange r = [err[OSAScriptErrorRangeKey] rangeValue]; if (r.length && NSMaxRange(r) <= src.length) { [self.source setSelectedRange: r]; [self.source scrollRangeToVisible: r]; } return NO; }
++	if (![s compileAndReturnError: &err]) { [self showPane: 1]; self.result.string = err[OSAScriptErrorMessageKey] ?: @"Compile error"; return NO; }
+@@ -67,3 +67,3 @@
+-		NSDictionary *err = nil; NSAttributedString *r = nil; [sc executeAndReturnDisplayValue: &r error: &err];
++		NSDictionary *err = nil; id r = [sc executeAndReturnError: &err];
+ 		dispatch_async(dispatch_get_main_queue(), ^{
+-			self.running = NO; NSString *out = err ? err[OSAScriptErrorMessageKey] : r.string ?: @""; self.result.string = out; [self showPane: 1];
++			self.running = NO; NSString *out = err ? err[OSAScriptErrorMessageKey] : [r description] ?: @""; self.result.string = out; [self showPane: 1];
+diff --git a/finder-cocoa/compat/FCChrome.h b/finder-cocoa/compat/FCChrome.h
+--- a/finder-cocoa/compat/FCChrome.h
++++ b/finder-cocoa/compat/FCChrome.h
+@@ -5,0 +6,3 @@
++#ifdef FC_OPEN_HEADERS
++typedef struct NSEdgeInsets { CGFloat top, left, bottom, right; } NSEdgeInsets;
++#endif
+@@ -93,1 +96,3 @@
+-enum { NSDataReadingMappedIfSafe = 1 };
++#ifndef FC_OPEN_HEADERS
++enum { NSDataReadingMappedIfSafe = 1 };
++#endif
+diff --git a/finder-cocoa/compat/FCParity.h b/finder-cocoa/compat/FCParity.h
+--- a/finder-cocoa/compat/FCParity.h
++++ b/finder-cocoa/compat/FCParity.h
+@@ -18,1 +18,3 @@
+-enum { NSCalendarUnitYear = 4, NSCalendarUnitMonth = 8, NSCalendarUnitDay = 16 };
++#ifndef FC_OPEN_HEADERS
++enum { NSCalendarUnitYear = 4, NSCalendarUnitMonth = 8, NSCalendarUnitDay = 16 };
++#endif
+diff --git a/stickies/src/main.m b/stickies/src/main.m
+--- a/stickies/src/main.m
++++ b/stickies/src/main.m
+@@ -114 +114 @@
+-	t.textContainer.widthTracksTextView = YES; t.textContainerInset = NSMakeSize(6, 6); t.richText = YES; t.importsGraphics = YES; t.allowsUndo = YES; t.usesFontPanel = YES; t.usesRuler = NO; t.usesFindBar = YES; t.incrementalSearchingEnabled = YES;
++	t.textContainer.widthTracksTextView = YES; t.textContainerInset = NSMakeSize(6, 6); t.richText = YES; t.importsGraphics = YES; t.allowsUndo = YES; t.usesFontPanel = YES; t.usesRuler = NO; t.usesFindBar = YES;
+@@ -116 +116 @@
+-	if (!spell) { t.enabledTextCheckingTypes = 0; t.automaticQuoteSubstitutionEnabled = NO; t.automaticDashSubstitutionEnabled = NO; t.automaticLinkDetectionEnabled = NO; t.automaticDataDetectionEnabled = NO; t.automaticTextReplacementEnabled = NO; }
++	if (!spell) { t.enabledTextCheckingTypes = 0; }
+@@ -117 +117 @@
+-	t.automaticSpellingCorrectionEnabled = spell; t.continuousSpellCheckingEnabled = spell; t.grammarCheckingEnabled = NO;
++	t.automaticSpellingCorrectionEnabled = spell; t.continuousSpellCheckingEnabled = spell;
+@@ -163 +163 @@
+-	[w writeToURL: [NSURL fileURLWithPath: p] options: NSFileWrapperWritingAtomic originalContentsURL: nil error: NULL];
++	[w writeToFile: p atomically: YES updateFilenames: YES];
+@@ -270 +270 @@
+-- (void)outline: (id)s { NSTextView *t = Front().text; NSRange r = t.selectedRange; if (!r.length) return; BOOL on = [[t.textStorage attribute: NSStrokeWidthAttributeName atIndex: r.location effectiveRange: NULL] floatValue] == 0; [t.textStorage addAttribute: NSStrokeWidthAttributeName value: @(on ? 3.0 : 0.0) range: r]; }
++- (void)outline: (id)s { NSTextView *t = Front().text; NSRange r = t.selectedRange; if (!r.length) return; BOOL on = [(NSNumber *)[t.textStorage attribute: NSStrokeWidthAttributeName atIndex: r.location effectiveRange: NULL] floatValue] == 0; [t.textStorage addAttribute: NSStrokeWidthAttributeName value: @(on ? 3.0 : 0.0) range: r]; }
+diff --git a/systeminformation/src/main.m b/systeminformation/src/main.m
+--- a/systeminformation/src/main.m
++++ b/systeminformation/src/main.m
+@@ -251 +251 @@
+-		[t writeToURL: p.URL atomically: YES encoding: NSUTF8StringEncoding error: nil];
++		[[t dataUsingEncoding: NSUTF8StringEncoding] writeToURL: p.URL atomically: YES];
+diff --git a/textedit-mac/src/main.m b/textedit-mac/src/main.m
+--- a/textedit-mac/src/main.m
++++ b/textedit-mac/src/main.m
+@@ -53 +53 @@
+-+ (NSArray<NSString *> *)readableTypes { return @[ @"public.rtf", @"com.apple.rtfd", @"public.html", @"com.apple.webarchive", @"org.oasis-open.opendocument.text", @"org.openxmlformats.wordprocessingml.document", @"com.microsoft.word.wordml", @"com.microsoft.word.doc", @"public.plain-text", @"public.text" ]; }
+++ (NSArray<NSString *> *)readableTypes { return @[ @"public.rtf", @"com.apple.rtfd", @"public.html", @"public.plain-text", @"public.text" ]; }
+@@ -54 +54 @@
+-+ (NSArray<NSString *> *)writableTypes { return @[ @"public.rtf", @"com.apple.rtfd", @"public.html", @"com.apple.webarchive", @"org.oasis-open.opendocument.text", @"org.openxmlformats.wordprocessingml.document", @"com.microsoft.word.wordml", @"com.microsoft.word.doc", @"public.plain-text" ]; }
+++ (NSArray<NSString *> *)writableTypes { return @[ @"public.rtf", @"com.apple.rtfd", @"public.html", @"public.plain-text" ]; }
+@@ -56 +56 @@
+-	NSDictionary *m = @{ @"public.rtf": NSRTFTextDocumentType, @"com.apple.rtfd": NSRTFDTextDocumentType, @"public.html": NSHTMLTextDocumentType, @"com.apple.webarchive": NSWebArchiveTextDocumentType, @"org.oasis-open.opendocument.text": NSOpenDocumentTextDocumentType, @"org.openxmlformats.wordprocessingml.document": NSOfficeOpenXMLTextDocumentType, @"com.microsoft.word.wordml": NSWordMLTextDocumentType, @"com.microsoft.word.doc": NSDocFormatTextDocumentType };
++	NSDictionary *m = @{ @"public.rtf": NSRTFTextDocumentType, @"com.apple.rtfd": NSRTFDTextDocumentType, @"public.html": NSHTMLTextDocumentType };
+@@ -79 +79 @@
+-	NSTextContainer *tc = [[NSTextContainer alloc] initWithSize: NSMakeSize(1e7, 1e7)]; tc.widthTracksTextView = NO; [lm addTextContainer: tc];
++	NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize: NSMakeSize(1e7, 1e7)]; tc.widthTracksTextView = NO; [lm addTextContainer: tc];
+@@ -81 +81 @@
+-	t.richText = self.rich; t.importsGraphics = self.rich; t.allowsUndo = YES; t.usesFindBar = YES; t.incrementalSearchingEnabled = YES; t.usesRuler = self.rich; t.usesFontPanel = YES; t.automaticSpellingCorrectionEnabled = PrefBool(@"CorrectSpellingAutomatically", YES);
++	t.richText = self.rich; t.importsGraphics = self.rich; t.allowsUndo = YES; t.usesFindBar = YES; t.usesRuler = self.rich; t.usesFontPanel = YES; t.automaticSpellingCorrectionEnabled = PrefBool(@"CorrectSpellingAutomatically", YES);
+@@ -82 +82 @@
+-	t.allowsDocumentBackgroundColorChange = YES; t.continuousSpellCheckingEnabled = PrefBool(@"CheckSpellingAsYouType", YES); t.grammarCheckingEnabled = PrefBool(@"CheckGrammarWithSpelling", NO);
++	t.continuousSpellCheckingEnabled = PrefBool(@"CheckSpellingAsYouType", YES);
+diff --git a/ticketviewer/src/main.m b/ticketviewer/src/main.m
+--- a/ticketviewer/src/main.m
++++ b/ticketviewer/src/main.m
+@@ -50 +50 @@
+-	NSAlert *a = [NSAlert new]; a.messageText = msg; [a addButtonWithTitle: @"OK"]; [a addButtonWithTitle: @"Cancel"]; NSTextField *f = secure ? [[NSSecureTextField alloc] initWithFrame: NSMakeRect(0, 0, 260, 24)] : [[NSTextField alloc] initWithFrame: NSMakeRect(0, 0, 260, 24)]; a.accessoryView = f; a.window.initialFirstResponder = f;
++	NSAlert *a = [NSAlert new]; a.messageText = msg; [a addButtonWithTitle: @"OK"]; [a addButtonWithTitle: @"Cancel"]; NSTextField *f = secure ? [[NSSecureTextField alloc] initWithFrame: NSMakeRect(0, 0, 260, 24)] : [[NSTextField alloc] initWithFrame: NSMakeRect(0, 0, 260, 24)]; a.accessoryView = f; [(NSWindow *)a.window setInitialFirstResponder: f];
+diff --git a/tips/src/main.m b/tips/src/main.m
+--- a/tips/src/main.m
++++ b/tips/src/main.m
+@@ -76 +76 @@
+-	if ([i isEqual: @"home"]) { NSToolbarItem *h = [[NSToolbarItem alloc] initWithItemIdentifier: i]; h.image = [NSImage imageWithSystemSymbolName: @"house" accessibilityDescription: @"Home"]; h.label = @"Home"; h.target = self; h.action = @selector(goHome:); h.bordered = YES; return h; }
++	if ([i isEqual: @"home"]) { NSToolbarItem *h = [[NSToolbarItem alloc] initWithItemIdentifier: i]; h.image = [NSImage imageWithSystemSymbolName: @"house" accessibilityDescription: @"Home"]; h.label = @"Home"; h.target = self; h.action = @selector(goHome:); return h; }
+diff --git a/voicememos/src/main.m b/voicememos/src/main.m
+--- a/voicememos/src/main.m
++++ b/voicememos/src/main.m
+@@ -187 +187 @@
+-	NSDictionary *set = @{AVFormatIDKey: @(kAudioFormatMPEG4AAC), AVSampleRateKey: @48000, AVNumberOfChannelsKey: @1};
++	NSDictionary *set = @{@"AVFormatIDKey": @(kAudioFormatMPEG4AAC), @"AVSampleRateKey": @48000, @"AVNumberOfChannelsKey": @1};
+diff --git a/windowmanager-cocoa/compat/WMAppKit.h b/windowmanager-cocoa/compat/WMAppKit.h
+--- a/windowmanager-cocoa/compat/WMAppKit.h
++++ b/windowmanager-cocoa/compat/WMAppKit.h
+@@ -11 +11,3 @@
+-@interface NSUUID : NSObject + (instancetype)UUID; - (NSString *)UUIDString; @end
++#if !__has_include(<Foundation/NSUUID.h>)
++@interface NSUUID : NSObject + (instancetype)UUID; - (NSString *)UUIDString; @end
++#endif
+@@ -12,2 +14,4 @@
+-typedef uint32_t WMCGEventSourceStateID; enum { kCGEventSourceStateCombinedSessionState = 0 }; enum { kCGMouseButtonLeft = 0 };
+-bool CGEventSourceButtonState(int stateID, int button);
++#if !__has_include(<CoreGraphics/CGEvent.h>)
++typedef uint32_t WMCGEventSourceStateID; enum { kCGEventSourceStateCombinedSessionState = 0 }; enum { kCGMouseButtonLeft = 0 };
++bool CGEventSourceButtonState(int stateID, int button);
++#endif
+diff --git a/windowmanager-cocoa/WMServer.m b/windowmanager-cocoa/WMServer.m
+--- a/windowmanager-cocoa/WMServer.m
++++ b/windowmanager-cocoa/WMServer.m
+@@ -168 +168 @@ static void WMForgetConnection(WMConn *c)
+-	for (NSString *k in [gWindows allKeys]) if (gWindows[k].conn == c) [gWindows removeObjectForKey: k];
++	for (NSString *k in [gWindows allKeys]) if ([(WMWindow *)gWindows[k] conn] == c) [gWindows removeObjectForKey: k];

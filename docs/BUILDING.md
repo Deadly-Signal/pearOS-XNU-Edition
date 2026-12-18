@@ -149,11 +149,18 @@ Separate `--only` invocations for different bundles can run concurrently.
 Each uses private temporary sources and objects and checks for `_kmod_info`
 before reporting success. Wait for all builds before embedding the bundles.
 
-The root filesystem image defaults to 128 MiB so it can hold the expanded
-Darwin frameworks and ICU runtime. Override with `--size MB` when needed:
+The bootstrap root image defaults to 128 MiB. The complete staged userland is
+larger; size its image from the verified staging tree so additional frameworks
+and their runtime dependencies fit:
 
 ```sh
-./scripts/build-rootfs.sh --force
+USERLAND_BIN="$PWD/build/pearos-userland/bootstrap/bin" \
+ROOTFS_SIZE_MB=auto \
+ROOTFS_STAGE_DIR="$PWD/build/pearos-userland/stage" \
+    ./scripts/build-rootfs.sh --force
+./scripts/stage-pearos-userland-image.sh \
+    --tree "$PWD/build/pearos-userland/stage" \
+    --image "$PWD/build/kexts/ramdisk.ext4"
 ```
 
 `scripts/build-rootfs.sh` builds `build/kexts/ramdisk.ext4` with `mkfs.ext2` and
@@ -380,12 +387,56 @@ cargo test --target x86_64-unknown-linux-gnu
 `tests/real_kernel.rs` validates the plan against the built kernel and skips
 when the artifact is absent.
 
+## Build and stage the complete pearOS userland
+
+With the pinned pearOS-bsd projects checked out and the PureDarwin outputs
+available, build every supported daemon, framework, service, and app, then
+verify and stage the result without booting an image:
+
+```sh
+./scripts/build-pearos-userland.sh
+```
+
+The script resolves or fetches the PureDarwin package manifest from its pinned
+Hydra cache, building only outputs not available there. It then builds the
+bootstrap tools, pearOS daemons, display stack, frameworks, services and
+upstream app inventory in dependency order, verifies x86_64 Mach-O symbols and
+entry points, stages the deployable tree, verifies the staged binaries, and
+resolves their Mach-O load commands against that tree.
+`./scripts/build-pearos-userland.sh --from-source` additionally rebuilds every
+listed PureDarwin output and compares it with an existing pinned reference;
+this is an opt-in, potentially hours-long source audit. `--no-stage` stops after
+compilation and symbol checks.
+It selects PureDarwin's `apple-sdk-xcode` SDK variant, which removes the
+upstream RISC-V target from TAPI stubs unsupported by the x86_64 host linker.
+The fetched Security.framework runtime is staged with its public dependencies
+for Keychain Access and other Security clients.
+
+The runtime manifest includes the audio/video, IOSurface, OpenGL, Mesa, LLVM,
+and virgl-shim outputs required by the transitive load-command closure. Staging
+copies only frameworks and dylibs reached from the finished binaries, rather
+than every SDK compatibility stub or every Mesa driver. The LaunchServices
+support library weak-links AppServerSupport and
+BackgroundTaskManagement: PureDarwin supplies their SDK declarations, but this
+build does not redistribute Apple private-framework binaries. The dependency
+verifier permits these explicitly weak loads and fails on unresolved strong
+loads.
+
+Use `./scripts/build-pearos-userland.sh --inventory` to review app recipe coverage
+without compiling. App builds use a private source copy and the shared open-SDK
+compatibility overlay at `scripts/lib/compat/Cocoa/Cocoa.h`; upstream
+submodules are not edited. Logs are written outside the repository (default
+`$TMPDIR/pearos-userland`), and outputs are under `build/pearos-userland`.
+Neither this command nor its staging verifier runs QEMU.
+
 ## CI bootable ISO
 
 The **Bootable x86_64 ISO** workflow runs on pushes to main and manual
 dispatches. It checks out the pinned XNU submodule, builds the cross-toolchain,
-kernel, kexts and Darwin root filesystem, embeds them in pearBoot, packages a
-UEFI ISO and tests the same loader payload in QEMU. After a successful test,
+kernel, kexts and Darwin root filesystem. When the PureDarwin cache is available,
+it runs the complete userland build/stage command above before assembling the
+root image. It then embeds the result in pearBoot, packages a UEFI ISO, and tests
+the loader payload in QEMU. After a successful test,
 download the `pearos-x86_64-uefi` artifact (ISO and SHA-256 checksum) from the
 Actions run. The lightweight CI workflow separately checks ISO packaging with
 a placeholder loader; that image is not a bootable OS and is not distributed.
@@ -398,6 +449,11 @@ offers `ubuntu-24.04` as the GitHub-hosted fallback (plus larger Blacksmith
 sizes). It uploads the `pearos-x86_64-uefi` artifact and has opt-in
 `create_tag` and `create_release` inputs (both off by default; the release
 requires an existing tag, created by `create_tag` or supplied as `tag_name`).
+
+The **Darwin userland from source** workflow builds pearOS-bsd sources against
+cached PureDarwin dependencies by default and uploads the staged pearOS tree.
+Its manual `rebuild_puredarwin` input opts into rebuilding and uploading
+PureDarwin runtime outputs too.
 
 ## Clean rebuild
 

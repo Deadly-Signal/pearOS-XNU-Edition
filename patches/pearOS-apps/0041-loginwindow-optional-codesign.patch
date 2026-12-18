@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000041 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] loginwindow: make signing optional for cross-builds
+
+The Darwin-side runtime does not require an Apple code signature for these
+locally built tools. Keep ad-hoc signing on macOS, but allow Linux cross-builds
+to produce the same Mach-O artifacts without the macOS codesign utility.
+
+---
+diff --git a/loginwindow/session/build.sh b/loginwindow/session/build.sh
+--- a/loginwindow/session/build.sh
++++ b/loginwindow/session/build.sh
+@@ -13 +13,3 @@
+-codesign -f -s - "$OUT/loginwindow-session" "$OUT/lwsession-test.dylib" "$OUT/sysevent" 2>/dev/null
++if command -v codesign >/dev/null 2>&1; then
++	codesign -f -s - "$OUT/loginwindow-session" "$OUT/lwsession-test.dylib" "$OUT/sysevent"
++fi
+-- 
+2.39.2

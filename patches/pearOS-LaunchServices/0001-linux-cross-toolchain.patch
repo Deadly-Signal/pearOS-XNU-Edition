@@ -1,0 +1,14 @@
+diff --git a/build-bsd.sh b/build-bsd.sh
+--- a/build-bsd.sh
++++ b/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${PEAROS_CLANG_RESOURCE_INCLUDE:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/libLaunchServicesSupport/build-bsd.sh b/libLaunchServicesSupport/build-bsd.sh
+--- a/libLaunchServicesSupport/build-bsd.sh
++++ b/libLaunchServicesSupport/build-bsd.sh
+@@ -10,2 +10,2 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
+-CC=$(ls /usr/local/llvm*/bin/clang 2>/dev/null | tail -1); [ -n "$CC" ] || CC=clang
++RES=${PEAROS_CLANG_RESOURCE_INCLUDE:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
++CC=${DARWIN_CC:-clang}

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 #
-# Build the pearOS daemons that the root image runs besides launchd/notifyd:
-# the d repository's libSystem daemons plus cfprefsd (CoreFoundation), and
-# the lookuptest diagnostic. They use the same host toolchain as launchd
-# (clang + ld64.lld, no SDK), so one command produces the daemon set
-# reproducibly.
+# Build every x86_64 target in pearOS-bsd/d's Darwin daemon aggregate and the
+# lookuptest diagnostic. Run the upstream recipe from a patched temporary copy
+# so the pinned submodule stays pristine and host LLVM paths remain configurable.
 #
 # The list of daemons (and their job plists) is scripts/lib/pearos-daemons.list.
 #
@@ -80,14 +78,53 @@ build_one() {
 
 mkdir -p "$OUT" "$OUT/.obj"
 
-while IFS='|' read -r name src plist cflags lflags; do
+RUN_WORK=$(mktemp -d "${TMPDIR:-/tmp}/pearos-d-daemons.XXXXXX")
+trap 'rm -rf "$RUN_WORK"' EXIT
+UPSTREAM=$RUN_WORK/darwin
+UPSTREAM_OUT=$RUN_WORK/out
+mkdir -p "$UPSTREAM_OUT"
+
+if [ ! -f "$SRC/darwin/build.sh" ]; then
+    echo "build-pearos-daemons.sh: upstream aggregate is missing: $SRC/darwin/build.sh" >&2
+    exit 1
+fi
+cp -a "$SRC/darwin" "$UPSTREAM"
+git -C "$RUN_WORK" apply --unidiff-zero \
+    "$ROOT/patches/pearOS-d/0001-linux-toolchain-overrides.patch"
+
+# The upstream aggregate keeps successful output brief. Retain its source
+# recipes and output layout, but provide our selected host cross-toolchain.
+echo "==> pearOS-bsd/d Darwin daemon aggregate (x86_64 Mach-O)"
+CC="$CC" LD64="$LD" sh "$UPSTREAM/build.sh" "$UPSTREAM_OUT"
+
+FILE=${FILE:-file}
+command -v "$FILE" >/dev/null 2>&1 || {
+    echo "build-pearos-daemons.sh: file utility not found (set FILE)" >&2
+    exit 1
+}
+
+while IFS='|' read -r name src plist cflags lflags aggregate_output; do
     case "$name" in ""|\#*) continue ;; esac
-    dir=$SRC/darwin/${src%/*}
     if [ ! -f "$SRC/darwin/$src" ]; then
         echo "build-pearos-daemons.sh: $src missing (PEAR_D_SRC=$SRC)" >&2
         exit 1
     fi
-    build_one "$name" "$SRC/darwin/$src" "$dir" "$cflags" "$lflags"
+    if [ -z "$aggregate_output" ]; then
+        echo "deferred $name to scripts/build-pearos-daemon-extras.sh"
+        continue
+    fi
+    if [ ! -f "$UPSTREAM_OUT/$aggregate_output" ]; then
+        echo "build-pearos-daemons.sh: upstream target $name did not produce $aggregate_output" >&2
+        exit 1
+    fi
+    if ! "$FILE" -b "$UPSTREAM_OUT/$aggregate_output" |
+        rg -q '^Mach-O 64-bit x86_64 executable'; then
+        echo "build-pearos-daemons.sh: $name is not an x86_64 Mach-O executable" >&2
+        "$FILE" -b "$UPSTREAM_OUT/$aggregate_output" >&2 || true
+        exit 1
+    fi
+    install -m 0755 "$UPSTREAM_OUT/$aggregate_output" "$OUT/$name"
+    echo "built $OUT/$name"
 done < "$LIST"
 
 # lookuptest: asks the bootstrap port for a service by name, the way a program

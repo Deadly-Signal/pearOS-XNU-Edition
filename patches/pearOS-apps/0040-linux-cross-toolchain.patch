@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000040 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] apps: use the selected cross-toolchain on Linux
+
+The upstream BSD recipes select LLVM by searching FreeBSD's /usr/local tree.
+Resolve clang's builtin headers and ld64.lld through the caller's configured
+toolchain instead, preserving the recipe's normal defaults on FreeBSD.
+
+---
+diff --git a/controlcenter-cocoa/build-bsd.sh b/controlcenter-cocoa/build-bsd.sh
+--- a/controlcenter-cocoa/build-bsd.sh
++++ b/controlcenter-cocoa/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/dock-cocoa/build-bsd.sh b/dock-cocoa/build-bsd.sh
+--- a/dock-cocoa/build-bsd.sh
++++ b/dock-cocoa/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+@@ -33 +33 @@
+-$(ls -d /usr/local/llvm*/bin/llvm-nm | tail -1) -u "$OUT/Dock" | grep -q '_bootstrap_check_in' || { echo "Dock does not call bootstrap_check_in (stubbed by a header?)"; exit 1; }
++llvm-nm -u "$OUT/Dock" | grep -q '_bootstrap_check_in' || { echo "Dock does not call bootstrap_check_in (stubbed by a header?)"; exit 1; }
+diff --git a/finder-cocoa/build-bsd.sh b/finder-cocoa/build-bsd.sh
+--- a/finder-cocoa/build-bsd.sh
++++ b/finder-cocoa/build-bsd.sh
+@@ -10 +10 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/notificationcenter-cocoa/build-bsd.sh b/notificationcenter-cocoa/build-bsd.sh
+--- a/notificationcenter-cocoa/build-bsd.sh
++++ b/notificationcenter-cocoa/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/preview-cocoa/build-bsd.sh b/preview-cocoa/build-bsd.sh
+--- a/preview-cocoa/build-bsd.sh
++++ b/preview-cocoa/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/settings-cocoa/build-bsd.sh b/settings-cocoa/build-bsd.sh
+--- a/settings-cocoa/build-bsd.sh
++++ b/settings-cocoa/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/spotlight-cocoa/build-bsd.sh b/spotlight-cocoa/build-bsd.sh
+--- a/spotlight-cocoa/build-bsd.sh
++++ b/spotlight-cocoa/build-bsd.sh
+@@ -7 +7 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/screencapture/build-bsd.sh b/screencapture/build-bsd.sh
+--- a/screencapture/build-bsd.sh
++++ b/screencapture/build-bsd.sh
+@@ -5 +5 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/systemuiserver-cocoa/build-bsd.sh b/systemuiserver-cocoa/build-bsd.sh
+--- a/systemuiserver-cocoa/build-bsd.sh
++++ b/systemuiserver-cocoa/build-bsd.sh
+@@ -5 +5 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/windowmanager-cocoa/build-bsd.sh b/windowmanager-cocoa/build-bsd.sh
+--- a/windowmanager-cocoa/build-bsd.sh
++++ b/windowmanager-cocoa/build-bsd.sh
+@@ -8 +8 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+diff --git a/launchers/tools/cc-bsd.sh b/launchers/tools/cc-bsd.sh
+--- a/launchers/tools/cc-bsd.sh
++++ b/launchers/tools/cc-bsd.sh
+@@ -5 +5 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
++RES=${RES:-$(clang -print-resource-dir)/include}; LD=${LD64_LLD:-$(command -v ld64.lld)}
+-- 
+2.39.2

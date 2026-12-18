@@ -185,6 +185,28 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       Initial host-side `.pkg.tar` creation and SHA-256 `Packages` indexing are
       implemented in `scripts/pkgbuild.sh` and `scripts/pkg-repo-index.sh`;
       package installation, dependency handling and signature trust remain.
+- [ ] Build and stage the complete pearOS-bsd userland from pinned source:
+      inventory every app/service/framework and dependency, provide a
+      dependency-ordered cross-build recipe for each supported target, and
+      verify Mach-O architectures, entry points, exports and runtime
+      dependencies. The unified `scripts/build-pearos-userland.sh` entry point,
+      app recipe inventory, staging and load-command verifiers are implemented
+      and wired into the source-build and bootable-ISO workflows. The complete
+      local cache-first Linux build compiled all 47 upstream app targets,
+      staged the userland, passed symbol/architecture/entry-point checks, and
+      resolved all 204 staged Mach-O binaries' required load commands.
+      AppServerSupport and BackgroundTaskManagement are explicitly weak loads
+      because no open runtime providers are shipped.
+      PureDarwin source rebuilds for IOSurface, OpenGL, GLU, the virgl shim and
+      LLVM passed. PureDarwin's signed Hydra cache is now the default for the
+      complete pearOS-bsd build; the scheduled/manual userland workflow uses
+      those prebuilt outputs and offers a separate opt-in full PureDarwin source
+      rebuild. A cache dry-run for the pinned PureDarwin revision found only
+      eight uncached derivations among the manifest targets. A local fallback
+      build recovered the hash-invalid Swift toolchain substitute, and the
+      focused app-framework output then built successfully. QEMU/guest
+      execution is outside this build-only task. Keep this item open until the
+      verified changes are committed and the CI workflow run confirms them.
 - [x] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk. **Policy documented** in
       `docs/LICENSING.md` and `docs/ARCHITECTURE.md`; any future helper must

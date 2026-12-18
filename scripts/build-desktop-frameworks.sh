@@ -132,6 +132,8 @@ git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0015-open-backend-window-presentation-diagnostics.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0016-nested-view-coordinates.patch"
+git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0017-open-backend-render-timing.patch"
 
 # Framework headers use <AppKit/...> includes; stage the pinned BSD headers
 # without modifying the upstream submodule checkout.

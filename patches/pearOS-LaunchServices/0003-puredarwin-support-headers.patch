@@ -1,0 +1,42 @@
+diff --git a/libLaunchServicesSupport/build-bsd.sh b/libLaunchServicesSupport/build-bsd.sh
+--- a/libLaunchServicesSupport/build-bsd.sh
++++ b/libLaunchServicesSupport/build-bsd.sh
+@@ -17 +17 @@
+-T="--target=x86_64-apple-macosx14.0 -DXNU_PLATFORM_MacOSX -nostdinc -fblocks -fobjc-runtime=macosx-14.0 -fobjc-arc -O2 -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion"
++T="--target=x86_64-apple-macosx14.0 -DXNU_PLATFORM_MacOSX -DPEAROS_PUREDARWIN_FOUNDATION=1 -nostdinc -fblocks -fobjc-runtime=macosx-14.0 -fobjc-arc -O2 -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion"
+diff --git a/libLaunchServicesSupport/compat/LSFoundationCompat.h b/libLaunchServicesSupport/compat/LSFoundationCompat.h
+--- a/libLaunchServicesSupport/compat/LSFoundationCompat.h
++++ b/libLaunchServicesSupport/compat/LSFoundationCompat.h
+@@ -4,3 +4,6 @@
+ #ifndef LSS_FOUNDATION_COMPAT_H
+ #define LSS_FOUNDATION_COMPAT_H
++#if defined(PEAROS_PUREDARWIN_FOUNDATION)
++#include "Security/Security.h"
++#endif
+ #ifdef __OBJC__
+@@ -7,2 +10,7 @@
+ #import <Foundation/Foundation.h>
++#if defined(PEAROS_PUREDARWIN_FOUNDATION)
++@interface NSMutableSet (LSSupportCompat)
++- (BOOL)intersectsSet:(NSSet *)set;
++@end
++#endif
+ @interface NSArray (LSSupportCompat)
+@@ -29,6 +37,8 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++#if !defined(PEAROS_PUREDARWIN_FOUNDATION)
+ static inline NSRect NSRectFromCGRect(CGRect r) { NSRect n; n.origin.x = r.origin.x; n.origin.y = r.origin.y; n.size.width = r.size.width; n.size.height = r.size.height; return n; }
++#endif
+ #endif
+ #endif
+diff --git a/libLaunchServicesSupport/compat/Security/Security.h b/libLaunchServicesSupport/compat/Security/Security.h
+--- a/libLaunchServicesSupport/compat/Security/Security.h
++++ b/libLaunchServicesSupport/compat/Security/Security.h
+@@ -9,4 +9,5 @@
+ typedef struct __SecIdentity *SecIdentityRef;
+ typedef struct __SecCertificate *SecCertificateRef;
+ typedef struct __SecKey *SecKeyRef;
++typedef struct __SecTrust *SecTrustRef;
+ CFTypeID SecIdentityGetTypeID(void);

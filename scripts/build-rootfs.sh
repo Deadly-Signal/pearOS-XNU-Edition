@@ -18,13 +18,15 @@
 #
 # Environment:
 #   ROOTFS_IMAGE   output image (default: build/kexts/ramdisk.ext4)
-#   ROOTFS_SIZE_MB image size in MiB (default: 128; must be at least 32)
+#   ROOTFS_SIZE_MB image size in MiB or "auto" (default: 128; minimum: 32)
+#   ROOTFS_STAGE_DIR staged tree used to size the image when ROOTFS_SIZE_MB=auto
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 IMAGE=${ROOTFS_IMAGE:-$ROOT/build/kexts/ramdisk.ext4}
 SIZE_MB=${ROOTFS_SIZE_MB:-128}
+STAGE_DIR=${ROOTFS_STAGE_DIR:-}
 FORCE=0
 PAD=1
 
@@ -38,7 +40,22 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ "$SIZE_MB" -lt 32 ]; then
+if [ "$SIZE_MB" = auto ]; then
+    if [ -z "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
+        echo "build-rootfs.sh: ROOTFS_SIZE_MB=auto requires ROOTFS_STAGE_DIR" >&2
+        exit 2
+    fi
+    stage_bytes=$(du -sb "$STAGE_DIR" | awk '{print $1}')
+    # Leave 25% headroom plus 64 MiB for the root image's bootstrap files,
+    # runtime writes, and filesystem metadata. The value scales with the staged
+    # userland instead of assuming a fixed application inventory.
+    reserve_bytes=$((stage_bytes / 4))
+    minimum_reserve=$((64 * 1024 * 1024))
+    [ "$reserve_bytes" -ge "$minimum_reserve" ] || reserve_bytes=$minimum_reserve
+    SIZE_MB=$(((stage_bytes + reserve_bytes + 1048575) / 1048576))
+fi
+
+if ! [[ "$SIZE_MB" =~ ^[0-9]+$ ]] || [ "$SIZE_MB" -lt 32 ]; then
     echo "build-rootfs.sh: --size must be at least 32 MiB" >&2
     exit 2
 fi

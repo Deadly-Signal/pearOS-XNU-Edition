@@ -1,0 +1,7 @@
+# Applied to the private source workspace by build-pearos-apps.sh.
+# 0044 modifies a private SDK copy and is applied separately to that tree.
+0040-linux-cross-toolchain.patch
+0041-loginwindow-optional-codesign.patch
+0042-open-sdk-app-compile-fixes.patch
+0043-writable-bsd-build-headers.patch
+0045-fail-on-app-compile-errors.patch
