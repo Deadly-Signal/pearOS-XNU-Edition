@@ -1,0 +1,17 @@
+--- wsd.c
++++ wsd.c
+@@ -1533,1 +1533,13 @@
+-	case WSX_FLUSH: r.retcode = holds_rights(c, (uint32_t)a[0]) ? 0 : CGS_ERROR_FAILURE; if (!r.retcode && !sls_updates_hold(c->id, (uint32_t)a[0], NULL)) ws_window_damage(srv, (ws_wid)a[0], NULL); break;
++	case WSX_FLUSH: {
++		r.retcode = holds_rights(c, (uint32_t)a[0]) ? 0 : CGS_ERROR_FAILURE;
++		if (r.retcode) break;
++		/* Legacy clients zero the unused words. Validate before the
++		 * compositor adds extents, then let it clip to the window. */
++		ws_rect rect = { a[1], a[2], a[3], a[4] };
++		const ws_rect *damage = rect.x >= 0 && rect.y >= 0 &&
++		    rect.w > 0 && rect.h > 0 && rect.x <= INT32_MAX - rect.w &&
++		    rect.y <= INT32_MAX - rect.h ? &rect : NULL;
++		if (!sls_updates_hold(c->id, (uint32_t)a[0], NULL))
++			ws_window_damage(srv, (ws_wid)a[0], damage);
++		break;
++	}

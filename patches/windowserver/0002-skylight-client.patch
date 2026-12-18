@@ -2,12 +2,37 @@ diff --git a/client/skylight.c b/client/skylight.c
 index f6d1705..0a97c2a 100644
 --- a/client/skylight.c
 +++ b/client/skylight.c
-@@ -16,6 +16,18 @@ static ws_win *handle(CGSWindowID wid, ws_win *tmp) { int s = slot_of(wid); if (
+@@ -16,6 +16,43 @@ static ws_win *handle(CGSWindowID wid, ws_win *tmp) { int s = slot_of(wid); if (
  
  struct CGSRegion { SLRect r; };
  
 +/* Query the compositor after mode changes, rather than using boot GOP size. */
 +uint32_t SLSMainDisplayID(void) { return 1; }
++#include "ws_region.h"
++/* The socket transport appends the out-of-line region after the MIG body. */
++CGError SLSSetWindowEventShape(CGSConnectionID cid, CGSWindowID wid, CGSRegionRef region)
++{
++	(void)cid;
++	ws_conn *c = get_conn();
++	if (!c || !region || slot_of(wid) < 0) return 1001;
++	SLRect r = region->r;
++	/* Check floating-point bounds before the integer region encoder adds extents. */
++	if (!(r.x >= INT32_MIN && r.y >= INT32_MIN &&
++	    r.w >= 0 && r.w < INT32_MAX && r.h >= 0 && r.h < INT32_MAX &&
++	    r.x + r.w < INT32_MAX && r.y + r.h < INT32_MAX))
++		return 1001;
++	ws_rect rect = { (int)r.x, (int)r.y, (int)r.w, (int)r.h };
++	uint8_t msg[0x3c + 64] = {0};
++	uint32_t n = ws_region_serialize(&rect, 1, msg + 0x3c, 64);
++	if (!n) return 1001;
++	ws_raw_header(msg, 0x3c, SLS_MSG_SetWindowEventShape);
++	msg[3] |= 0x80; /* MACH_MSGH_BITS_COMPLEX, little endian */
++	msg[0x18] = 1; msg[0x25] = 1; msg[0x27] = 1;
++	memcpy(msg + 0x28, &n, 4); memcpy(msg + 0x2c, &WS_NDR, 8);
++	memcpy(msg + 0x34, &wid, 4); memcpy(msg + 0x38, &n, 4);
++	return ws_raw_simple(c, msg, 0x3c + n);
++}
++
 +CGError SLSGetDisplayBounds(uint32_t display, SLRect *bounds)
 +{
 +	int width, height;
@@ -21,7 +46,7 @@ index f6d1705..0a97c2a 100644
  int SLSMainConnectionID(void) { ws_conn *c = get_conn(); return c ? ws_conn_id(c) : 0; }
  CGError SLSNewConnection(int unused, CGSConnectionID *cid) { (void)unused; ws_conn *c = get_conn(); if (!c) return 1000; *cid = ws_conn_id(c); return 0; }
  CGError SLSReleaseConnection(CGSConnectionID cid) { (void)cid; return 0; }
-@@ -45,6 +57,61 @@ CGError SLSNewWindow(CGSConnectionID cid, int type, float x, float y, CGSRegionR
+@@ -45,6 +57,76 @@ CGError SLSNewWindow(CGSConnectionID cid, int type, float x, float y, CGSRegionR
  	return 0;
  }
  
@@ -78,6 +103,21 @@ index f6d1705..0a97c2a 100644
 +	if (slot < 0)
 +		return 1001;
 +	return ws_win_flush(get_conn(), &wins[slot].w);
++}
++
++/* Keep the fixed WSX_FLUSH packet size so older servers still redraw. */
++CGError SLSFlushWindowBackingRect(CGSConnectionID cid, CGSWindowID wid,
++	int x, int y, int width, int height)
++{
++	(void)cid;
++	ws_conn *c = get_conn();
++	if (!c || slot_of(wid) < 0) return 1001;
++	wsx_req req = {0};
++	wsx_rep rep;
++	ws_raw_header((uint8_t *)&req, sizeof req, WSX_FLUSH);
++	req.ndr = WS_NDR;
++	req.a[0] = wid; req.a[1] = x; req.a[2] = y; req.a[3] = width; req.a[4] = height;
++	return ws_raw_call(c, &req, sizeof req, &rep, sizeof rep);
 +}
 +
  CGError SLSReleaseWindow(CGSConnectionID cid, CGSWindowID wid)
@@ -205,7 +245,7 @@ index 3c64866..03aec8e 100644
  #include <stdint.h>
  
  typedef int CGError;
-@@ -20,6 +22,14 @@ CGError SLSNewRegionWithRect(const SLRect *rect, CGSRegionRef *out);
+@@ -20,6 +22,18 @@ CGError SLSNewRegionWithRect(const SLRect *rect, CGSRegionRef *out);
  CGError CGSReleaseRegion(CGSRegionRef region);
  
  CGError SLSNewWindow(CGSConnectionID cid, int type, float x, float y, CGSRegionRef region, CGSWindowID *wid);
@@ -217,6 +257,10 @@ index 3c64866..03aec8e 100644
 +CGError SLSGetWindowBacking(CGSConnectionID cid, CGSWindowID wid,
 +    uint8_t **pixels, int *width, int *height, size_t *stride);
 +CGError SLSFlushWindowBacking(CGSConnectionID cid, CGSWindowID wid);
++CGError SLSFlushWindowBackingRect(CGSConnectionID cid, CGSWindowID wid,
++    int x, int y, int width, int height);
++CGError SLSSetWindowEventShape(CGSConnectionID cid, CGSWindowID wid,
++    CGSRegionRef region);
  CGError SLSReleaseWindow(CGSConnectionID cid, CGSWindowID wid);
  CGError SLSOrderWindow(CGSConnectionID cid, CGSWindowID wid, int mode, CGSWindowID relative);   /* mode: 1 above, -1 below, 0 out */
  CGError SLSMoveWindow(CGSConnectionID cid, CGSWindowID wid, const SLPoint *origin);

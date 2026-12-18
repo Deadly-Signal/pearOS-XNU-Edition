@@ -84,12 +84,12 @@ def desktop_wallpaper_colors(width, height, pixels):
     return len(colors)
 
 
-def terminal_text(width, height, pixels):
+def terminal_text(width, height, pixels, dx=0, dy=0):
     # The second line of `echo hhhhhhhh` starts at column zero. In the
     # default 6x12 mono cells each h has a single ascender above two stems.
     # Look near the top left of the 1024x768 fixture's Terminal content.
-    for y in range(330, min(height - 8, 345)):
-        for x in range(78, min(width - 48, 88)):
+    for y in range(330 + dy, min(height - 8, 345 + dy)):
+        for x in range(78 + dx, min(width - 48, 88 + dx)):
             def ink(row):
                 return sum(min(pixel(pixels, width, col, y + row)) > 85
                            for col in range(x, x + 48))
@@ -108,6 +108,11 @@ def main():
     desktop_icons = None
     args = sys.argv[1:]
     terminal = "--terminal-text" in args
+    offset = (0, 0)
+    if "--terminal-offset" in args:
+        index = args.index("--terminal-offset")
+        offset = tuple(map(int, args[index + 1:index + 3]))
+        del args[index:index + 3]
     if terminal:
         args.remove("--terminal-text")
     if "--min-lit" in args:
@@ -154,7 +159,7 @@ def main():
         # Icon callbacks precede the queued backing redraw and GPU present.
         ready = not desktop_wallpaper or sampled_colors >= 256
         if terminal:
-            ready = ready and terminal_text(width, height, pixels)
+            ready = ready and terminal_text(width, height, pixels, *offset)
         if appkit_state:
             # Window ordering and compositor scanout complete asynchronously.
             expected = (31, 184, 61) if appkit_state == "green" else (31, 82, 219)

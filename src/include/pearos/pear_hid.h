@@ -62,6 +62,7 @@ enum {
 };
 
 enum {
+	kPearHIDDesktopConnection = 1,
 	kPearHIDReadEventsSelector = 0,
 };
 

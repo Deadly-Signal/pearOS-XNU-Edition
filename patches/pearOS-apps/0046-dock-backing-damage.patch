@@ -1,0 +1,72 @@
+--- a/SkyLightAPI.h
++++ b/SkyLightAPI.h
+@@ -17,1 +17,2 @@
+-	CGError (*FlushWindowBacking)(SLCid cid, SLWid wid);
++	CGError (*FlushWindowBacking)(SLCid cid, SLWid wid);
++	CGError (*FlushWindowBackingRect)(SLCid, SLWid, int, int, int, int);
+--- a/SkyLightAPI.m
++++ b/SkyLightAPI.m
+@@ -17,1 +17,2 @@
+-	api.FlushWindowBacking = dlsym(h, "SLSFlushWindowBacking");
++	api.FlushWindowBacking = dlsym(h, "SLSFlushWindowBacking");
++	api.FlushWindowBackingRect = dlsym(h, "SLSFlushWindowBackingRect");
+--- /dev/null
++++ b/DockDamage.h
+@@ -0,0 +1,27 @@
++#include <stdint.h>
++#include <string.h>
++
++/* Compare the final raster, including shadows and vacated bounce pixels.
++ * Work in backing coordinates, not the layer tree's flipped coordinates. */
++typedef struct { int x, y, w, h; } DockDamage;
++static DockDamage DockPublish(uint8_t *dst, const uint8_t *src,
++    size_t stride, int width, int height)
++{
++	int left = width, right = 0, top = height, bottom = 0;
++	for (int y = 0; y < height; y++, dst += stride, src += stride) {
++		if (!memcmp(dst, src, (size_t)width * 4)) continue;
++		/* Trim whole cache lines, avoiding per-pixel branches. */
++		int x0 = 0, x1 = width;
++		while (x1 - x0 >= 16 && !memcmp(dst + x0 * 4, src + x0 * 4, 64))
++			x0 += 16;
++		while (x1 - x0 >= 16 && !memcmp(dst + x1 * 4 - 64, src + x1 * 4 - 64, 64))
++			x1 -= 16;
++		memcpy(dst + x0 * 4, src + x0 * 4, (size_t)(x1 - x0) * 4);
++		if (x0 < left) left = x0;
++		if (x1 > right) right = x1;
++		if (y < top) top = y;
++		bottom = y + 1;
++	}
++	if (!bottom) return (DockDamage){0};
++	return (DockDamage){left, top, right - left, bottom - top};
++}
+--- a/DockWindow.m
++++ b/DockWindow.m
+@@ -1,1 +1,2 @@
+-#import "DockWindow.h"
++#import "DockWindow.h"
++#include "DockDamage.h"
+@@ -33,1 +34,1 @@
+-{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; BOOL backingRenderScheduled; }
++{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; BOOL backingRenderScheduled, published; }
+@@ -73,1 +74,2 @@
+-	rootLayer = layer;
++	rootLayer = layer;
++	published = NO;
+@@ -112,3 +114,14 @@
+-		memcpy(pixels, CGBitmapContextGetData(context), stride * height);
++		const uint8_t *data = CGBitmapContextGetData(context);
++		DockDamage d = {0, 0, width, height};
++		if (published)
++			d = DockPublish(pixels, data, stride, width, height);
++		else
++			memcpy(pixels, data, stride * height);
+ 		CGContextRelease(context);
+-		sl->FlushWindowBacking(cid, _windowID);
++		if (d.w) {
++			/* Retry a failed notification with a full frame next time. */
++			CGError result = published && sl->FlushWindowBackingRect
++			    ? sl->FlushWindowBackingRect(cid, _windowID, d.x, d.y, d.w, d.h)
++			    : sl->FlushWindowBacking(cid, _windowID);
++			published = result == kCGErrorSuccess;
++		}

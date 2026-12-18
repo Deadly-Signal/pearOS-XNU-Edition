@@ -12,8 +12,9 @@ pearOS has one normalized kernel event stream for PC input sources:
   polled when the PCI provider cannot supply an interrupt.
 - Both paths publish `PearHIDEvent` records through
   `xnu/EXTERNAL_HEADERS/pearos/pear_hid.h`. The platform expert keeps a bounded
-  sequence-numbered event history and dispatches keyboard events to the same
-  console decoder as PS/2. Event consumers can open the platform expert's
+  sequence-numbered event history. While WindowServer owns the desktop HID
+  connection, keys go to the GUI and the UART remains independent. Closing
+  that connection restores console keyboard input. Event consumers can open the platform expert's
   `PearHIDUserClient` and invoke external-method selector 0: one scalar input
   is the last consumed sequence, and the fixed-size output is a
   `PearHIDEventBatch`. Overflow is reported in the batch flags; consumers

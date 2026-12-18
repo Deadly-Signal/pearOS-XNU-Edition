@@ -129,6 +129,11 @@ copy_and_present(ws_kms *display, const PearFBRect *rectangle)
 		memcpy(destination, source, (size_t)area.width * 4);
 	}
 	int result = pear_fb_client_present(&display->client, &area);
+	/* Measure the actual transfer, including retries and full-size rectangles. */
+	if (getenv("PEAR_PRESENT_TRACE")) {
+		fprintf(stderr, "PearPresent: %u,%u %ux%u screen=%ux%u rc=%d\n",
+		    area.x, area.y, area.width, area.height, width, height, result);
+	}
 	display->needs_full_frame = result != 0;
 	return result;
 }

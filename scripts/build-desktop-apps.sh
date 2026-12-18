@@ -172,6 +172,8 @@ compile_dock() {
         < "$ROOT/patches/pearOS-apps/0009-dock-use-socket-event-tap-source.patch"
     patch --silent --forward -p1 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0025-dock-redraw-layer-updates.patch"
+    patch --silent --forward --fuzz=0 -p1 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0046-dock-backing-damage.patch"
 
     local -a names=(
         main DockPrefs DockServices DockServer DockAlea DockNotify DockWindow

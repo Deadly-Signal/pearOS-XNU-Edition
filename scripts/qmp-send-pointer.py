@@ -5,6 +5,7 @@ import json
 import math
 import socket
 import sys
+import time
 
 
 def execute(sock, replies, command, arguments=None):
@@ -22,10 +23,10 @@ def execute(sock, replies, command, arguments=None):
 
 
 def main():
-    if len(sys.argv) != 6:
+    if len(sys.argv) not in (6, 8):
         raise SystemExit(
-            "usage: qmp-send-pointer.py QMP-PORT X Y SCREEN-WIDTH SCREEN-HEIGHT")
-    port, x, y, width, height = map(int, sys.argv[1:])
+            "usage: qmp-send-pointer.py QMP-PORT X Y SCREEN-WIDTH SCREEN-HEIGHT [END-X END-Y]")
+    port, x, y, width, height = map(int, sys.argv[1:6])
     if width <= 1 or height <= 1:
         raise SystemExit("screen dimensions must be greater than one pixel")
     x = max(0, min(width - 1, x))
@@ -44,17 +45,25 @@ def main():
                 "command-line": f"mouse_set {tablet['index']}"})
             # WindowServer truncates scaled coordinates to pixels. Round up
             # so an exact target never falls into the preceding pixel.
-            execute(sock, replies, "input-send-event", {"events": [
-                {"type": "abs", "data": {
-                    "axis": "x", "value": math.ceil(x * 32767 / (width - 1))}},
-                {"type": "abs", "data": {
-                    "axis": "y", "value": math.ceil(y * 32767 / (height - 1))}},
-            ]})
+            def move(px, py):
+                execute(sock, replies, "input-send-event", {"events": [
+                    {"type": "abs", "data": {
+                        "axis": "x", "value": math.ceil(px * 32767 / (width - 1))}},
+                    {"type": "abs", "data": {
+                        "axis": "y", "value": math.ceil(py * 32767 / (height - 1))}},
+                ]})
+            move(x, y)
             # Each QMP command ends a distinct tablet report.
             for down in (True, False):
                 execute(sock, replies, "input-send-event", {"events": [
                     {"type": "btn", "data": {"down": down, "button": "left"}},
                 ]})
+                if down and len(sys.argv) == 8:
+                    # Hold across multiple reports so AppKit can request the grab.
+                    end_x, end_y = map(int, sys.argv[6:])
+                    for step in range(1, 9):
+                        time.sleep(0.15)
+                        move(x + (end_x - x) * step // 8, y + (end_y - y) * step // 8)
     print(f"PASS: absolute pointer clicked at {x},{y}")
 
 

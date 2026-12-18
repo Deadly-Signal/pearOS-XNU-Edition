@@ -283,8 +283,10 @@ PEARBOOT_EFI="$PWD/build/pearboot/pearboot-generic-irq-test.efi" \
     ./scripts/test-darwin-shell-qemu.sh --intx --generic-intx --root-source aml
 PEARBOOT_FEATURES=force-aml,fixed-sci ./scripts/build-pearboot.sh \
     --output build/pearboot/pearboot-fixed-sci.efi
+./scripts/build-pearos-iso.py --efi build/pearboot/pearboot-fixed-sci.efi \
+    --output build/pearos-fixed-sci.iso
 python3 scripts/test-ps2-keyboard-qemu.py \
-    --efi build/pearboot/pearboot-fixed-sci.efi --require-irq --fixed-sci
+    --iso build/pearos-fixed-sci.iso --require-irq --fixed-sci
 ```
 
 The SCI test acknowledges two QMP power-button events; it deliberately does

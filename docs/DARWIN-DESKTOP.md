@@ -49,11 +49,24 @@ because the pinned open `libxpc` declares but does not export that API.
 For repaint diagnosis, set `OPEN_RENDER_STATS=1` in an AppKit application's
 environment to log its synchronous view-raster and WindowServer-flush times
 once per second. `WSD_FPSLOG=1` reports WindowServer frame composition and
-presentation time. To run the host composition checks against the pinned
+presentation time. Set `PEAR_PRESENT_TRACE=1` in the WindowServer job before
+staging a diagnostic ISO to log each actual framebuffer rectangle, screen
+size and return code. Compare the rectangle to the screen size, including
+when a partial request is promoted to a full transfer. Disable this trace
+for timing runs because synchronous serial output can skew frame times.
+
+The Dock draws into a full-screen transparent window. Its SkyLight event
+shape limits pointer interception to the bar, independently of the backing
+damage rectangle used for animation. AppKit hands title-bar drags to
+WindowServer with a window-local grab point and reads back the final origin
+on release.
+
+To run the host composition checks against the pinned
 WindowServer sources, use a temporary copy:
 
 ```sh
 ws=$(mktemp -d)
+bash scripts/test-windowserver-damage.sh
 git -C third_party/pearOS-WindowServer archive HEAD | tar -x -C "$ws"
 git -C "$ws" apply "$PWD/patches/windowserver/0003-composition-tests.patch"
 make -C "$ws" SKYLIGHT="$PWD/third_party/pearOS-SkyLight" test_compose bench_compose
@@ -66,7 +79,10 @@ damage update, small and full-window application-surface redraws, and full
 scene composition, including average presentation-area coverage, without
 starting a guest or display backend; set `BENCH_OUT` to keep its executable
 outside the checkout. Software cursor bounds are tracked as overlay damage, so
-moving the pointer restores and presents only the old/new cursor area.
+moving the pointer alone normally restores and presents the bounding box
+of the old and new cursor. Concurrent window damage and overlapping effects
+can enlarge that box. The compositor promotes damage covering at least 60%
+of the screen to a full redraw.
 
 ## Build and stage
 

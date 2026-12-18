@@ -1,0 +1,33 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -54 +54 @@
+-@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; BOOL dirty, pending; } @end
++@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; BOOL dirty, pending, mini, zoomed; CGRect normal; } @end
+@@ -267 +267 @@
+-    o->shown = YES;
++    o->shown = YES; o->mini = NO;
+@@ -313 +313,2 @@
+-static int sDragWid, sDragX, sDragY;
++#include "appkit_window_controls.inc"
++static ws_wid sDragWid;
+@@ -331 +332 @@
+-        BOOL inBar = e->y < o->tb, grp = inBar && e->x >= 4 && e->x < 8 + 23 * 2 + 16 + 4;
++        BOOL inBar = e->y >= 0 && e->y < o->tb, grp = inBar && e->x >= 4 && e->x < 8 + 23 * 2 + 16 + 4;
+@@ -338 +339,5 @@
+-                if (bi == i) { if (i == 0 && [w respondsToSelector:@selector(performClose:)]) [w performSelector:@selector(performClose:) withObject:nil]; else if (i == 1 && [w respondsToSelector:@selector(performMiniaturize:)]) [w performSelector:@selector(performMiniaturize:) withObject:nil]; }
++                if (bi == i && ([w styleMask] & (2u << i))) {
++                    if (!i) [w performSelector:@selector(performClose:) withObject:nil];
++                    else if (i == 1) [w performMiniaturize:nil];
++                    else [w performZoom:nil];
++                }
+@@ -342 +347,4 @@
+-        if (e->type == WS_EV_MOUSE_DOWN && inBar) { sDragWid = e->wid; sDragX = e->x; sDragY = e->y; return; }
++        if (e->type == WS_EV_MOUSE_DOWN && inBar && (e->buttons & 1)) {
++            if (OpenBeginDrag(o, e) == 0) sDragWid = e->wid;
++            return;
++        }
+@@ -346,2 +354,2 @@
+-        if (e->type == WS_EV_MOUSE_MOVE && e->buttons) { const ws_win *wl[1] = { &o->win }; ws_win_move_list(OpenConn(), wl, 1, e->x - sDragX, e->y - sDragY); return; }
+-        if (e->type == WS_EV_MOUSE_UP) { sDragWid = 0; return; }
++        if (e->type == WS_EV_MOUSE_MOVE) return;
++        if (e->type == WS_EV_MOUSE_UP) { sDragWid = 0; [w pearSyncOrigin]; return; }

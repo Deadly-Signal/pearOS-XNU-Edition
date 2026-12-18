@@ -1,0 +1,47 @@
+--- server.c
++++ server.c
+@@ -97,1 +97,2 @@
+-	ws_rect present; int present_full;       /* what the last frame changed on the surface, the pointer included: all a backend has to copy */
++	ws_rect present; int present_full;       /* what the last frame changed on the surface, the pointer included: all a backend has to copy */
++	int retain_cursor;
+@@ -1449,1 +1450,17 @@
+-void ws_compose_scene(ws_server *s, ws_surface *screen) { compose_impl(s, screen, 0); }
++void ws_compose_scene(ws_server *s, ws_surface *screen) { compose_impl(s, screen, 0); }
++/* KMS reuses its surface. Leave an unchanged software cursor in place
++ * unless the final damage (including effect expansion) touches it. */
++void ws_compose_with_stationary_cursor(ws_server *s, ws_surface *screen)
++{
++	ws_rect cursor = s->od;
++	s->retain_cursor = s->has_od && s->dm_screen == screen && s->dm_valid;
++	ws_compose_scene(s, screen);
++	if (s->retain_cursor && !s->present_full && !r_meet(cursor, s->present)) {
++		s->od = cursor;
++		s->has_od = 1;
++	} else {
++		ws_draw_cursor(s, screen);
++	}
++	s->retain_cursor = 0;
++}
++
+@@ -1490,1 +1507,1 @@
+-			if (s->has_od) D = r_union(D, s->od);
++			if (s->has_od && !s->retain_cursor) D = r_union(D, s->od);
+@@ -1493,1 +1510,6 @@
+-				again = 0;
++				again = 0;
++				/* Repaint the entire cursor before blending it again. */
++				if (s->retain_cursor && r_meet(D, s->od)) {
++					D = r_union(D, s->od);
++					s->retain_cursor = 0;
++				}
+--- wsd.c
++++ wsd.c
+@@ -1990,1 +1990,7 @@
+-				render_frame(ws_kms_back(kms), !hw_cursor && ws_cursor_visible(srv));
++				extern void ws_compose_with_stationary_cursor(ws_server *, ws_surface *);
++				if (!hw_cursor && !fps_overlay && ws_cursor_visible(srv) &&
++				    cx == last_cx && cy == last_cy &&
++				    ws_cursor_serial(srv) == last_cursor_serial)
++					ws_compose_with_stationary_cursor(srv, ws_kms_back(kms));
++				else
++					render_frame(ws_kms_back(kms), !hw_cursor && ws_cursor_visible(srv));

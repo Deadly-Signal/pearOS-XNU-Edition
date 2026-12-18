@@ -113,6 +113,7 @@ jobs:
       - name: Test the embedded Darwin payload in QEMU
         run: |
           export PEAROS_ISO="$PWD/build/pearos-x86_64.iso"
+          bash scripts/test-windowserver-damage.sh
           ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           PEAROS_QEMU_VGA_ONLY=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           PEAROS_QEMU_VMWARE_SVGA=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240

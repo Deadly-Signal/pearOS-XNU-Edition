@@ -194,7 +194,7 @@ def test(vm, require_irq=False, fixed_sci=False):
 
     vm.serial.sendall(b"printf '%s%s\\n' SERIAL_ STILL_OK\r")
     vm.result(b"SERIAL_STILL_OK", pos)
-    print("PASS: GUI keyboard and serial input share the BSD console", flush=True)
+    print("PASS: without a desktop owner, keyboard and UART reach the BSD console", flush=True)
 
     vm.execute("input-send-event", {"events": [
         {"type": "btn", "data": {"down": True, "button": "left"}},
@@ -253,8 +253,8 @@ def test_serial_only(vm):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--efi", type=Path, default=Path(os.environ.get(
-        "PEARBOOT_EFI", ROOT / "build/pearboot/pearboot.efi")))
+    parser.add_argument("--iso", type=Path, default=Path(os.environ.get(
+        "PEAROS_ISO", ROOT / "build/pearos-x86_64.iso")))
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--require-irq", action="store_true",
                         help="require real IRQ1 input instead of polling fallback")
@@ -269,17 +269,14 @@ def main():
     args = parser.parse_args()
     code = os.environ.get("OVMF_CODE") or next(
         (path for path in FIRMWARE if Path(path).is_file()), None)
-    if not code or not args.efi.is_file():
-        parser.error("OVMF and a staged pearBoot EFI image are required")
+    if not code or not args.iso.is_file():
+        parser.error("OVMF and a bootable pearOS ISO are required")
     vars_path = Path(os.environ.get("OVMF_VARS") or code.replace(
         "OVMF_CODE", "OVMF_VARS"))
     if not vars_path.is_file():
         parser.error("OVMF_VARS is required")
     with tempfile.TemporaryDirectory(prefix="pear-keyboard-") as workdir:
         work = Path(workdir)
-        boot = work / "esp/EFI/BOOT"
-        boot.mkdir(parents=True)
-        shutil.copyfile(args.efi, boot / "BOOTX64.EFI")
         shutil.copyfile(vars_path, work / "vars.fd")
         qmp, serial = work / "qmp.sock", work / "serial.sock"
         with (work / "qemu.log").open("wb") as qlog, args.log.open("wb") as log:
@@ -287,14 +284,15 @@ def main():
                 "qemu-system-x86_64", "-M",
                 "q35,i8042=off" if args.serial_only or args.virtio_input else "q35",
                 "-cpu", "Haswell",
-                "-m", "2G", "-smp", "2", "-vga", "std", "-nic", "none",
+                # No scanout: WindowServer cannot take keyboard ownership.
+                "-m", "2G", "-smp", "2", "-vga", "none", "-nic", "none",
                 *(["-device", "virtio-keyboard-pci,id=virtio_keyboard",
                    "-device", "virtio-mouse-pci,id=virtio_mouse",
                    "-device", "virtio-tablet-pci,id=virtio_tablet"]
                   if args.virtio_input else []),
                 "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
                 "-drive", f"if=pflash,format=raw,unit=1,file={work / 'vars.fd'}",
-                "-drive", f"format=raw,file=fat:rw:{work / 'esp'}",
+                "-cdrom", str(args.iso),
                 "-display", "none", "-monitor", "none", "-S",
                 "-qmp", f"unix:{qmp},server=on,wait=off",
                 "-serial", f"unix:{serial},server=on,wait=off",

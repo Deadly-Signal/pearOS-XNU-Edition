@@ -102,6 +102,14 @@ cp "$OVMF_VARS" "$WORK/vars.fd"
 SCREENSHOT=$WORK/screen.ppm
 : >"$LOG"
 
+# Keep the UART independent from QMP keyboard events. Only the latter should
+# reach focused applications after WindowServer takes keyboard ownership.
+mkfifo "$WORK/uart"
+exec {uart}<>"$WORK/uart"
+serial_command() {
+    printf '%s\r' "$1" >&"$uart"
+}
+
 echo "==> VirtIO GPU display test: ${PEAROS_ISO:-$EFI}"
 echo "==> log: $LOG"
 echo "==> QEMU guest-error log: $LOG.qemu-debug.log"
@@ -116,10 +124,10 @@ qemu-system-x86_64 \
     "${BOOT_MEDIA[@]}" \
     -display none \
     -qmp "tcp:127.0.0.1:$GPU_QMP_PORT,server=on,wait=off" \
-    -serial "file:$LOG" \
+    -monitor none -serial stdio \
     -d guest_errors -D "$WORK/qemu-debug.log" \
     -no-reboot -no-shutdown \
-    >"$WORK/qemu.out" 2>&1 &
+    <&"$uart" >"$LOG" 2>"$WORK/qemu.out" &
 QPID=$!
 cleanup() {
     kill "$QPID" 2>/dev/null || true
@@ -310,8 +318,7 @@ fi
 # Drive the actual Mach-O client through Bash after the kernel console is
 # visible. This exercises service discovery, selectors, a userspace map,
 # mode changes, present, and the guest's visible scanout.
-python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" \
-    /usr/libexec/pearos/pear-framebuffer-test
+serial_command /usr/libexec/pearos/pear-framebuffer-test
 for _ in $(seq 1 $((TIMEOUT * 10))); do
     if grep -q "PearFBClientTest: PASS open/query/map/mode/present" "$LOG"; then
         break
@@ -403,7 +410,18 @@ PY
         tail -100 "$LOG" >&2
         exit 1
     fi
-    echo "PASS: Dock pointer input launched Terminal and Terminal accepted keyboard input"
+    if grep -q 'hhhhhhhh' "$LOG"; then
+        echo "FAIL: Terminal keyboard input leaked to the serial console" >&2
+        exit 1
+    fi
+    echo "PASS: Terminal accepted keyboard input without leaking it to the console"
+    # The 1024x768 fixture places Terminal's title bar just above its text.
+    # Verify the rendered text moved with the grab, not just the pointer.
+    python3 "$ROOT/scripts/qmp-send-pointer.py" "$GPU_QMP_PORT" \
+        320 304 "$DESKTOP_WIDTH" "$DESKTOP_HEIGHT" 480 224
+    python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --desktop-wallpaper --terminal-text \
+        --terminal-offset 160 -80 "$GPU_QMP_PORT" \
+        "$(realpath -m "${DESKTOP_SCREENSHOT%.*}-drag.ppm")"
 fi
 
 # WindowServer is a launchd job in Darwin userland images. Its client creates an
@@ -431,8 +449,7 @@ if ! grep -q "backend kms, listening on /tmp/wsd-0.sock" "$LOG" ||
     tail -60 "$LOG" >&2
     exit 1
 fi
-python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" \
-    "/usr/libexec/pearos/windowserver-smoke &"
+serial_command "/usr/libexec/pearos/windowserver-smoke &"
 for _ in $(seq 1 $((TIMEOUT * 10))); do
     if grep -q "WindowServerSmokeTest: PASS SkyLight client API" "$LOG" &&
         grep -q "WindowServerSmokeTest: PASS visible swatch" "$LOG"; then
@@ -475,8 +492,7 @@ fi
 echo "PASS: QEMU keyboard input reached WindowServer through PearHID"
 
 if [ "${PEAROS_APPKIT_QEMU_TEST:-0}" = 1 ]; then
-    python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" \
-        "OPEN_DEBUG=1 /usr/libexec/pearos/appkit-smoke &"
+    serial_command "OPEN_DEBUG=1 /usr/libexec/pearos/appkit-smoke &"
     for _ in $(seq 1 $((TIMEOUT * 10))); do
         if grep -q "AppKitSmokeTest: READY visible=1" "$LOG"; then
             break

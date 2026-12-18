@@ -128,12 +128,17 @@ patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0013-nsview-accessibility-label.patch"
 patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0014-nsview-drag-type-registration.patch"
-git -C "$APPKIT_PATCHED" apply \
+# Do not let git skip paths inside the parent repository's ignored build tree.
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0015-open-backend-window-presentation-diagnostics.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0016-nested-view-coordinates.patch"
-git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0017-open-backend-render-timing.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0018-coalesce-display.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0019-window-controls.patch"
 
 # Framework headers use <AppKit/...> includes; stage the pinned BSD headers
 # without modifying the upstream submodule checkout.

@@ -107,6 +107,9 @@ copy_tree() {
     # Removing a conflicting read-only file before copying avoids chmodding
     # every file in the growing tree for each package merge.
     cp -a --remove-destination "$source/." "$destination/"
+    # cp -a restores the source store's directory mode last; keep the root
+    # of the merged destination writable for later pearOS-owned files.
+    chmod u+rwx "$destination"
     chmod_tree_contents "$destination" d u+rwx
 }
 
@@ -204,7 +207,7 @@ install_optional "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" \
 
 install_optional "$OUT/launchd" /sbin/launchd
 install_optional "$OUT/notifyd" /usr/sbin/notifyd
-install_optional "$OUT/pear-console-session" /usr/libexec/pearos/console-session
+install_optional "$OUT/pear-console-session" /usr/libexec/pearos/pear-console-session
 install_optional "$OUT/WindowServer" /usr/libexec/pearos/WindowServer
 install_optional "$OUT/TopBar" /usr/libexec/pearos/TopBar
 install_optional "$OUT/pear-framebuffer-test" /usr/libexec/pearos/pear-framebuffer-test
@@ -247,8 +250,12 @@ if [ -f "$ROOT/scripts/lib/pearos-notifyd.plist" ]; then
         "$DEST/usr/libexec/pearos/jobs/com.apple.notifyd.plist"
 fi
 if [ -f "$ROOT/scripts/lib/pearos-console-shell.plist" ]; then
+    # The console job launches bash; the PC navigation bindings keep Delete,
+    # Home and End working over the XNU serial console tty.
     install -D -m 0644 "$ROOT/scripts/lib/pearos-console-shell.plist" \
         "$DEST/usr/libexec/pearos/jobs/com.apple.console-shell.plist"
+    install -D -m 0644 "$ROOT/scripts/lib/pearos-console-inputrc" \
+        "$DEST/etc/inputrc"
 fi
 # Preserve the desktop layout expected by launchd and LaunchServices. The
 # generic upstream-app pass below places the remaining bundles under a stable

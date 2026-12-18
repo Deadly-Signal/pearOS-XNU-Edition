@@ -1,0 +1,27 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -46,1 +46,1 @@
+-@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; } @end
++@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; BOOL dirty, pending; } @end
+@@ -171,2 +171,3 @@
+     if (!o) return;
++    o->dirty = NO; /* A synchronous display also satisfies pending invalidations. */
+     static int renderStats = -1; /* Avoid getenv on every repaint when diagnostics are disabled. */
+@@ -380,1 +381,16 @@
+-- (void)setNeedsDisplay:(BOOL)flag { NSWindow *w = flag ? [self _openWindow] : nil; if (w) OpenWindowDisplay(w); }
++- (void)setNeedsDisplay:(BOOL)flag
++{
++    NSWindow *w = flag ? [self _openWindow] : nil;
++    OpenWin *o = w ? OpenWinOf(w, NO) : nil;
++    if (!o) return;
++    o->dirty = YES;
++    if (o->pending) return;
++    o->pending = YES;
++    /* Match the event reader's common modes, including nested modal loops. */
++    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
++        o->pending = NO;
++        if (o->dirty && o->shown && OpenWinOf(w, NO) == o)
++            OpenWindowDisplay(w);
++    });
++    CFRunLoopWakeUp(CFRunLoopGetMain());
++}

@@ -55,6 +55,12 @@ if ! patch --silent --forward -p0 -d "$OBJ" \
 	exit 1
 fi
 
+patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
+    < "$ROOT/patches/windowserver/0004-backing-damage.patch"
+cp "$WS/src/server.c" "$OBJ/server.c"
+patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
+    < "$ROOT/patches/windowserver/0005-stationary-cursor.patch"
+
 # Use the headers from the exact PureDarwin and XNU submodule revisions. This
 # avoids requiring Apple's SDK or a host-installed SDK package for a cross-build.
 PD_HEADERS=(
@@ -84,7 +90,8 @@ fi
 
 # The framebuffer client build generates deviceUser.c from XNU's device.defs
 # and archives the framebuffer, HID, and narrow IOKit MIG clients together.
-"$ROOT/scripts/build-pearframebuffer-client.sh"
+# Rebuild the same archive we link, including for standalone custom outputs.
+PEAR_FRAMEBUFFER_CLIENT_OUT="$OUT" "$ROOT/scripts/build-pearframebuffer-client.sh"
 
 CFLAGS=(
 	--target=x86_64-apple-macosx12.0
@@ -111,7 +118,7 @@ SOURCES=(
 	"$WS/src/fps.c"
 	"$WS/src/compositor_sw.c"
 	"$WS/src/blur.c"
-	"$WS/src/server.c"
+	"$OBJ/server.c"
 	"$WS/src/shadow.c"
 	"$WS/src/region.c"
 	"$WS/src/ipc.c"

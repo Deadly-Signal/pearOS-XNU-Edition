@@ -459,7 +459,11 @@ proc run_shell {command message {output ""} {expected_status 0}} {
     # input so only printf's actual output can produce the complete token.
     set start $serial_prompt_from
     send -- "$command; printf '\\n%s%s%d\\n' __PEAR_ STATUS__ \"\$?\"\r"
-    set status_start [wait_for_text "\n__PEAR_STATUS__" $message $start]
+    # Background jobs share the serial console and can write a line between
+    # printf's leading newline and its status marker. Match the marker itself
+    # rather than requiring it to be adjacent to a newline; the echoed command
+    # only contains the split "__PEAR_ STATUS__" form.
+    set status_start [wait_for_text "__PEAR_STATUS__" $message $start]
     set status_end [wait_for_text "\n" $message $status_start]
     set status [string trim [string range $serial_data $status_start [expr {$status_end - 1}]]]
     if {$status ne $expected_status} {

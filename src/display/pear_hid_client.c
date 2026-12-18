@@ -44,7 +44,7 @@ pear_hid_client_open(PearHIDClient *client)
 	}
 
 	PearIOConnect connection = 0;
-	const int32_t result = IOServiceOpen(service, mach_task_self_, 0,
+	const int32_t result = IOServiceOpen(service, mach_task_self_, kPearHIDDesktopConnection,
 	    &connection);
 	(void)IOObjectRelease(service);
 	if (result != kPearHIDClientSuccess) {

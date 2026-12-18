@@ -59,7 +59,8 @@ IOServiceOpen(PearIOService service, PearMachPort owningTask, uint32_t type,
     PearIOConnect *connection)
 {
 	assert((service == 1 || service == 3) &&
-	    owningTask == mach_task_self_ && type == 0);
+	    owningTask == mach_task_self_ &&
+	    type == (service == 3 ? kPearHIDDesktopConnection : 0));
 	*connection = service == 1 ? 2 : 4;
 	return 0;
 }
