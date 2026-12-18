@@ -1,0 +1,283 @@
+name: Manual Build ISO
+
+# Full x86_64 UEFI ISO build on demand, without the automatic QEMU test
+# suite. Use the regular "Bootable x86_64 ISO" workflow for push-triggered
+# builds with QEMU validation.
+#
+# Runner selection defaults to Blacksmith's 2-vCPU Ubuntu 26.04 runner; pick
+# "ubuntu-24.04" to fall back to GitHub-hosted infrastructure.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label (Blacksmith by default; ubuntu-24.04 is the GitHub-hosted fallback)
+        required: false
+        default: blacksmith-2vcpu-ubuntu-2604
+        type: choice
+        options:
+          - blacksmith-2vcpu-ubuntu-2604
+          - blacksmith-4vcpu-ubuntu-2604
+          - blacksmith-8vcpu-ubuntu-2604
+          - ubuntu-24.04
+      tag_name:
+        description: Tag or release name (leave empty to derive pearos-x86_64-<date>-run<number>)
+        required: false
+        default: ""
+        type: string
+      create_tag:
+        description: Create a new git tag for the built commit
+        required: false
+        default: false
+        type: boolean
+      create_release:
+        description: Publish a GitHub release with the ISO (the tag must exist; enable create_tag or use an existing tag_name)
+        required: false
+        default: false
+        type: boolean
+      release_prerelease:
+        description: Mark the created GitHub release as a prerelease
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-iso-manual-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the Darwin UEFI ISO
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+
+      - name: Install Linux build dependencies
+        run: |
+          ./scripts/install-deps-debian.sh
+          sudo apt-get install -y acpica-tools e2fsprogs expect netcat-openbsd ovmf python3-cairo python3-numpy qemu-system-x86 xorriso
+
+      - name: Install stable Rust for Darwin
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Install nightly Rust for pearBoot and kernel AML
+        run: rustup toolchain install nightly --profile minimal --component rust-src --target x86_64-unknown-uefi
+
+      - name: Install Nix for the open-source Darwin runtime
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://hydra.lab004.dev
+            extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
+            trusted-users = root runner
+
+      - name: Fetch pinned PureDarwin runtime
+        id: userland
+        run: |
+          set -euo pipefail
+          use_bootstrap_userland() {
+            echo "::warning title=PureDarwin cache unavailable::$1"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          }
+          if ./scripts/fetch-puredarwin-userland.sh --check-cache; then
+            :
+          else
+            status=$?
+            if [ "$status" -ne 75 ]; then
+              exit "$status"
+            fi
+            use_bootstrap_userland "Upstream https://hydra.lab004.dev is unavailable; continuing with the static bootstrap root image."
+            exit 0
+          fi
+          # Pin the full-history flake clone to this repo's gitlink. Nix needs
+          # revCount while evaluating PureDarwin, which a shallow submodule
+          # lacks.
+          PUREDARWIN_REV=$(git rev-parse HEAD:third_party/PureDarwin)
+          git clone --filter=blob:none \
+            https://github.com/PureDarwin/PureDarwin "$RUNNER_TEMP/PureDarwin"
+          git -C "$RUNNER_TEMP/PureDarwin" -c advice.detachedHead=false \
+            checkout --detach "$PUREDARWIN_REV"
+          PUREDARWIN_SHALLOW=$(git -C "$RUNNER_TEMP/PureDarwin" rev-parse --is-shallow-repository)
+          if [ "$PUREDARWIN_SHALLOW" != "false" ]; then
+            echo "PureDarwin flake clone must have full history for Nix revCount" >&2
+            exit 1
+          fi
+          git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
+          if PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 75 ]; then
+              exit "$status"
+            fi
+            use_bootstrap_userland "PureDarwin's binary cache failed during artifact download; continuing with the static bootstrap root image."
+          fi
+
+      - name: Bootstrap cross-toolchain and build XNU
+        run: |
+          set -euo pipefail
+          ./scripts/bootstrap-xnu-toolchain.sh --jobs 2 >/tmp/pear-toolchain.log 2>&1 || { tail -100 /tmp/pear-toolchain.log; exit 1; }
+          ./scripts/apply-xnu-patches.sh
+          ./scripts/stage-xnu-fakeroot.sh --jobs 2 >/tmp/pear-fakeroot.log 2>&1 || { tail -100 /tmp/pear-fakeroot.log; exit 1; }
+          ./scripts/build-xnu.sh --jobs 2 >/tmp/pear-xnu.log 2>&1 || {
+            # The warning-heavy XNU build can push the actual errors out of the tail.
+            grep -n -m 50 -E '(^|[[:space:]])(fatal )?error:' /tmp/pear-xnu.log || true
+            tail -100 /tmp/pear-xnu.log
+            exit 1
+          }
+
+      - name: Upload kernel and graphics build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xnu-build-logs
+          path: |
+            /tmp/pear-toolchain.log
+            /tmp/pear-fakeroot.log
+            /tmp/pear-xnu.log
+            build/darwin/onyx2d-source/build.log
+            build/darwin/coregraphics-source/build.log
+            build/darwin/.obj/desktop-frameworks/build.log
+            build/darwin/.obj/desktop-dependencies/build.log
+            build/darwin/.obj/desktop-apps/build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Build kexts and stage the Darwin root filesystem
+        run: |
+          set -euo pipefail
+          ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
+          ./scripts/build-userland.sh
+          ./scripts/build-rootfs.sh --force
+          ./scripts/build-launchd.sh --force
+          ./scripts/build-pearos-daemons.sh --force
+          ./scripts/build-pearframebuffer-client.sh --force
+          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
+            ./scripts/build-windowserver.sh --force
+            SDK_ROOT=$(nix build --no-link --print-out-paths \
+              "$RUNNER_TEMP/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk" | tail -1)
+            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
+              PEAROS_BUILD_ONYX2D_FROM_SOURCE=1 \
+              PEAROS_BUILD_COREGRAPHICS_FROM_SOURCE=1 \
+              ./scripts/build-desktop-frameworks.sh
+            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
+              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              ./scripts/build-desktop-dependencies.sh
+            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
+              PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
+              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              ./scripts/build-desktop-apps.sh
+            PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
+              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              ./scripts/stage-darwin-userland.sh
+          else
+            echo "::notice title=Bootstrap root image::Skipping the Darwin userland and WindowServer stages; the ISO carries the static bootstrap shell."
+          fi
+
+      - name: Build the real loader and package the ISO
+        run: |
+          set -euo pipefail
+          PEARBOOT_FEATURES=intx-routes ./scripts/build-pearboot.sh
+          ./scripts/build-pearos-iso.py --output build/pearos-x86_64.iso
+          xorriso -indev build/pearos-x86_64.iso -report_el_torito plain 2>&1 | tee /tmp/pear-eltorito.log
+          grep -q UEFI /tmp/pear-eltorito.log
+          (cd build && sha256sum pearos-x86_64.iso > pearos-x86_64.iso.sha256)
+
+      - name: Upload bootable ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: pearos-x86_64-uefi
+          path: |
+            build/pearos-x86_64.iso
+            build/pearos-x86_64.iso.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Resolve tag and release metadata
+        id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag="pearos-x86_64-$(date -u +%Y%m%d)-run${GITHUB_RUN_NUMBER}"
+          fi
+          if ! git check-ref-format "refs/tags/$tag"; then
+            echo "::error title=Invalid tag::'$tag' is not a valid git tag name." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag: $tag"
+
+      - name: Create git tag
+        if: ${{ inputs.create_tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error title=Tag already exists::Tag '$TAG' already exists; choose another tag_name or disable create_tag." >&2
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null
+          echo "Created tag $TAG at $GITHUB_SHA"
+
+      - name: Create GitHub release
+        if: ${{ inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ inputs.release_prerelease }}
+        run: |
+          set -euo pipefail
+          args=(release create "$TAG" build/pearos-x86_64.iso build/pearos-x86_64.iso.sha256
+            --verify-tag
+            --title "$TAG"
+            --notes "Manual pearOS x86_64 UEFI ISO build from commit ${GITHUB_SHA} (workflow run ${GITHUB_RUN_NUMBER}).")
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
+
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xnu-build-logs
+          path: |
+            /tmp/pear-toolchain.log
+            /tmp/pear-fakeroot.log
+            /tmp/pear-xnu.log
+            /tmp/pear-kexts.log
+            /tmp/pear-eltorito.log
+            /tmp/pearos-userland
+            build/darwin/onyx2d-source/build.log
+            build/darwin/coregraphics-source/build.log
+            build/darwin/.obj/desktop-frameworks/build.log
+            build/darwin/.obj/desktop-dependencies/build.log
+            build/darwin/.obj/desktop-apps/build.log
+          if-no-files-found: ignore
+          retention-days: 14

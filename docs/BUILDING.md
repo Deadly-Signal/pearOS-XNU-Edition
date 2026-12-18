@@ -391,6 +391,14 @@ Actions run. The lightweight CI workflow separately checks ISO packaging with
 a placeholder loader; that image is not a bootable OS and is not distributed.
 Neither workflow creates a GitHub release automatically.
 
+The **Manual Build ISO** workflow runs only on manual dispatch and performs the
+same full kernel, kext, userland and ISO build without the automatic QEMU test
+suite. It defaults to the `blacksmith-2vcpu-ubuntu-2604` Blacksmith runner and
+offers `ubuntu-24.04` as the GitHub-hosted fallback (plus larger Blacksmith
+sizes). It uploads the `pearos-x86_64-uefi` artifact and has opt-in
+`create_tag` and `create_release` inputs (both off by default; the release
+requires an existing tag, created by `create_tag` or supplied as `tag_name`).
+
 ## Clean rebuild
 
 ```sh

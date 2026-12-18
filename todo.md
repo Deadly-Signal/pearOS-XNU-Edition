@@ -24,6 +24,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 - [x] Set up the light QEMU smoke test (`tests/qemu`, separate meson project).
 - [x] Add GitHub Actions CI for userspace, QEMU smoke and cross-compile checks.
 - [x] Document architecture, QEMU plan, licensing and docs index.
+- [x] Add a manually dispatched full ISO build workflow on Blacksmith with a
+      GitHub-hosted runner fallback, ISO artifact upload and opt-in tag/release
+      creation (default off).
 - [ ] Transfer the existing XNU fork into the pearOS organisation and update
       the submodule URL to the organisation-owned repository.
 - [x] Maintain the project XNU branch (`pearos`), based on `xnu-12377.121.6`,
