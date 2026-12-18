@@ -73,6 +73,29 @@ jobs:
           ./scripts/install-deps-debian.sh
           sudo apt-get install -y acpica-tools e2fsprogs expect netcat-openbsd ovmf python3-cairo python3-numpy qemu-system-x86 xorriso
 
+      # Blacksmith's Ubuntu image can omit package documentation, including
+      # font copyright notices. Extract the authoritative notices from the
+      # same Debian packages instead of weakening the image staging checks.
+      - name: Extract font license notices
+        id: font_licenses
+        run: |
+          set -euo pipefail
+          license_dir="$RUNNER_TEMP/font-license-packages"
+          mkdir -p "$license_dir"
+          (
+            cd "$license_dir"
+            apt-get download fonts-dejavu-core fonts-inter
+          )
+          for package in "$license_dir"/*.deb; do
+            dpkg-deb --extract "$package" "$license_dir/extracted"
+          done
+          dejavu_license="$license_dir/extracted/usr/share/doc/fonts-dejavu-core/copyright"
+          inter_license="$license_dir/extracted/usr/share/doc/fonts-inter/copyright"
+          test -s "$dejavu_license"
+          test -s "$inter_license"
+          echo "dejavu=$dejavu_license" >> "$GITHUB_OUTPUT"
+          echo "inter=$inter_license" >> "$GITHUB_OUTPUT"
+
       - name: Install stable Rust for Darwin
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -188,6 +211,8 @@ jobs:
               ./scripts/build-desktop-apps.sh
             PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
               PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
+              PEAROS_DEJAVU_LICENSE="${{ steps.font_licenses.outputs.dejavu }}" \
+              PEAROS_INTER_LICENSE="${{ steps.font_licenses.outputs.inter }}" \
               ./scripts/stage-darwin-userland.sh
           else
             echo "::notice title=Bootstrap root image::Skipping the Darwin userland and WindowServer stages; the ISO carries the static bootstrap shell."
