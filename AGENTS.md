@@ -3,15 +3,16 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 
 # Rules
 - Read `README.md`
-- **You must think/reason concisely; Never burn your time on long, unnecessary chains of reasoning blocks, just act.**
 - Temp files go out the repository.
-- Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere.
+- Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere, generalize them all.
 - Never guess at bugs, always reproduce whenever possible.
 - Always push directly to the default branch.
 - Use meson build (and cargo for rust subprojects).
 - Fix rust warnings when possible.
+- Don't track user reports to `todo.md` unless explicitly asked to.
 - All risky implementations are accepted.
 - All QEMU-related tests should be off by default and instead use a variable(s)/preprocessor(s) to toggle them on.
+- All QEMU-related tests should use the .iso from now on.
 - Avoid hardcoding anything that is meant to change later; it also applies to the OS desktop shell (it should never own other apps in the same binary for instance); **You should use upstream pearOS-bsd implementations instead of inventing custom ones whenever possible.**
 - GitHub CLI is available.
 - There are no time constraints.
@@ -38,6 +39,14 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Use the single machine-wide Nix store at `/nix/store`; do not create project-local Nix stores or duplicate Nix caches. Migrate or rebuild active dependencies into the canonical store before deleting duplicate store data.
 - Always redirect logs to a log file in `/tmp` for long running commands.
 - All stale, old or unused temp files should be cleaned up from `/var/tmp`, `/tmp/opencode`, `/tmp` and `~/.cache/opencode`.
+- **Disk cleanup**: keep the root filesystem below ~90% full and reclaim space before starting a large build. Only delete regenerable artifacts listed below; never delete sources, tracked files, `patches/`, `third_party/` checkouts, `xnu/`, licenses or docs.
+  - **Nix**: use only the machine-wide `/nix/store`; never create project-local stores (e.g. `.nix-portable`, or repo-local `--store` directories) and migrate active dependencies to the canonical store first. Reclaim dead paths with `nix-collect-garbage -d`; never `rm` store paths by hand and keep `flake.lock` so live dependencies stay reproducible.
+  - **Rust/cargo**: remove `target/` per crate with `cargo clean --manifest-path <crate>/Cargo.toml` (e.g. `src/pearboot`, `third_party/rust-acpi`); keep `Cargo.lock`. Prune `~/.rustup/downloads`, and uninstall unused toolchains with `rustup toolchain uninstall` only after checking `rust-toolchain*` files and CI pins (the kernel and bootloader use nightly).
+  - **Meson/ninja**: `build/` and `build-qemu/` are regenerable outputs; remove stale copies or reconfigure with `meson setup --wipe`. Keep `meson.build`, `meson.options`, and subproject sources.
+  - **QEMU/ISO tests**: generated `.iso`/`.img` files, disk overlays, screenshots, and serial logs under `build/` and temp dirs are disposable; clean them after the run unless they are attached to a report.
+  - **Python**: delete `__pycache__/`, `.pytest_cache/` and other interpreter caches; recreate `.venv` from the documented setup instead of deleting an environment that cannot be rebuilt.
+  - **Git**: run `git gc --prune=now` (including submodules) when loose objects accumulate; never delete `.git/`, submodule gitdirs, or tracked content as "cleanup".
+  - **Logs/temp**: keep long build logs in `/tmp` only while the task is active; remove stale ones and other regenerable temp files when done, as required above.
 - Always prefer things to be auto-growable over fixed values whenever possible.
 - Prefer `rg` tool over `grep`; only use `grep` if the environment lacks `rg`.
 - Prefer `fdfind` tool over `find`; only use `find` if the environment lacks `fdfind`. You can see its usage with `fdfind --help`.
@@ -93,3 +102,4 @@ You are able to inspect all of their repos with: https://api.github.com/orgs/pea
 12. [LaunchServices](https://github.com/pearOS-bsd/LaunchServices) — app registration, icons, file types, and desktop pictures.
 13. [apps](https://github.com/pearOS-bsd/apps) — Dock, Finder, menu bar, login window, and other desktop apps.
 14. [iso](https://github.com/pearOS-bsd/iso) — assembles the components into a bootable image.
+- Most of pearOS-bsd repositories listed above are constantly getting new commits updates (multiple commits per day). You should always update them in `third_party/`
