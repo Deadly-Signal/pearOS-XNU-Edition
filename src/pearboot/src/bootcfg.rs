@@ -270,7 +270,11 @@ pub fn default_boot_args(ramdisk: bool, out: &mut [u8]) -> Result<usize, Error> 
         writer.push("pear_aml_runtime=1")?;
     } else if cfg!(feature = "fixed-sci") {
         writer.push("pear_fixed_sci=1")?;
-    } else if cfg!(feature = "virtio-recovery-test") {
+    }
+
+    // This independent test flag may be combined with any of the platform
+    // feature sets above, so do not put it in their mutually exclusive chain.
+    if cfg!(feature = "virtio-recovery-test") {
         writer.push("pear_virtio_test_recovery=1")?;
     }
 
@@ -404,4 +408,16 @@ fn contains_token(line: &str, token: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(all(test, feature = "intx-routes", feature = "virtio-recovery-test"))]
+#[test]
+fn virtio_recovery_argument_composes_with_interrupt_routing_features() {
+    let mut out = [0u8; 512];
+    let len = default_boot_args(false, &mut out).expect("feature boot args");
+    let args = core::str::from_utf8(&out[..len]).expect("UTF-8 boot args");
+    assert!(
+        contains_token(args, "pear_virtio_test_recovery=1"),
+        "VirtIO recovery argument was omitted when combined with intx-routes"
+    );
 }

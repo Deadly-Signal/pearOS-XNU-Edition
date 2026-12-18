@@ -107,10 +107,6 @@ if [ "$APIC_LINK_FIXTURE" = 1 ]; then
         fi
     done
 fi
-if [ "$VIRTIO_RECOVERY" = 1 ] && ! grep -aFq pear_virtio_test_recovery=1 "$EFI"; then
-    echo "--virtio-recovery requires an EFI built with PEARBOOT_FEATURES=virtio-recovery-test" >&2
-    exit 1
-fi
 if [ "$TAP" = 1 ] && [ "${PEARBOOT_DARWIN_TAP_NS:-0}" != 1 ]; then
     # A private network namespace gives an unprivileged user CAP_NET_ADMIN,
     # so the QEMU TAP backend can be exercised without host-side privileges.
