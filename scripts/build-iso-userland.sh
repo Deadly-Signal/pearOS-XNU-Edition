@@ -7,6 +7,11 @@ export PEAROS_PD_OUT="$PWD/build/darwin-pd"
 export PEAROS_USERLAND_OUT="$PWD/build/darwin"
 out=$PEAROS_USERLAND_OUT
 
+# Reject incompatible runners before the ISO-specific Nix fetch.
+. ./scripts/lib/darwin-toolchain.sh
+DARWIN_CC=$(find_darwin_libcxx_cc)
+export DARWIN_CC
+
 # Nix needs revCount. Fetch history without moving the pinned submodule HEAD.
 if [[ $(git -C "$PEAROS_PD_FLAKE" rev-parse --is-shallow-repository) == true ]]; then
     git -C "$PEAROS_PD_FLAKE" fetch --unshallow --no-recurse-submodules origin

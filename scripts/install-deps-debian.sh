@@ -28,6 +28,7 @@ fi
 PACKAGES=(
     build-essential
     clang
+    clang-19
     lld
     llvm
     cmake

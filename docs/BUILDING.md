@@ -23,6 +23,12 @@ in [PACKAGES.md](PACKAGES.md).
 `curl` and `tar` are enough for the kernel path. `autoconf`/`automake` are
 built into `.toolchain/host-tools` if missing.
 
+For the full userland, install `clang-19` or newer alongside the default
+compiler. The build probes Darwin Objective-C++ support before fetching
+dependencies. To select a compiler explicitly, run `export DARWIN_CC=clang-19`.
+The pinned PureDarwin libc++ headers require `__builtin_clzg` and
+`__builtin_ctzg`, which Clang 18 lacks.
+
 ## 1. Toolchain
 
 ```sh

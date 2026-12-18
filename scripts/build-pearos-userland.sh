@@ -13,7 +13,7 @@
 #   PEAROS_PD_FLAKE         PureDarwin flake (default: third_party/PureDarwin)
 #   PEAROS_PD_USE_DIRTY_FLAKE   set 1 to use uncommitted PureDarwin flake edits
 #   PEAROS_DARWIN_SDK       PureDarwin open-source SDK (resolved from the flake)
-#   DARWIN_CC               Darwin-targeting clang (default: clang)
+#   DARWIN_CC               Darwin-targeting clang with libc++ support (auto)
 #   LD64_LLD                Mach-O linker (resolved from PATH or /nix/store)
 #   PEAROS_BUILD_LOG_DIR    long-running build logs (default: $TMPDIR/pearos-userland)
 #
@@ -93,6 +93,11 @@ run_step() {
     fi
 }
 
+. "$ROOT/scripts/lib/darwin-toolchain.sh"
+DARWIN_CC=$(find_darwin_libcxx_cc)
+export DARWIN_CC
+export PEAROS_HOST_CLANG=${PEAROS_HOST_CLANG:-$DARWIN_CC}
+echo "==> Darwin compiler: $DARWIN_CC"
 for tool in clang llvm-nm llvm-objdump file python3; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "build-pearos-userland.sh: required host tool not found: $tool" >&2
@@ -244,7 +249,6 @@ fi
 
 export PEAROS_PD_OUT="$PD_OUT"
 export PEAROS_DARWIN_SDK
-export DARWIN_CC=${DARWIN_CC:-clang}
 export LD64_LLD
 export WINDOWSERVER_OUT="$OUT"
 export LAUNCHD_OUT="$OUT"

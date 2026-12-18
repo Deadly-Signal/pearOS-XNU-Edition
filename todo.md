@@ -216,7 +216,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       LaunchServices build supplies the missing bounded `xpc_copy` operation.
       Dock/Finder/TopBar readiness, wallpaper and icons, Terminal input,
       WindowServer scanout, AppKit and QuartzCore all passed; the desktop
-      screenshot was captured. Keep this item open until the bootable-ISO CI
+      screenshot was captured. The full userland now checks for Clang 19's
+      generic bit-count builtins before building against PureDarwin libc++.
+      Keep this item open until the bootable-ISO CI
       run confirms them.
 - [x] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk. **Policy documented** in

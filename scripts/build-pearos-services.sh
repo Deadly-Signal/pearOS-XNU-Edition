@@ -63,9 +63,9 @@ if [ ! -d "$DARWINATOR/tests/macho-toolchain" ]; then
 fi
 ln -s "$DARWINATOR" "$WORK/darwinator"
 
-CLANG=${DARWIN_CC:-clang}
-CLANG=$(command -v "$CLANG" || true)
-LD=${LD64_LLD:-$(command -v ld64.lld || true)}
+. "$ROOT/scripts/lib/darwin-toolchain.sh"
+CLANG=$(find_darwin_libcxx_cc)
+LD=$(find_darwin_ld64 || true)
 if [ -z "$CLANG" ] || [ -z "$LD" ] || [ ! -x "$LD" ]; then
     echo "build-pearos-services.sh: set DARWIN_CC and LD64_LLD to executable tools" >&2
     exit 1
