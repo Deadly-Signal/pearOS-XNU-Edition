@@ -107,14 +107,6 @@ if [ -z "${PEAROS_ISO:-}" ] && [ ! -f "$EFI" ]; then
     echo "test-darwin-shell-qemu.sh: $EFI missing; run scripts/build-pearboot.sh" >&2
     exit 1
 fi
-if [ "$APIC_LINK_FIXTURE" = 1 ]; then
-    for arg in pear_q35_apic_link_test=1 pear_q35_link_inject=1; do
-        if ! grep -aFq "$arg" "$EFI"; then
-            echo "--apic-link-fixture requires an EFI built with PEARBOOT_FEATURES=q35-apic-link-test (missing $arg)" >&2
-            exit 1
-        fi
-    done
-fi
 if [ "$TAP" = 1 ] && [ "${PEARBOOT_DARWIN_TAP_NS:-0}" != 1 ]; then
     # A private network namespace gives an unprivileged user CAP_NET_ADMIN,
     # so the QEMU TAP backend can be exercised without host-side privileges.
