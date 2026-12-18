@@ -2,6 +2,7 @@
 
 | Document | What it answers |
 | --- | --- |
+| [STATUS.md](STATUS.md) | Current project status: what boots, what runs, and what is verified. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | What the system is made of, how it boots, where the userspace comes from, and the main risks. |
 | [KERNEL-BUILD-LINUX.md](KERNEL-BUILD-LINUX.md) | Why XNU cannot be built the Apple way on Linux, what replaces each macOS tool, and the recommended build pipeline. **Read this first.** |
 | [KERNEL-TOOLCHAIN.md](KERNEL-TOOLCHAIN.md) | Concrete bootstrap steps, prefix layout, environment variables and troubleshooting for the Linux kernel toolchain. |
