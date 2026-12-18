@@ -196,7 +196,8 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       verify Mach-O architectures, entry points, exports and runtime
       dependencies. The unified `scripts/build-pearos-userland.sh` entry point,
       app recipe inventory, staging and load-command verifiers are implemented
-      and wired into the source-build and bootable-ISO workflows. The complete
+      and wired into the source-build and both ISO workflows. Both ISO builds
+      require the full staged payload before packaging. The complete
       local cache-first Linux build compiled all 47 upstream app targets,
       staged the userland, passed symbol/architecture/entry-point checks, and
       resolved all 204 staged Mach-O binaries' required load commands.

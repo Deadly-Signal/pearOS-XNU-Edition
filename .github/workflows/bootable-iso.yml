@@ -63,48 +63,6 @@ jobs:
             extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
             trusted-users = root runner
 
-      - name: Fetch pinned PureDarwin runtime
-        id: userland
-        run: |
-          set -euo pipefail
-          use_bootstrap_userland() {
-            echo "::warning title=PureDarwin cache unavailable::$1"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          }
-          if ./scripts/fetch-puredarwin-userland.sh --check-cache; then
-            :
-          else
-            status=$?
-            if [ "$status" -ne 75 ]; then
-              exit "$status"
-            fi
-            use_bootstrap_userland "Upstream https://hydra.lab004.dev is unavailable; continuing with the static bootstrap root image."
-            exit 0
-          fi
-          # Pin the full-history flake clone to this repo's gitlink. Nix needs
-          # revCount while evaluating PureDarwin, which a shallow submodule
-          # lacks.
-          PUREDARWIN_REV=$(git rev-parse HEAD:third_party/PureDarwin)
-          git clone --filter=blob:none \
-            https://github.com/PureDarwin/PureDarwin "$RUNNER_TEMP/PureDarwin"
-          git -C "$RUNNER_TEMP/PureDarwin" -c advice.detachedHead=false \
-            checkout --detach "$PUREDARWIN_REV"
-          PUREDARWIN_SHALLOW=$(git -C "$RUNNER_TEMP/PureDarwin" rev-parse --is-shallow-repository)
-          if [ "$PUREDARWIN_SHALLOW" != "false" ]; then
-            echo "PureDarwin flake clone must have full history for Nix revCount" >&2
-            exit 1
-          fi
-          git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
-          if PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            status=$?
-            if [ "$status" -ne 75 ]; then
-              exit "$status"
-            fi
-            use_bootstrap_userland "PureDarwin's binary cache failed during artifact download; continuing with the static bootstrap root image."
-          fi
-
       - name: Bootstrap cross-toolchain and build XNU
         run: |
           set -euo pipefail
@@ -118,6 +76,12 @@ jobs:
             exit 1
           }
 
+      - name: Build kexts and stage the complete pearOS-bsd userland and apps
+        run: |
+          set -euo pipefail
+          ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
+          PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland bash scripts/build-iso-userland.sh
+
       - name: Upload kernel and graphics build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -127,6 +91,7 @@ jobs:
             /tmp/pear-toolchain.log
             /tmp/pear-fakeroot.log
             /tmp/pear-xnu.log
+            /tmp/pear-kexts.log
             build/darwin/onyx2d-source/build.log
             build/darwin/coregraphics-source/build.log
             build/darwin/.obj/desktop-frameworks/build.log
@@ -135,34 +100,6 @@ jobs:
             /tmp/pearos-userland
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: Build and stage the complete Darwin userland
-        run: |
-          set -euo pipefail
-          ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
-          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            # Use PureDarwin's pinned cached runtime/toolchain outputs; the
-            # unified builder compiles the pearOS-bsd source targets here.
-            PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" \
-              PEAROS_PD_OUT="$PWD/build/darwin-pd" \
-              PEAROS_USERLAND_OUT="$PWD/build/darwin" \
-              PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland \
-              ./scripts/build-pearos-userland.sh
-            USERLAND_BIN="$PWD/build/darwin/bootstrap/bin" \
-              ROOTFS_SIZE_MB=auto \
-              ROOTFS_STAGE_DIR="$PWD/build/darwin/stage" \
-              ./scripts/build-rootfs.sh --force
-            PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
-              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
-              ./scripts/stage-darwin-userland.sh
-            ./scripts/stage-pearos-userland-image.sh \
-              --tree "$PWD/build/darwin/stage" \
-              --image "$PWD/build/kexts/ramdisk.ext4"
-          else
-            ./scripts/build-userland.sh
-            ./scripts/build-rootfs.sh --force
-            echo "::notice title=Bootstrap root image::Skipping the Darwin userland and WindowServer stages; the ISO carries the static bootstrap shell."
-          fi
 
       - name: Build the real loader and package the ISO
         run: |
@@ -175,27 +112,16 @@ jobs:
 
       - name: Test the embedded Darwin payload in QEMU
         run: |
-          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
-              ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
-              PEAROS_QEMU_VGA_ONLY=1 \
-              ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
-              PEAROS_QEMU_VMWARE_SVGA=1 \
-              ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-            PEAROS_ISO="$PWD/build/pearos-x86_64.iso" \
-              PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
-              PEAROS_DESKTOP_EXPECT_TOPBAR=1 \
-              ./scripts/test-virtio-gpu-qemu.sh --timeout 240
-            python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
-            python3 scripts/test-ps2-keyboard-qemu.py --virtio-input --timeout 240
-          else
-            ./scripts/test-shell-qemu.sh --timeout 240
-          fi
+          export PEAROS_ISO="$PWD/build/pearos-x86_64.iso"
+          ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+          PEAROS_QEMU_VGA_ONLY=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+          PEAROS_QEMU_VMWARE_SVGA=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+          PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
+            PEAROS_DESKTOP_EXPECT_TOPBAR=1 ./scripts/test-virtio-gpu-qemu.sh --timeout 240
+          python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
+          python3 scripts/test-ps2-keyboard-qemu.py --virtio-input --timeout 240
 
       - name: Test TAP multiqueue, reset recovery, and link changes
-        if: steps.userland.outputs.available == 'true'
         run: |
           set -euo pipefail
           if [ ! -c /dev/net/tun ]; then
@@ -223,19 +149,16 @@ jobs:
             PEARBOOT_FEATURES=force-aml,vtd-remap ./scripts/build-pearboot.sh \
               --output build/pearboot/pearboot-vtd.efi
             ./scripts/test-aml-runtime-qemu.sh --efi build/pearboot/pearboot-vtd.efi --vtd --timeout 240
-            if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-              ./scripts/build-kexts.sh --only PearPCIIRQTest
-              PEARBOOT_FEATURES=force-aml,vtd-remap,aml-link-test ./scripts/build-pearboot.sh \
-                --output build/pearboot/pearboot-vtd-reuse.efi
-              PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
-                ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml --timeout 240
-            fi
+            ./scripts/build-kexts.sh --only PearPCIIRQTest
+            PEARBOOT_FEATURES=force-aml,vtd-remap,aml-link-test ./scripts/build-pearboot.sh \
+              --output build/pearboot/pearboot-vtd-reuse.efi
+            PEARBOOT_EFI="$PWD/build/pearboot/pearboot-vtd-reuse.efi" \
+              ./scripts/test-darwin-shell-qemu.sh --vtd --generic-intx --link-fixture --pci-only --root-source aml --timeout 240
           else
             echo "::notice title=VT-d QEMU test skipped::QEMU's eIM interrupt-remapping device requires /dev/kvm and kernel-irqchip=split; this runner has no accessible KVM device."
           fi
 
       - name: Exercise live Q35 APIC link transaction
-        if: steps.userland.outputs.available == 'true'
         run: |
           ./scripts/build-kexts.sh --only PearPCIIRQTest
           PEARBOOT_FEATURES=q35-apic-link-test ./scripts/build-pearboot.sh \

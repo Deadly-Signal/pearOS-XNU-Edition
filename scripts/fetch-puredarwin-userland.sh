@@ -231,7 +231,7 @@ for entry in "${ATTRS[@]}"; do
         "$NIX" build --no-link "${NIX_OPTS[@]}" --print-out-paths \
             "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1
     ); then
-        if grep -Eqi 'HTTP error (408|429|5[0-9][0-9])' "$NIX_ERROR"; then
+        if grep -Eqi 'HTTP error (408|429|5[0-9][0-9])|unable to download .*Timeout was reached' "$NIX_ERROR"; then
             echo "fetch-puredarwin-userland.sh: binary cache temporarily unavailable while fetching $attr" >&2
             tail -40 "$NIX_ERROR" >&2
             exit 75

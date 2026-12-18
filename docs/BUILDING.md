@@ -454,9 +454,13 @@ Neither this command nor its staging verifier runs QEMU.
 
 The **Bootable x86_64 ISO** workflow runs on pushes to main and manual
 dispatches. It checks out the pinned XNU submodule, builds the cross-toolchain,
-kernel, kexts and Darwin root filesystem. When the PureDarwin cache is available,
-it runs the complete userland build/stage command above before assembling the
-root image. It then embeds the result in pearBoot, packages a UEFI ISO, and tests
+kernel, kexts and Darwin root filesystem. Both ISO workflows run
+`bash scripts/build-iso-userland.sh` after building the kexts. This fetches
+the pinned runtime, builds and verifies the complete pearOS-bsd app inventory
+and userland, then installs the staged tree over the bootstrap tools on an
+auto-sized root image. A failed fetch, build, verification or install stops
+packaging; neither workflow publishes a bootstrap-only ISO.
+The bootable workflow embeds the result in pearBoot, packages a UEFI ISO, and tests
 the loader payload in QEMU. After a successful test,
 download the `pearos-x86_64-uefi` artifact (ISO and SHA-256 checksum) from the
 Actions run. The lightweight CI workflow separately checks ISO packaging with

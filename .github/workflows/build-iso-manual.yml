@@ -113,48 +113,6 @@ jobs:
             extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
             trusted-users = root runner
 
-      - name: Fetch pinned PureDarwin runtime
-        id: userland
-        run: |
-          set -euo pipefail
-          use_bootstrap_userland() {
-            echo "::warning title=PureDarwin cache unavailable::$1"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          }
-          if ./scripts/fetch-puredarwin-userland.sh --check-cache; then
-            :
-          else
-            status=$?
-            if [ "$status" -ne 75 ]; then
-              exit "$status"
-            fi
-            use_bootstrap_userland "Upstream https://hydra.lab004.dev is unavailable; continuing with the static bootstrap root image."
-            exit 0
-          fi
-          # Pin the full-history flake clone to this repo's gitlink. Nix needs
-          # revCount while evaluating PureDarwin, which a shallow submodule
-          # lacks.
-          PUREDARWIN_REV=$(git rev-parse HEAD:third_party/PureDarwin)
-          git clone --filter=blob:none \
-            https://github.com/PureDarwin/PureDarwin "$RUNNER_TEMP/PureDarwin"
-          git -C "$RUNNER_TEMP/PureDarwin" -c advice.detachedHead=false \
-            checkout --detach "$PUREDARWIN_REV"
-          PUREDARWIN_SHALLOW=$(git -C "$RUNNER_TEMP/PureDarwin" rev-parse --is-shallow-repository)
-          if [ "$PUREDARWIN_SHALLOW" != "false" ]; then
-            echo "PureDarwin flake clone must have full history for Nix revCount" >&2
-            exit 1
-          fi
-          git -C "$RUNNER_TEMP/PureDarwin" submodule update --init --recursive --depth 1
-          if PEAROS_PD_FLAKE="$RUNNER_TEMP/PureDarwin" ./scripts/fetch-puredarwin-userland.sh; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            status=$?
-            if [ "$status" -ne 75 ]; then
-              exit "$status"
-            fi
-            use_bootstrap_userland "PureDarwin's binary cache failed during artifact download; continuing with the static bootstrap root image."
-          fi
-
       - name: Bootstrap cross-toolchain and build XNU
         run: |
           set -euo pipefail
@@ -168,6 +126,15 @@ jobs:
             exit 1
           }
 
+      - name: Build kexts and stage the complete pearOS-bsd userland and apps
+        env:
+          PEAROS_DEJAVU_LICENSE: ${{ steps.font_licenses.outputs.dejavu }}
+          PEAROS_INTER_LICENSE: ${{ steps.font_licenses.outputs.inter }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
+          PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland bash scripts/build-iso-userland.sh
+
       - name: Upload kernel and graphics build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -177,6 +144,8 @@ jobs:
             /tmp/pear-toolchain.log
             /tmp/pear-fakeroot.log
             /tmp/pear-xnu.log
+            /tmp/pear-kexts.log
+            /tmp/pearos-userland
             build/darwin/onyx2d-source/build.log
             build/darwin/coregraphics-source/build.log
             build/darwin/.obj/desktop-frameworks/build.log
@@ -184,39 +153,6 @@ jobs:
             build/darwin/.obj/desktop-apps/build.log
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: Build kexts and stage the Darwin root filesystem
-        run: |
-          set -euo pipefail
-          ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
-          ./scripts/build-userland.sh
-          ./scripts/build-rootfs.sh --force
-          ./scripts/build-launchd.sh --force
-          ./scripts/build-pearos-daemons.sh --force
-          ./scripts/build-pearframebuffer-client.sh --force
-          if [ "${{ steps.userland.outputs.available }}" = "true" ]; then
-            ./scripts/build-windowserver.sh --force
-            SDK_ROOT=$(nix build --no-link --print-out-paths \
-              "$RUNNER_TEMP/PureDarwin#legacyPackages.x86_64-linux.toolchain.apple-sdk" | tail -1)
-            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
-              PEAROS_BUILD_ONYX2D_FROM_SOURCE=1 \
-              PEAROS_BUILD_COREGRAPHICS_FROM_SOURCE=1 \
-              ./scripts/build-desktop-frameworks.sh
-            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
-              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
-              ./scripts/build-desktop-dependencies.sh
-            PEAROS_DARWIN_SDK="$SDK_ROOT/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" \
-              PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
-              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
-              ./scripts/build-desktop-apps.sh
-            PEAROS_ONYX2D_ROOT="$PWD/build/darwin/onyx2d-source" \
-              PEAROS_COREGRAPHICS_ROOT="$PWD/build/darwin/coregraphics-source" \
-              PEAROS_DEJAVU_LICENSE="${{ steps.font_licenses.outputs.dejavu }}" \
-              PEAROS_INTER_LICENSE="${{ steps.font_licenses.outputs.inter }}" \
-              ./scripts/stage-darwin-userland.sh
-          else
-            echo "::notice title=Bootstrap root image::Skipping the Darwin userland and WindowServer stages; the ISO carries the static bootstrap shell."
-          fi
 
       - name: Build the real loader and package the ISO
         run: |
