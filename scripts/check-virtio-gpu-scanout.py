@@ -84,6 +84,35 @@ def desktop_wallpaper_colors(width, height, pixels):
     return len(colors)
 
 
+def console_window_visible(width, height, pixels):
+    """Recognize Console's rendered source sidebar and message canvas.
+
+    Console can visibly order its window before its launch callback returns, so
+    a log emitted after makeKeyAndOrderFront is not a reliable readiness signal.
+    Sample the stable dark sidebar rows and message-pane background instead;
+    other windows in this regression sequence do not have this two-pane
+    signature.
+    """
+    if width < 1024 or height < 768:
+        return False
+
+    sidebar_rows = 0
+    for y in range(96, 590, 2):
+        for x in range(145, min(340, width), 2):
+            r, g, b = pixel(pixels, width, x, y)
+            if 36 <= r <= 40 and abs(r - g) <= 1 and abs(r - b) <= 1:
+                sidebar_rows += 1
+
+    message_canvas = 0
+    for y in range(170, min(590, height), 2):
+        for x in range(350, width, 2):
+            r, g, b = pixel(pixels, width, x, y)
+            if abs(r - 23) <= 2 and abs(g - 24) <= 2 and abs(b - 25) <= 2:
+                message_canvas += 1
+
+    return sidebar_rows >= 1500 and message_canvas >= 30000
+
+
 def find_terminal_text(width, height, pixels, search=None):
     """Locate the second line (`hhhhhhhh`) of `echo hhhhhhhh` in Terminal.
 
@@ -247,6 +276,7 @@ def main():
     appkit_state = None
     appkit_layer = False
     desktop_wallpaper = False
+    console_window = False
     desktop_icons = None
     args = sys.argv[1:]
     calculator = "--calculator" in args
@@ -299,6 +329,9 @@ def main():
     if "--desktop-wallpaper" in args:
         desktop_wallpaper = True
         args.remove("--desktop-wallpaper")
+    if "--console-window" in args:
+        console_window = True
+        args.remove("--console-window")
     if "--desktop-icons" in args:
         index = args.index("--desktop-icons")
         if len(args) < index + 6:
@@ -307,12 +340,15 @@ def main():
         del args[index:index + 6]
     if len(args) != 2:
         sys.exit("usage: check-virtio-gpu-scanout.py [--min-lit N] "
-                 "[--pearfb-marker] [--window-swatch] "
-                 "[--appkit-green|--appkit-blue] [--appkit-layer] "
-                      "[--desktop-wallpaper] [--terminal-text] [--desktop-icons FX FY TX TY SIZE] "
-                      "QMP-PORT SCREENSHOT")
+                       "[--pearfb-marker] [--window-swatch] "
+                       "[--appkit-green|--appkit-blue] [--appkit-layer] "
+                       "[--desktop-wallpaper] [--console-window] [--terminal-text] "
+                       "[--desktop-icons FX FY TX TY SIZE] "
+                       "QMP-PORT SCREENSHOT")
     port, path = int(args[0]), args[1]
-    deadline = time.monotonic() + (60 if terminal else 15 if desktop_wallpaper or appkit_state else 0)
+    deadline = time.monotonic() + (
+        60 if terminal else 15
+        if desktop_wallpaper or appkit_state or console_window else 0)
     while True:
         qmp_dump(port, path)
         width, height, pixels = parse_ppm(path)
@@ -357,6 +393,10 @@ def main():
         if desktop_icon_specs:
             ready = ready and all(icon_spec_present(
                 width, height, pixels, spec) for spec in desktop_icon_specs)
+        console_ready = True
+        if console_window:
+            console_ready = console_window_visible(width, height, pixels)
+            ready = ready and console_ready
         if ready:
             break
         if time.monotonic() >= deadline:
@@ -365,6 +405,8 @@ def main():
 
     if calculator and not ready:
         sys.exit(f"FAIL: Calculator operator column did not render in {path}")
+    if console_window and not console_ready:
+        sys.exit(f"FAIL: Console source sidebar and message pane did not render in {path}")
     if terminal:
         if not ready:
             sys.exit(f"FAIL: missing upright Terminal output in {path}")
@@ -452,6 +494,8 @@ def main():
                 sys.exit(f"kernel console marker remains over the desktop at "
                          f"{x},{y}")
         print(f"PASS: upstream Dock wallpaper is visible ({sampled_colors} sampled colors)")
+    if console_window:
+        print("PASS: Console source sidebar and message pane are visible in GPU scanout")
     if desktop_icons:
         if finder_blue < 64:
             sys.exit(f"Finder Dock icon artwork is not visible ({finder_blue} blue pixels)")

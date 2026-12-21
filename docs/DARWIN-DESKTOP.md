@@ -151,8 +151,10 @@ restores that same window from the tile. It launches Calculator and reactivates
 Finder, then starts TextEdit, Activity Monitor, Console and Script Editor from
 their pinned Dock tiles. Each app must check in with LaunchServices, appear as
 running in the Dock, and remain free of selector errors or crashes; Console
-must additionally report its window visible after ordering it. A scanout capture
-is saved for each. Finder navigation also captures populated
+must additionally render both its source sidebar and message pane in the GPU
+scanout. This checks the visible window directly instead of depending on a
+post-order diagnostic log, which can be delayed while AppKit finishes ordering.
+A scanout capture is saved for each. Finder navigation also captures populated
 `/Applications` and `/Applications/pearOS` folders. The initial screenshot
 checks the artwork of every default pinned app.
 It checks the application menus and clock, then waits for upright shell output

@@ -1025,26 +1025,19 @@ PY
             exit 1
         fi
         wait_for_dock_running "$app_name" "$app_path"
+        console_window_check=()
         if [ "$app_name" = Console ]; then
-            for _ in $(seq 1 $((TIMEOUT * 10))); do
-                check_desktop_failure "waiting for the Console window"
-                if grep -aFq "console: window ready visible=1" "$LOG"; then
-                    break
-                fi
-                sleep 0.1
-            done
-            if ! grep -aFq "console: window ready visible=1" "$LOG"; then
-                echo "FAIL: Console did not order a visible window after LaunchServices check-in" >&2
-                tail -100 "$LOG" >&2
-                exit 1
-            fi
+            # Verify actual scanout; the window can be visible while its
+            # makeKeyAndOrderFront call is still completing in AppKit.
+            console_window_check=(--console-window)
         fi
         python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --desktop-wallpaper \
+            "${console_window_check[@]}" \
             "$GPU_QMP_PORT" \
             "$(realpath -m "${DESKTOP_SCREENSHOT%.*}-${app_key}.ppm")"
         check_desktop_failure "capturing $app_name"
         if [ "$app_name" = Console ]; then
-            echo "PASS: Console launched from Dock, checked in, marked running, and ordered a visible window"
+            echo "PASS: Console launched from Dock, checked in, marked running, and rendered a visible window"
         else
             echo "PASS: $app_name launched from Dock, checked in, and is marked running"
         fi

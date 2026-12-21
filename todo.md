@@ -235,19 +235,23 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       three reported window selectors (`makeKeyWindow`, `setSubtitle:`, and
       `setTitlebarAppearsTransparent:`) were exercised by Finder, Activity
       Monitor, and Calculator startup without unrecognized-selector failures.
-       The latest fresh-ISO QEMU desktop run passed: File-to-Edit replacement
-       and menu toggle with one popup, focused colored traffic lights, Terminal
-       running/minimize/restore without a second launch, Finder readiness and
-       populated-folder navigation, Calculator launch without selector errors
-       or crashes, and TextEdit, Activity Monitor, Console and Script Editor
-       launch/check-in. Console also reported its window visible after ordering.
-       The initial screenshot visibly contains all seven pinned app icons.
+       The latest local fresh-ISO QEMU desktop run passed: File-to-Edit
+       replacement and menu toggle with one popup, focused colored traffic
+       lights, Terminal running/minimize/restore without a second launch, Finder
+       readiness and populated-folder navigation, Calculator launch without
+       selector errors or crashes, and TextEdit, Activity Monitor, Console and
+       Script Editor launch/check-in. Console's Dock running state and visible
+       source sidebar/message pane passed the direct GPU scanout check. The
+       previous full-ISO CI run timed out waiting for a post-order log marker,
+       although its uploaded failure screenshot showed Console rendered; the
+       regression now checks the actual window pixels instead. A local
+       fresh-ISO rerun passes with that assertion; CI rerun is pending. The
+       initial screenshot visibly contains all seven pinned app icons.
        WindowServer/AppKit pixel and input smoke checks passed before opening
        the extra foreground apps. AppKit TextKit runtime smoke and Automator/
        MapKit framework tests also passed. The managed stage and root image
        passed all 315 dependency closures; the patched XPC guest test passed
-       with status 0. A fresh UEFI ISO embeds that root image. GitHub CI remains
-       pending.
+       with status 0. A fresh UEFI ISO embeds that root image.
       The full userland checks for Clang 19's generic bit-count builtins before
       building against PureDarwin libc++.
 - [x] Define the `macdeps` policy: no Apple binaries in the repository; users
@@ -485,10 +489,13 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       menu-bar text and clock, WindowServer drawing, AppKit and QuartzCore.
       The desktop regression asserts exclusive File/Edit switching and
       dismissal, focused traffic lights, minimized-window restoration, Calculator
-      startup, and artwork for all seven pinned icons. The latest fresh-ISO
-      regression passes all six behaviors, including a visible Console window
-      after ordering; WindowServer/AppKit pixel checks run before opening
-      foreground test apps so their scanout assertions remain unobstructed.
+      startup, and artwork for all seven pinned icons. The latest local fresh-ISO
+      regression passes all six behaviors, including Console's two-pane scanout.
+      The previous CI failure screenshot showed Console visible despite its
+      missing post-order log marker; the regression now checks the actual
+      scanout. CI rerun is pending. WindowServer/AppKit pixel checks run before
+      opening foreground test apps so their scanout assertions remain
+      unobstructed.
 - [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
       session. The fresh-ISO local desktop regression separately verifies Dock
       startup/crash assertions and pinned launches for TextEdit, Activity
