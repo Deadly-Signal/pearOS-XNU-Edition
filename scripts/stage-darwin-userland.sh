@@ -20,9 +20,9 @@
 #   /Library/pearOS/Wallpapers/default.png  the bundled desktop wallpaper
 #
 # The binaries are NOT built here and are NOT part of the repository: they are
-# substituted from https://hydra.lab004.dev (PureDarwin's Nix binary cache, the
-# same artifacts its release images use), so no 60 GB Nix build is needed and no
-# Apple binary is redistributed. Fetch them first with
+# substituted from the signed PureDarwin OSS mirror, with Hydra as a fallback,
+# so no 60 GB Nix build is needed and no Apple binary is redistributed. Fetch
+# them first with
 # scripts/fetch-puredarwin-userland.sh, which writes the store paths this reads.
 #
 # Usage:

@@ -109,8 +109,8 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-            extra-substituters = https://hydra.lab004.dev
-            extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
+            extra-substituters = https://cdn.rx580iloveyou.qzz.io/nix-cache https://cache.nixos.org https://hydra.lab004.dev
+            extra-trusted-public-keys = pearos-pd-cache-1:VM2wEp0427TWzNDgN2RsSln+kByNkUnk2oeFW4o+EWk= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
             trusted-users = root runner
 
       - name: Bootstrap cross-toolchain and build XNU

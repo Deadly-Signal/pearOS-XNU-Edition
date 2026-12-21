@@ -414,8 +414,9 @@ verify and stage the result without booting an image:
 ./scripts/build-pearos-userland.sh
 ```
 
-The script resolves or fetches the PureDarwin package manifest from its pinned
-Hydra cache, building only outputs not available there. It then builds the
+The script resolves or fetches the PureDarwin package manifest from the signed
+OSS cache mirror first, then the official Nix and PureDarwin Hydra caches,
+building only outputs not available there. It then builds the
 bootstrap tools, pearOS daemons, display stack, frameworks, services and
 upstream app inventory in dependency order, verifies x86_64 Mach-O symbols and
 entry points, stages the deployable tree, verifies the staged binaries, and

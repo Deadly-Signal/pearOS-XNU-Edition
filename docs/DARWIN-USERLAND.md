@@ -6,9 +6,11 @@ applications on top of dyld, libSystem, and pearOS's own `launchd`.
 ## Build and stage
 
 The unified entry point uses PureDarwin's pinned binary-cache outputs for
-runtime dependencies when available; Nix builds only cache misses. It then
-builds the checked-out pearOS-bsd applications, daemons, services, display
-stack, and frameworks in dependency order. It verifies symbols, executable
+runtime dependencies when available; Nix prefers the signed OSS mirror by its
+lower cache priority, with `cache.nixos.org` and PureDarwin Hydra as fallbacks.
+Nix builds only cache misses. It then builds the checked-out pearOS-bsd
+applications, daemons, services, display stack, and frameworks in dependency
+order. It verifies symbols, executable
 entry points, architectures, and staged Mach-O load-command closure; it does
 not build an ISO or launch QEMU:
 
@@ -55,6 +57,50 @@ binaries are downloaded or redistributed.
 garbage-collection root under `build/darwin-pd/nix-roots/`; the text manifest
 alone is not visible to Nix's collector. Keep these generated roots while the
 manifest is in use.
+
+## Signed PureDarwin cache mirror
+
+The preferred cache is `https://cdn.rx580iloveyou.qzz.io/nix-cache`. It is a
+normal Nix binary cache with `Priority: 10`; the public signing key is tracked
+at `scripts/lib/puredarwin-cache-public-key`. The private key must stay outside
+the repository. The full PureDarwin package set, the downstream-patched
+libSystem, and their store closures are published only to an explicitly scoped
+OSS prefix:
+
+```sh
+PEAROS_PD_CACHE_OSS_URL=oss://my-custom-iso-storage/nix-cache/ \
+  ./scripts/publish-puredarwin-cache.sh
+```
+
+The publisher requires the configured `ossutil` and a local Nix signing key at
+`${XDG_CONFIG_HOME:-$HOME/.config}/nix/pearos-pd-cache.sec` (override with
+`PEAROS_PD_CACHE_SIGNING_KEY`). Generate a key pair with
+`nix-store --generate-binary-cache-key pearos-pd-cache-1 <secret-file> <public-file>`;
+keep the secret file private and commit only the public key. The script stages
+the signed closure outside the repository, checks that each `.narinfo` carries
+the mirror signature, uploads only to the scoped prefix without deleting OSS
+objects or changing their ACLs, and gives immutable NAR objects a long cache TTL.
+
+With a multi-user Nix daemon, only trusted users can add a cache and its key
+from a client command. A system administrator should append these settings to
+the daemon's `nix.conf` (preserving existing keys) and restart the daemon:
+
+```ini
+trusted-substituters = https://cdn.rx580iloveyou.qzz.io/nix-cache
+extra-trusted-public-keys = pearos-pd-cache-1:VM2wEp0427TWzNDgN2RsSln+kByNkUnk2oeFW4o+EWk= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
+```
+
+`nix store info` reports `Trusted: 0` when the current client cannot supply
+additional daemon settings. Single-user Nix needs no daemon trust change; the
+ISO workflows already mark their runner as trusted.
+
+The CDN hostname already serves the OSS bucket. To enable edge caching, add a
+Cloudflare Cache Rule matching hostname `cdn.rx580iloveyou.qzz.io` and path
+`/nix-cache/*`. Set **Cache eligibility** to **Eligible for cache** (this is the
+cache-everything behavior, but scoped to the cache prefix) and set **Edge TTL**
+to respect the origin `Cache-Control` header. Do not enable it for the whole
+hostname; `nix-cache-info` is short-lived and the signed store objects are
+immutable.
 The app builder uses the pearOS SDK's provenance-tracked public Apple CUPS
 headers. Add Printer links to PureDarwin's open `libcups` runtime; the SDK
 headers do not add a CUPS daemon to the image.

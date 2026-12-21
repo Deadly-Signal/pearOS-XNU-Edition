@@ -207,10 +207,11 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       The manifest framework audit reports missing Mach-O providers before app
       compilation; presence does not establish symbol or behavioral support.
       PureDarwin source rebuilds for IOSurface, OpenGL, GLU, the virgl shim and
-      LLVM passed. PureDarwin's signed Hydra cache is now the default for the
-      complete pearOS-bsd build; the scheduled/manual userland workflow uses
-      those prebuilt outputs and offers a separate opt-in full PureDarwin source
-      rebuild. A cache dry-run for the pinned PureDarwin revision found only
+      LLVM passed. PureDarwin's signed OSS cache mirror is now the preferred
+      source for the complete pearOS-bsd build, with `cache.nixos.org` and Hydra
+      as fallbacks; the scheduled/manual userland workflow uses those prebuilt
+      outputs and offers a separate opt-in full PureDarwin source rebuild. A
+      cache dry-run for the pinned PureDarwin revision found only
       eight uncached derivations among the manifest targets. A local fallback
       build recovered the hash-invalid Swift toolchain substitute. External
       staged symbol and load-closure verification now passes for 315 binaries,

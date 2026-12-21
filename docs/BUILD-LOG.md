@@ -802,11 +802,13 @@ released the BAR claim once config space showed the slot empty. A third
 insertion reused the same BAR address. The same SCI route then acknowledged a
 power-button event.
 
-`scripts/fetch-puredarwin-userland.sh --check-cache` probes the upstream
-binary cache with a bounded timeout. If `hydra.lab004.dev` is down, the
-bootable-ISO workflow warns, continues with the static bootstrap root image,
-and runs the AML test against that image; it no longer waits indefinitely in
-Nix substitution and still publishes a bootable ISO.
+`scripts/fetch-puredarwin-userland.sh --check-cache` probes the signed OSS
+mirror first and PureDarwin Hydra second, each with a bounded timeout. This
+checks cache metadata only; an individual NAR transfer can still fail later.
+The bootable-ISO userland fetch retries a transient transfer once and then
+stops before packaging if the cache is still unavailable. The signed OSS mirror
+now carries the complete pinned PureDarwin closure, and the ISO workflows
+explicitly trust its key and the official Nix cache key.
 
 The full VirtIO boot reproduced PID 1's EIO in ext4 name lookup: a valid
 regular-file inode mode was rejected. Disassembly showed the kext's

@@ -9,8 +9,28 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/nix-toolchain.sh"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/puredarwin-nix-cache.sh"
+
+configure_nix_user_cache() {
+    local config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+    local config_file=$config_home/nix/nix.conf
+    # Single-user Nix reads this directly. A multi-user daemon also needs the
+    # mirror added to its trusted-substituters and trusted-public-keys settings.
+    mkdir -p "$config_home/nix"
+    touch "$config_file"
+    for setting in \
+        "experimental-features = nix-command flakes" \
+        "extra-substituters = $PD_NIX_CACHE_SUBSTITUTERS" \
+        "extra-trusted-public-keys = $PD_NIX_CACHE_TRUSTED_KEYS"; do
+        if ! grep -Fqx "$setting" "$config_file"; then
+            printf '%s\n' "$setting" >> "$config_file"
+        fi
+    done
+}
 
 if NIX=$(find_supported_nix); then
+    configure_nix_user_cache
     echo "setup-nix.sh: supported Nix $(nix_version "$NIX") is available: $NIX"
     exit 0
 fi
@@ -51,18 +71,7 @@ if ! nix_is_supported "$(nix_version "$NIX")"; then
     exit 1
 fi
 
-CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
-mkdir -p "$CONFIG_HOME/nix"
-NIX_CONFIG_FILE=$CONFIG_HOME/nix/nix.conf
-touch "$NIX_CONFIG_FILE"
-for setting in \
-    "experimental-features = nix-command flakes" \
-    "extra-substituters = https://hydra.lab004.dev" \
-    "extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M="; do
-    if ! grep -Fqx "$setting" "$NIX_CONFIG_FILE"; then
-        printf '%s\n' "$setting" >> "$NIX_CONFIG_FILE"
-    fi
-done
+configure_nix_user_cache
 
 echo "setup-nix.sh: using $("$NIX" --version)"
 echo "setup-nix.sh: Nix CLI is $NIX"

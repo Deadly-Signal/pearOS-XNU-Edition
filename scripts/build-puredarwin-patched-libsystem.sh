@@ -24,6 +24,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/puredarwin-nix-cache.sh"
 FLAKE=${PEAROS_PD_FLAKE:-$ROOT/third_party/PureDarwin}
 OUT=${PEAROS_PD_OUT:-$ROOT/build/darwin-pd}
 PATCHES=(
@@ -104,6 +106,7 @@ done
 echo "==> Building patched PureDarwin libSystem from $REV" >&2
 PATCHED=$("$NIX" build --no-link --print-out-paths \
     --extra-experimental-features 'nix-command flakes' \
+    "${PD_NIX_CACHE_NIX_OPTS[@]}" \
     "$WORKTREE#pd.x86_64.libSystem" | tail -1)
 if [ -z "$PATCHED" ] || [ ! -f "$PATCHED/usr/lib/system/libxpc.dylib" ]; then
     echo "build-puredarwin-patched-libsystem.sh: patched libSystem output is incomplete" >&2

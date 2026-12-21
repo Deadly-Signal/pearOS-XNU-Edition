@@ -17,7 +17,8 @@
 #   LD64_LLD                Mach-O linker (resolved from PATH or /nix/store)
 #   PEAROS_BUILD_LOG_DIR    long-running build logs (default: $TMPDIR/pearos-userland)
 #
-# The normal path uses pinned Hydra outputs when available and builds cache
+# The normal path prefers pinned PureDarwin outputs from the signed OSS mirror,
+# falls back to the official Nix and PureDarwin Hydra caches, then builds cache
 # misses plus pearOS-bsd sources locally. --from-source is an opt-in, expensive
 # check that rebuilds every PureDarwin target in puredarwin-source-targets.list.
 
@@ -36,7 +37,8 @@ PD_FLAKE_GIT=
 PD_CACHE_WORKTREE_ROOT=
 PD_CACHE_WORKTREE=
 PD_REQUIRED_VARS=(
-    PD_LIBSYSTEM PD_LIBSYSTEM_LINK PD_LIBOBJC PD_LIBCXX PD_LIBCXXABI
+    PD_LIBSYSTEM PD_LIBSYSTEM_UPSTREAM PD_LIBSYSTEM_LINK PD_LIBOBJC
+    PD_LIBCXX PD_LIBCXXABI
     PD_BASH PD_ZSH PD_TOYBOX PD_COREF PD_FOUNDATION PD_ICU PD_ONYX2D
     PD_CORETEXT PD_COREGRAPHICS PD_FREETYPE PD_LIBPNG PD_LIBJPEG PD_ZLIB
     PD_LIBZ_DYLIB PD_LIBICONV PD_FONTCONFIG PD_EXPAT PD_MESA PD_LLVM \
@@ -184,6 +186,10 @@ NIX=$(find_supported_nix) || {
     echo "build-pearos-userland.sh: Nix >= 2.27 using /nix/store is required" >&2
     exit 1
 }
+# All PureDarwin Nix operations prefer the signed OSS mirror and retain the
+# official and upstream caches as fallbacks.
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/puredarwin-nix-cache.sh"
 
 if [ -z "${PEAROS_DARWIN_SDK:-}" ]; then
     sdk_log=$LOG_DIR/puredarwin-sdk.log
@@ -193,6 +199,7 @@ if [ -z "${PEAROS_DARWIN_SDK:-}" ]; then
     if ! sdk_root=$(
         "$NIX" build --no-link --print-out-paths \
             --extra-experimental-features 'nix-command flakes' \
+            "${PD_NIX_CACHE_NIX_OPTS[@]}" \
             "$PD_FLAKE#legacyPackages.x86_64-linux.toolchain.apple-sdk-xcode" \
             2>"$sdk_log" | tail -1
     ); then
@@ -237,6 +244,7 @@ if [ "$FROM_SOURCE" = 1 ]; then
         # substituter returns a corrupt or unavailable output.
         run_step "puredarwin-reference-$safe_name" "$NIX" build -L --fallback --no-link \
             --extra-experimental-features 'nix-command flakes' \
+            "${PD_NIX_CACHE_NIX_OPTS[@]}" \
             "$PD_FLAKE#$attr"
     done < "$SOURCE_TARGETS"
     while IFS= read -r attr || [ -n "$attr" ]; do
@@ -244,6 +252,7 @@ if [ "$FROM_SOURCE" = 1 ]; then
         safe_name=${attr##*.}
         run_step "puredarwin-source-$safe_name" "$NIX" build -L --rebuild --fallback --no-link \
             --extra-experimental-features 'nix-command flakes' \
+            "${PD_NIX_CACHE_NIX_OPTS[@]}" \
             "$PD_FLAKE#$attr"
     done < "$SOURCE_TARGETS"
 fi

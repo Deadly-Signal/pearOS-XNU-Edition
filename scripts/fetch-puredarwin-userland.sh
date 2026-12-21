@@ -18,20 +18,25 @@
 #   scripts/fetch-puredarwin-userland.sh [--force]
 #   scripts/fetch-puredarwin-userland.sh --check-cache
 #
-# Cancel with the shell's EX_TEMPFAIL status (75) when the upstream cache is
-# unreachable, so CI can continue with the bootstrap root image.
+# Return the shell's EX_TEMPFAIL status (75) for cache transport failures so
+# callers can retry without confusing them with flake or build configuration
+# errors.
 #
 # Environment:
 #   PEAROS_PD_FLAKE   PureDarwin checkout (default: third_party/PureDarwin)
 #   PEAROS_PD_OUT     where to write store-paths.env (default: build/darwin-pd)
-#   PEAROS_PD_CACHE   binary cache URL (default: https://hydra.lab004.dev)
+#   PEAROS_PD_CACHE          preferred binary cache URL
+#   PEAROS_PD_UPSTREAM_CACHE PureDarwin Hydra fallback URL
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/puredarwin-nix-cache.sh"
 FLAKE=${PEAROS_PD_FLAKE:-$ROOT/third_party/PureDarwin}
 OUT=${PEAROS_PD_OUT:-$ROOT/build/darwin-pd}
-CACHE_URL=${PEAROS_PD_CACHE:-https://hydra.lab004.dev}
+CACHE_URL=$PEAROS_PD_CACHE
+FALLBACK_CACHE_URL=$PEAROS_PD_UPSTREAM_CACHE
 FORCE=0
 CHECK_CACHE=0
 
@@ -44,26 +49,42 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Probe the narinfo endpoint with a hard timeout before asking Nix to resolve
-# the flake. Nix's own file transfer retries can otherwise spend many minutes
+# Probe each cache endpoint with a hard timeout before asking Nix to resolve the
+# flake. Nix's own file transfer retries can otherwise spend many minutes
 # behind a stalled proxy or an upstream HTTP 5xx.
-check_cache() {
-    local body status attempt
+probe_cache() {
+    local url=$1 body status attempt
     body=$(mktemp "${TMPDIR:-/tmp}/pear-cache.XXXXXX")
     status=000
     for attempt in 1 2; do
         status=$(curl -sS --connect-timeout 5 --max-time 15 -o "$body" \
-            -w '%{http_code}' "$CACHE_URL/nix-cache-info" 2>/dev/null) || status=000
-        if [ "$status" = 200 ] && grep -q '^StoreDir:' "$body"; then
+            -w '%{http_code}' "$url/nix-cache-info" 2>/dev/null) || status=000
+        if [ "$status" = 200 ] && rg -q '^StoreDir:' "$body"; then
             rm -f "$body"
             return 0
         fi
         [ "$attempt" = 1 ] && sleep 2
     done
     rm -f "$body"
+    CACHE_PROBE_STATUS=$status
+    return 1
+}
+
+check_cache() {
+    local url
+    for url in "$CACHE_URL" "$FALLBACK_CACHE_URL"; do
+        [ -n "$url" ] || continue
+        if probe_cache "$url"; then
+            if [ "$url" != "$CACHE_URL" ]; then
+                echo "fetch-puredarwin-userland.sh: preferred mirror unavailable; using $url" >&2
+            fi
+            return 0
+        fi
+        echo "fetch-puredarwin-userland.sh: cache unavailable: $url/nix-cache-info (HTTP ${CACHE_PROBE_STATUS:-unknown})" >&2
+    done
     echo "fetch-puredarwin-userland.sh: PureDarwin binary cache unavailable" >&2
-    echo "  $CACHE_URL/nix-cache-info returned HTTP $status" >&2
-    echo "  This is an upstream outage; retry later or set PEAROS_USERLAND_TARBALL." >&2
+    echo "  Tried the preferred mirror and PureDarwin Hydra." >&2
+    echo "  This is a cache outage; retry later or set PEAROS_USERLAND_TARBALL." >&2
     return 75
 }
 
@@ -80,7 +101,8 @@ ENVFILE=$OUT/store-paths.env
 # Keep this list aligned with the package manifest below. Reusing an older
 # manifest after a target is added would silently omit that dependency.
 REQUIRED_VARS=(
-    PD_LIBSYSTEM PD_LIBOBJC PD_LIBCXX PD_LIBCXXABI PD_BASH PD_ZSH PD_TOYBOX
+    PD_LIBSYSTEM PD_LIBSYSTEM_UPSTREAM PD_LIBOBJC PD_LIBCXX PD_LIBCXXABI
+    PD_BASH PD_ZSH PD_TOYBOX
     PD_COREF PD_FOUNDATION PD_ICU PD_ONYX2D PD_LIBSYSTEM_LINK PD_CORETEXT
     PD_COREGRAPHICS PD_FREETYPE PD_LIBPNG PD_LIBJPEG PD_ZLIB PD_LIBZ_DYLIB
     PD_LIBICONV PD_FONTCONFIG PD_EXPAT PD_MESA PD_LLVM PD_VIRGL_SHIM \
@@ -217,15 +239,16 @@ ATTRS=(
 )
 
 echo "==> substituting from the PureDarwin binary cache"
+echo "    preferred cache: $CACHE_URL"
+echo "    fallback cache:  $FALLBACK_CACHE_URL"
 echo "    (downloads only: these are prebuilt x86_64 Mach-O binaries)"
 
-# --option on the command line works for an untrusted user, unlike a substituter
-# in nix.conf, which Nix ignores unless the user is trusted. Only the PureDarwin
-# cache and the standard Nix cache are both explicitly named.
+# Append the signed mirror, official Nix cache, and PureDarwin Hydra without
+# overriding system defaults. The mirror's lower cache priority makes it the
+# first source for matching PureDarwin paths.
 NIX_OPTS=(
     --extra-experimental-features 'nix-command flakes'
-    --option substituters 'https://cache.nixos.org https://hydra.lab004.dev'
-    --option trusted-public-keys 'hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M='
+    "${PD_NIX_CACHE_NIX_OPTS[@]}"
     --option connect-timeout 10
     --option stalled-download-timeout 60
     --option filetransfer-retry-attempts 3
@@ -236,6 +259,7 @@ TMPFILE=$(mktemp "$OUT/.store-paths.XXXXXX")
 trap 'rm -f "$TMPFILE"' EXIT
 NIX_ERROR=$(mktemp "${TMPDIR:-/tmp}/pear-nix.XXXXXX")
 trap 'rm -f "$TMPFILE" "$NIX_ERROR"' EXIT
+UPSTREAM_LIBSYSTEM=
 for entry in "${ATTRS[@]}"; do
     attr=${entry%%:*}
     var=${entry#*:}
@@ -246,7 +270,7 @@ for entry in "${ATTRS[@]}"; do
         "$NIX" build --no-link "${NIX_OPTS[@]}" --print-out-paths \
             "$FLAKE#$attr" 2>"$NIX_ERROR" | tail -1
     ); then
-        if grep -Eqi 'HTTP error (408|429|5[0-9][0-9])|unable to download .*Timeout was reached' "$NIX_ERROR"; then
+        if rg -qi 'HTTP error (408|429|5[0-9][0-9])|curl error:|unable to download .*Timeout was reached' "$NIX_ERROR"; then
             echo "fetch-puredarwin-userland.sh: binary cache temporarily unavailable while fetching $attr" >&2
             tail -40 "$NIX_ERROR" >&2
             exit 75
@@ -272,12 +296,19 @@ for entry in "${ATTRS[@]}"; do
         echo "fetch-puredarwin-userland.sh: Nix output is missing from the shared store: $path" >&2
         exit 1
     fi
+    if [ "$var" = PD_LIBSYSTEM ]; then
+        UPSTREAM_LIBSYSTEM=$path
+    fi
     # The store-path manifest is not visible to Nix's garbage collector.
     # Register every active output as a canonical-store GC root so routine
     # nix-collect-garbage runs cannot invalidate this build environment.
     register_nix_root "$var" "$path"
     echo "$var=$path" >> "$TMPFILE"
 done
+if [ -z "$UPSTREAM_LIBSYSTEM" ]; then
+    echo "fetch-puredarwin-userland.sh: upstream libSystem path was not recorded" >&2
+    exit 1
+fi
 # PureDarwin's pinned libnv (src/Libraries/XPC/libnv) aborts on xpc_uuid
 # serialization (nvpair_pack_binary asserted NV_TYPE_BINARY only). Every
 # launchservicesd reply carries the LaunchServices ASN marker UUID, so
@@ -296,8 +327,10 @@ if [ -z "$PATCHED_LIBSYSTEM" ] || [ ! -f "$PATCHED_LIBSYSTEM/usr/lib/system/libx
     exit 1
 fi
 register_nix_root PD_LIBSYSTEM "$PATCHED_LIBSYSTEM"
+register_nix_root PD_LIBSYSTEM_UPSTREAM "$UPSTREAM_LIBSYSTEM"
 SED_TMP=$(mktemp "$OUT/.store-paths.XXXXXX")
 sed "s|^PD_LIBSYSTEM=.*|PD_LIBSYSTEM=$PATCHED_LIBSYSTEM|" "$TMPFILE" > "$SED_TMP"
+printf 'PD_LIBSYSTEM_UPSTREAM=%s\n' "$UPSTREAM_LIBSYSTEM" >> "$SED_TMP"
 mv "$SED_TMP" "$TMPFILE"
 mv "$TMPFILE" "$ENVFILE"
 rm -f "$NIX_ERROR"

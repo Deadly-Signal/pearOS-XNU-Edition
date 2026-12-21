@@ -145,8 +145,8 @@ jobs:
             experimental-features = nix-command flakes
             # PureDarwin's cache: the dependencies (LLVM, migcom, the SDK) are
             # substituted, so this job compiles the components, not the world.
-            extra-substituters = https://hydra.lab004.dev
-            extra-trusted-public-keys = hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
+            extra-substituters = https://cdn.rx580iloveyou.qzz.io/nix-cache https://cache.nixos.org https://hydra.lab004.dev
+            extra-trusted-public-keys = pearos-pd-cache-1:VM2wEp0427TWzNDgN2RsSln+kByNkUnk2oeFW4o+EWk= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= hydra.lab004.dev-1:gPXVaEarmWgIFDuqmpf+9gXetBCC9jxzkZg+CZ8cC+M=
             max-jobs = auto
 
       # Phase 1: bring in every dependency, and the components themselves, so
