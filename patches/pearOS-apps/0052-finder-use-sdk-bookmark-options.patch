@@ -1,0 +1,7 @@
+diff --git a/finder-cocoa/compat/FCAppKit.h b/finder-cocoa/compat/FCAppKit.h
+--- a/finder-cocoa/compat/FCAppKit.h
++++ b/finder-cocoa/compat/FCAppKit.h
+@@ -11 +10,0 @@
+-typedef NS_OPTIONS(NSUInteger, NSURLBookmarkCreationOptions) { NSURLBookmarkCreationSuitableForBookmarkFile = 1UL << 10 };
+@@ -197 +195,0 @@
+-typedef NS_OPTIONS(NSUInteger, NSURLBookmarkResolutionOptions) { NSURLBookmarkResolutionWithoutUI = 1UL << 8 };

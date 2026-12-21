@@ -29,6 +29,7 @@ PACKAGES=(
     build-essential
     clang
     clang-19
+    ccache
     lld
     llvm
     cmake

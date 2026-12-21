@@ -42,9 +42,13 @@ for source in CGAffineTransform.m CGBitmapContext.m CGContext.m CGWindow.m Info.
 done
 for source in "$PD_SRC/CGEvent.m" "$PD_SRC/CGWindowList.m" \
     "$PD_SRC/CGWindowList.h" "$PD_CF_PRIVATE/CFObjCMessage.h" \
+    "$PD_SRC/CGExtras.m" "$PD_SRC/CGColorSpace.m" "$PD_SRC/CGFont.m" \
+    "$PD_SRC/CGFont.h" "$PD_SRC/CGAffineTransform.m" \
+    "$PD_SRC/CGPDFContext.m" \
     "$WS_SRC/src/evrec.c" \
     "$ROOT/src/display/pearos-cgdisplay.c" \
-    "$ROOT/src/display/pearos-cgpath-compat.c"; do
+    "$ROOT/src/display/pearos-cgpath-compat.c" \
+    "$ROOT/src/display/pearos-cgdata-provider.c"; do
     if [ ! -f "$source" ]; then
         echo "build-coregraphics.sh: missing event-tap source $source" >&2
         exit 1
@@ -109,6 +113,19 @@ for patch_file in \
 done
 patch --silent --forward -p1 -d "$WORK/source" \
     < "$ROOT/patches/coregraphics/0019-pearos-socket-event-tap-source.patch"
+# Use PureDarwin's matching implementations after applying the downstream
+# header/backend overlays. These sources extend the same ravynos CoreGraphics
+# base with public color-space, font, geometry, PDF, and desktop helper APIs.
+# The generated mirror is disposable; neither upstream checkout is modified.
+for source in CGColorSpace.m CGFont.m CGAffineTransform.m CGPDFContext.m \
+    CGExtras.m; do
+    cp "$PD_SRC/$source" "$WORK/source/$source"
+done
+cp "$PD_SRC/CGFont.h" "$WORK/source/CGFont.h"
+patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
+    < "$ROOT/patches/coregraphics/0023-puredarwin-cg-extras-declarations.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
+    < "$ROOT/patches/coregraphics/0024-pearos-cgdata-provider-url-declaration.patch"
 
 cp "$WORK/source"/*.h "$WORK/staged/CoreGraphics/"
 ln -sfn "$PD_COREF/include" "$WORK/cf-headers/CoreFoundation"
@@ -156,7 +173,8 @@ echo "==> WindowServer event record decoder"
 objects+=("$WORK/ws-evrec.o")
 
 for source in "$ROOT/src/display/pearos-cgdisplay.c" \
-    "$ROOT/src/display/pearos-cgpath-compat.c"; do
+    "$ROOT/src/display/pearos-cgpath-compat.c" \
+    "$ROOT/src/display/pearos-cgdata-provider.c"; do
     name=${source##*/}
     object=$WORK/${name%.c}.o
     echo "==> pearOS CoreGraphics compatibility $name"
@@ -188,6 +206,23 @@ mkdir -p "$FRAMEWORK/Versions/A/Headers" "$FRAMEWORK/Versions/A/Resources"
         echo "build-coregraphics.sh: failed linking CoreGraphics; see $LOG" >&2
         exit 1
     }
+
+for symbol in _CGDataProviderCreateWithURL _CGGetActiveDisplayList \
+    _CGGetOnlineDisplayList _CGGetDisplaysWithPoint _CGGetDisplaysWithRect \
+    _CGDisplayCopyDisplayMode _CGDisplayCopyAllDisplayModes \
+    _CGDisplaySetDisplayMode _CGDisplayModeGetTypeID \
+    _CGDisplayModeGetWidth _CGDisplayModeGetHeight \
+    _CGDisplayModeGetRefreshRate _CGDisplayModeGetIOFlags \
+    _CGDisplayModeGetIODisplayModeID _CGDisplayModeIsUsableForDesktopGUI \
+    _CGBeginDisplayConfiguration _CGCancelDisplayConfiguration \
+    _CGConfigureDisplayWithDisplayMode _CGCompleteDisplayConfiguration \
+    _CGRestorePermanentDisplayConfiguration; do
+    if ! llvm-nm -g --defined-only "$DYLIB" |
+        awk -v symbol="$symbol" '$NF == symbol { found = 1 } END { exit !found }'; then
+        echo "build-coregraphics.sh: CoreGraphics is missing $symbol" >&2
+        exit 1
+    fi
+done
 
 cp "$WORK/source"/*.h "$FRAMEWORK/Versions/A/Headers/"
 cp "$WORK/source/Info.plist" "$FRAMEWORK/Versions/A/Resources/"

@@ -150,7 +150,8 @@ for package in \
     "${PD_ONYX2D:-}" "${PD_FREETYPE:-}" "${PD_LIBPNG:-}" \
     "${PD_LIBJPEG:-}" "${PD_ZLIB:-}" "${PD_LIBZ_DYLIB:-}" \
     "${PD_LIBICONV:-}" "${PD_FONTCONFIG:-}" "${PD_EXPAT:-}" \
-    "${PD_APP_FRAMEWORKS:-}" "${PD_APPKIT:-}" "${PD_AUDIO_TOOLBOX:-}" \
+    "${PD_APP_FRAMEWORKS:-}" "${PD_APPKIT:-}" "${PD_COREDATA:-}" "${PD_COCOA:-}" \
+    "${PD_AUDIO_TOOLBOX:-}" "${PD_CARBON:-}" \
     "${PD_COREVIDEO:-}" "${PD_IOSURFACE:-}" "${PD_OPENGL_FRAMEWORK:-}" \
     "${PD_SECURITY:-}" "${PD_IOKIT:-}" \
     "${PD_SYSTEM_CONFIGURATION:-}" "${PD_SYMPTOM_REPORTER:-}" \
@@ -200,6 +201,23 @@ install_optional() {
     install -D -m "$mode" "$source" "$DEST$destination"
 }
 
+# The active desktop session in this XNU image runs as root (console shell,
+# Dock, Finder), and /etc/passwd has no separate console user. Upstream job
+# plists mark per-user agents with @USER@; launchd would try to spawn
+# /usr/sbin/chroot -u @USER@ and fail. Resolve @USER@ to root at staging time
+# so LaunchServices, IconServices, WindowManager and the other agents start.
+install_job_plist() {
+    local source=$1 destination=${2#/}
+    if [ "${2#/}" != "$2" ]; then
+        destination=${2#/}
+    elif [ "${2#"$DEST"/}" != "$2" ]; then
+        destination=${2#"$DEST"/}
+    fi
+    install -d -m 0755 "$DEST/$(dirname "$destination")"
+    sed 's|@USER@|root|g' "$source" > "$DEST/$destination"
+    chmod 0644 "$DEST/$destination"
+}
+
 # The source-built CoreGraphics compatibility library exports APIs used by the
 # upstream desktop apps that are absent from PureDarwin's cached binary.
 install_optional "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" \
@@ -218,17 +236,25 @@ while IFS='|' read -r name source plist _; do
     case "$name" in ''|\#*) continue ;; esac
     install_optional "$OUT/$name" "/usr/libexec/pearos/$name"
     if [ -n "$plist" ] && [ -f "$ROOT/third_party/pearOS-d/darwin/$plist" ]; then
-        install -D -m 0644 "$ROOT/third_party/pearOS-d/darwin/$plist" \
-            "$DEST/usr/libexec/pearos/jobs/${plist##*/}"
+        install_job_plist "$ROOT/third_party/pearOS-d/darwin/$plist" \
+            "/usr/libexec/pearos/jobs/${plist##*/}"
     fi
     if [ "$name" = cfprefsd ]; then
-        install -D -m 0644 "$ROOT/scripts/lib/pearos-cfprefsd-agent.plist" \
-            "$DEST/usr/libexec/pearos/jobs/com.apple.cfprefsd.xpc.agent.plist"
+        install_job_plist "$ROOT/scripts/lib/pearos-cfprefsd-agent.plist" \
+            "/usr/libexec/pearos/jobs/com.apple.cfprefsd.xpc.agent.plist"
     fi
 done < "$ROOT/scripts/lib/pearos-daemons.list"
 
 while IFS='|' read -r name repository plist image_path _kind; do
     case "$name" in ''|\#*) continue ;; esac
+    # The upstream IconServices services are NSXPC clients of Apple's
+    # private IconServices.framework, which the open PureDarwin runtime does
+    # not provide. Dock draws bundled PNG/ICNS artwork directly, so skip the
+    # jobs that could only crash-loop waiting for that framework.
+    if [ "$repository" = IconServices ] && [ ! -f "$DEST/System/Library/PrivateFrameworks/IconServices.framework/IconServices" ] &&
+        [ ! -f "$DEST/System/Library/Frameworks/IconServices.framework/IconServices" ]; then
+        continue
+    fi
     install_optional "$OUT/$name" "$image_path"
     if [ -n "$plist" ]; then
         plist_source=$ROOT/third_party/pearOS-$repository/$plist
@@ -236,24 +262,24 @@ while IFS='|' read -r name repository plist image_path _kind; do
             echo "stage-pearos-userland.sh: missing job plist $plist_source" >&2
             exit 1
         fi
-        install -D -m 0644 "$plist_source" \
-            "$DEST/usr/libexec/pearos/jobs/${plist##*/}"
+        install_job_plist "$plist_source" \
+            "/usr/libexec/pearos/jobs/${plist##*/}"
     fi
 done < "$ROOT/scripts/lib/pearos-services.list"
 
 if [ -f "$ROOT/scripts/lib/pearos-topbar.plist" ]; then
-    install -D -m 0644 "$ROOT/scripts/lib/pearos-topbar.plist" \
-        "$DEST/usr/libexec/pearos/jobs/org.pearos.TopBar.plist"
+    install_job_plist "$ROOT/scripts/lib/pearos-topbar.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.TopBar.plist
 fi
 if [ -f "$ROOT/scripts/lib/pearos-notifyd.plist" ]; then
-    install -D -m 0644 "$ROOT/scripts/lib/pearos-notifyd.plist" \
-        "$DEST/usr/libexec/pearos/jobs/com.apple.notifyd.plist"
+    install_job_plist "$ROOT/scripts/lib/pearos-notifyd.plist" \
+        /usr/libexec/pearos/jobs/com.apple.notifyd.plist
 fi
 if [ -f "$ROOT/scripts/lib/pearos-console-shell.plist" ]; then
     # The console job launches bash; the PC navigation bindings keep Delete,
     # Home and End working over the XNU serial console tty.
-    install -D -m 0644 "$ROOT/scripts/lib/pearos-console-shell.plist" \
-        "$DEST/usr/libexec/pearos/jobs/com.apple.console-shell.plist"
+    install_job_plist "$ROOT/scripts/lib/pearos-console-shell.plist" \
+        /usr/libexec/pearos/jobs/com.apple.console-shell.plist
     install -D -m 0644 "$ROOT/scripts/lib/pearos-console-inputrc" \
         "$DEST/etc/inputrc"
 fi
@@ -327,7 +353,15 @@ fi
 if [ -d "$OUT/apps" ]; then
     while IFS= read -r -d '' bundle; do
         relative=${bundle#"$OUT/apps"/}
+        # fd/fdfind prints matching directories with a trailing slash, unlike
+        # find. Normalize before matching special install locations below.
+        relative=${relative%/}
         case "$relative" in
+            ainuim/AinuIM.app)
+                copy_tree "$bundle" \
+                    "$DEST/System/Library/Input Methods/${relative##*/}"
+                continue
+                ;;
             dock-cocoa/Dock.app|finder-cocoa/Finder.app|terminal/Terminal.app)
                 continue
                 ;;
@@ -363,11 +397,21 @@ if [ -d "$OUT/apps" ]; then
     )
 fi
 
+# Keep focused framework regression clients in the guest so the desktop ISO
+# test exercises the same staged dynamic-link environment as real applications.
+for runtime_test in automator-framework-test mapkit-framework-test; do
+    if [ -f "$OUT/tests/$runtime_test" ]; then
+        install -D -m 0755 "$OUT/tests/$runtime_test" \
+            "$DEST/usr/libexec/pearos/$runtime_test"
+    fi
+done
+
 # Walk the actual userland load-command closure and stage only the PureDarwin
 # frameworks and dylibs it requires. This keeps unrelated SDK compatibility
 # frameworks (and their unrelated Swift/media stacks) out of the root image.
 FRAMEWORK_SOURCES=(
-    "${PD_APP_FRAMEWORKS:-}" "${PD_APPKIT:-}" "${PD_AUDIO_TOOLBOX:-}"
+    "${PD_APP_FRAMEWORKS:-}" "${PD_APPKIT:-}" "${PD_COREDATA:-}" "${PD_COCOA:-}" \
+    "${PD_AUDIO_TOOLBOX:-}" "${PD_CARBON:-}"
     "${PD_COREVIDEO:-}" "${PD_IOSURFACE:-}" "${PD_OPENGL_FRAMEWORK:-}"
     "${PD_SYSTEM_CONFIGURATION:-}"
     "${PD_SYMPTOM_REPORTER:-}" "${PD_DISK_ARBITRATION:-}"

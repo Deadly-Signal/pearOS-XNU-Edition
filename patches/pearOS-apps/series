@@ -1,7 +1,18 @@
 # Applied to the private source workspace by build-pearos-apps.sh.
-# 0044 modifies a private SDK copy and is applied separately to that tree.
+# 0044 and 0046 modify a private SDK copy and are applied separately to that tree.
 0040-linux-cross-toolchain.patch
 0041-loginwindow-optional-codesign.patch
 0042-open-sdk-app-compile-fixes.patch
 0043-writable-bsd-build-headers.patch
 0045-fail-on-app-compile-errors.patch
+0047-dock-alea-byte-search.patch
+0048-dock-darwin-client.patch
+0049-finder-browser-layout.patch
+0050-finder-populated-folder-diagnostics.patch
+0051-finder-icon-grid-layout.patch
+0052-finder-use-sdk-bookmark-options.patch
+0053-layout-nsbox-content-view-type.patch
+0054-character-palette-coretext-bridges.patch
+0055-open-sdk-build-repairs.patch
+0056-open-sdk-app-source-repairs.patch
+0057-controlcenter-full-nsevent-header.patch

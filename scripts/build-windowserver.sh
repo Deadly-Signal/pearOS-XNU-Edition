@@ -128,6 +128,7 @@ SOURCES=(
 	"$WS/src/sandbox.c"
 	"$WS/src/vnc.c"
 	"$WS/src/ca_scene.c"
+	"$WS/src/indicator.c"
 	"$OBJ/wsd.c"
 	"$ROOT/src/display/ws_pear_platform_backend.c"
 )

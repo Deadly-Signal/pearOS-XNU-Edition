@@ -73,39 +73,41 @@ walk_tree() {
     fi
 }
 
-: >"$COMMANDS"
-
 # Make parent directories before writing files. Rootfs bootstrap directories
 # may already exist; debugfs reports those mkdirs but continues through the
 # command file, and every staged payload is replaced by the exact build output.
-while IFS= read -r -d '' path; do
-    relative=${path#"$TREE"}
-    relative=${relative%/}
-    [ -n "$relative" ] || continue
-    printf 'mkdir %s\n' "$(debugfs_quote "$relative")" >>"$COMMANDS"
-done < <(walk_tree d | sort -z)
+# Keep one output descriptor open while generating commands; reopening it for
+# every staged entry adds avoidable metadata I/O on large app/framework trees.
+{
+    while IFS= read -r -d '' path; do
+        relative=${path#"$TREE"}
+        relative=${relative%/}
+        [ -n "$relative" ] || continue
+        printf 'mkdir %s\n' "$(debugfs_quote "$relative")"
+    done < <(walk_tree d | sort -z)
 
-while IFS= read -r -d '' path; do
-    relative=${path#"$TREE"}
-    quoted_relative=$(debugfs_quote "$relative")
-    printf 'rm %s\n' "$quoted_relative" >>"$COMMANDS"
-    printf 'symlink %s %s\n' \
-        "$(debugfs_quote "$relative")" \
-        "$(debugfs_quote "$(readlink "$path")")" >>"$COMMANDS"
-done < <(walk_tree l)
+    while IFS= read -r -d '' path; do
+        relative=${path#"$TREE"}
+        quoted_relative=$(debugfs_quote "$relative")
+        printf 'rm %s\n' "$quoted_relative"
+        printf 'symlink %s %s\n' \
+            "$(debugfs_quote "$relative")" \
+            "$(debugfs_quote "$(readlink "$path")")"
+    done < <(walk_tree l)
 
-while IFS= read -r -d '' path; do
-    relative=${path#"$TREE"}
-    mode=0100644
-    if [ -x "$path" ]; then
-        mode=0100755
-    fi
-    quoted_relative=$(debugfs_quote "$relative")
-    printf 'rm %s\n' "$quoted_relative" >>"$COMMANDS"
-    printf 'write %s %s\n' \
-        "$(debugfs_quote "$path")" "$quoted_relative" >>"$COMMANDS"
-    printf 'sif %s mode %s\n' "$quoted_relative" "$mode" >>"$COMMANDS"
-done < <(walk_tree f)
+    while IFS= read -r -d '' path; do
+        relative=${path#"$TREE"}
+        mode=0100644
+        if [ -x "$path" ]; then
+            mode=0100755
+        fi
+        quoted_relative=$(debugfs_quote "$relative")
+        printf 'rm %s\n' "$quoted_relative"
+        printf 'write %s %s\n' \
+            "$(debugfs_quote "$path")" "$quoted_relative"
+        printf 'sif %s mode %s\n' "$quoted_relative" "$mode"
+    done < <(walk_tree f)
+} >"$COMMANDS"
 
 DEBUGFS_LOG=$(mktemp "${TMPDIR:-/tmp}/pearos-userland-image-debugfs.XXXXXX")
 if ! debugfs -w -f "$COMMANDS" "$IMAGE" >"$DEBUGFS_LOG" 2>&1; then

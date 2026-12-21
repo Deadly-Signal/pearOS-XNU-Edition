@@ -1,0 +1,14 @@
+--- a/build-bsd.sh
++++ b/build-bsd.sh
+@@ -28,7 +28,10 @@
+ file "$OUT/lsd" | cut -c1-110
+ # launchservicesd (C + blocks; libxpc, libdispatch and CoreFoundation of the Mac at run time; launchservicesd/compat/lsvd_xpc.h for the xpc declarations)
+ clang $T -isystem "$OUT/ravyn" -std=gnu11 -fblocks -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion -O1 -c "$H/launchservicesd/launchservicesd.c" -o "$OUT/o/launchservicesd.o"
+-$LD $L -framework CoreFoundation -o "$OUT/launchservicesd" "$OUT/o/launchservicesd.o"
++# Bind xpc_copy to the staged libSystem re-export rather than an unscoped
++# dynamic lookup: the upstream link stub does not declare the new provider.
++$LD -syslibroot "$PD_LIBSYSTEM" "$PD_LIBSYSTEM/usr/lib/libSystem.B.dylib" \
++    $L -framework CoreFoundation -o "$OUT/launchservicesd" "$OUT/o/launchservicesd.o"
+ file "$OUT/launchservicesd" | cut -c1-110
+ # settingspanes: the pane registry of System Settings (settings/)
+ for f in SPRegistry settingspanes; do clang $OBJC -c "$H/settings/$f.m" -o "$OUT/o/$f.o"; done

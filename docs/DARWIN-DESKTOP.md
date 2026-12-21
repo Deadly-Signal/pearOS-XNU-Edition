@@ -5,8 +5,10 @@
 The initial desktop session uses the pinned, open pearOS BSD applications:
 Dock, Finder, Terminal and TopBar. The bundled image in `wallpapers/` is staged
 as the desktop picture. Dock is the launchd-managed shell and wallpaper owner;
-Finder provides the desktop process, and Terminal is launched from the Dock.
-TextEdit is intentionally not in the initial app set.
+Finder provides the desktop process. Dock seeds its default pinned apps from
+`scripts/lib/pearos-dock-default.plist`: Terminal, Calculator, TextEdit,
+Activity Monitor, Console and Script Editor, with Finder added automatically.
+Applications missing from disk are skipped when the default layout is seeded.
 
 The apps are built from [`pearOS-bsd/apps`](https://github.com/pearOS-bsd/apps)
 in `third_party/pearOS-apps`, not reimplemented here.
@@ -45,6 +47,11 @@ the matching source-built compatibility library so desktop clients receive its
 additional CoreGraphics APIs. The LaunchServices build also supplies the
 bounded `xpc_copy` implementation needed for independent record snapshots,
 because the pinned open `libxpc` declares but does not export that API.
+When building CoreGraphics from source, `build-onyx2d.sh` pairs it with
+PureDarwin's current `O2Font` interface and FreeType implementation in a
+private generated source tree; the software-renderer overlay removes only the
+unused GLES font-atlas hooks. The pinned third-party source checkouts remain
+unchanged.
 
 For repaint diagnosis, set `OPEN_RENDER_STATS=1` in an AppKit application's
 environment to log its synchronous view-raster and WindowServer-flush times
@@ -100,11 +107,13 @@ git submodule update --init --recursive
 ./scripts/build-pearos-userland.sh
 ```
 
-The builder covers all 48 app directories at the pinned revision (47 build
-targets plus the shared `common` source directory), along with the inventoried
-daemons and system services. Its symbol verifier checks architectures, global
-symbols, executable entry points and declared service exports; the staging
-verifiers check the staged Mach-O files and their runtime load-command closure.
+The builder inventories all 134 top-level app directories at the pinned
+revision: 132 build targets, the shared `common` directory, and Chess. Chess is
+explicitly skipped because its upstream fallback still requires the unavailable
+Apple Metal, MetalKit, SceneKit, and GameKit SDK/runtime stack. The daemons and
+system services have separate recipes. The symbol verifier checks architectures,
+global symbols, executable entry points and declared service exports; staging
+verifiers check Mach-O files and their runtime load-command closure.
 Use `--inventory` to review app recipe coverage or `--from-source` to rebuild
 the PureDarwin dependency manifest before building pearOS.
 
@@ -112,6 +121,12 @@ These scripts keep generated frameworks, apps, and root images under `build/`.
 The AppKit/CoreGraphics/Onyx2D overlays are built from open-source sources,
 not Apple binaries. See [LICENSING.md](LICENSING.md) for third-party notices
 and the no-Apple-binaries policy.
+
+The selected AppKit build links PureDarwin's TextKit 1 layout/storage
+implementation with the matching `NSRangeArray` and CoreText-backed `NSFont`
+selectors. Its AppKit smoke binary checks those runtime selectors and the
+legacy text-container-origin coordinate contract; the ISO QEMU run remains
+necessary to validate guest behavior.
 
 ## QEMU regression and screenshot
 
@@ -126,13 +141,29 @@ PEAROS_ISO=build/pearos-x86_64.iso \
 The test verifies WindowServer/SkyLight drawing and keyboard input, AppKit and
 QuartzCore rendering/input, the Dock and Finder startup, the bundled wallpaper,
 and a real Dock click that launches Terminal and sends keyboard input through
-its PTY. It checks the application menus and clock, then waits for upright
-shell output in the `-terminal.ppm` capture. Nested AppKit views reflect
-their coordinates only when the parent and child have different orientations.
+its PTY. It switches and toggles menu-bar dropdowns, checks focused window
+control colors and dragging, then minimizes Terminal into a Dock tile and
+restores that same window from the tile. It launches Calculator and reactivates
+Finder, then starts TextEdit, Activity Monitor, Console and Script Editor from
+their pinned Dock tiles. Each app must check in with LaunchServices, appear as
+running in the Dock, and remain free of selector errors or crashes; a scanout
+capture is saved for each. Finder navigation also captures populated
+`/Applications` and `/Applications/pearOS` folders. The initial screenshot
+checks the artwork of every default pinned app.
+It checks the application menus and clock, then waits for upright shell output
+in the `-terminal.ppm` capture. Nested AppKit views reflect their coordinates
+only when the parent and child have different orientations.
+The desktop framebuffer-client check requests the active mode without resizing
+the live GUI; the separate non-desktop QEMU test still exercises alternate-mode
+switching, which can otherwise race clients handling display-reconfiguration
+events. The same regression executes the staged Automator workflow-preservation
+and MapKit state tests.
 The test saves a desktop screenshot automatically to
 `build/test-artifacts/desktop-qemu.ppm`; override this with
-`PEAROS_DESKTOP_SCREENSHOT`. CI runs the same regression when the open Darwin
-userland is available and uploads the screenshot and serial logs as artifacts.
+`PEAROS_DESKTOP_SCREENSHOT`. On a desktop assertion failure it also attempts a
+best-effort sibling `*-failure.ppm` capture before stopping QEMU. CI runs the
+same regression when the open Darwin userland is available and uploads the
+screenshots and serial logs as artifacts.
 
 WindowServer's launchd job owns the display only after its first scene is
 presented; the QEMU check confirms that the kernel console marker is gone from
@@ -190,7 +221,7 @@ content, while the final capture verifies the desktop remains visible.
 ## Scope and limits
 
 This is the basic desktop session, not a complete pearOS release.
-Control Center, Spotlight, TextEdit, broad application compatibility, login
+Control Center, Spotlight, broad application compatibility, login
 experience, and physical-hardware validation remain future work. The first
 WindowServer transport is the upstream Darwin stream-socket path, not native
 Mach IPC; PearFramebuffer and PearHID are project-owned adapters, not Apple's

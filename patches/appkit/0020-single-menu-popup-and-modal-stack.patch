@@ -1,0 +1,259 @@
+diff --git a/decompiled/src/OpenMenuBar.m b/decompiled/src/OpenMenuBar.m
+index e01b52a..e088f25 100644
+--- a/decompiled/src/OpenMenuBar.m
++++ b/decompiled/src/OpenMenuBar.m
+@@ -17,6 +17,7 @@
+ 
+ @interface NSWindow (OpenFrame3) - (CGRect)_openFrame; - (void)setBackgroundColor:(NSColor *)color; @end
+ @interface NSApplication (OpenModalDecl) - (NSInteger)runModalForWindow:(NSWindow *)w; - (void)stopModalWithCode:(NSInteger)c; @end
++extern BOOL OpenModalIsWindow(NSWindow *w);
+ @interface NSMenuItem (OpenHidden) - (BOOL)isHidden; @end
+ 
+ 
+@@ -74,21 +75,85 @@ void OpenSendAction(SEL a, id target, id from)
+ - (void)mouseMoved:(NSEvent *)e { NSInteger i = [self _idx:e]; if (i != hot) { hot = i; [self display]; } }
+ - (void)mouseDown:(NSEvent *)e { NSInteger i = [self _idx:e]; if (i >= 0 && [items[i] isEnabled]) [NSApp stopModalWithCode:1000 + i]; }
+ - (void)keyDown:(NSEvent *)e { if ([e keyCode] == 53) [NSApp stopModalWithCode:-1000]; }
+-- (void)_openFocusOut { [NSApp stopModalWithCode:-1000]; }
++- (void)_openFocusOut { NSWindow *w = [self window]; if (w && OpenModalIsWindow(w)) [NSApp stopModalWithCode:-1000]; }
+ @end
+ 
+-/* the item chosen in a menu shown at (x, y): y up, the top left corner of the list; submenus open to the right of their item */
++/* Only one menu-bar dropdown may be on screen at a time.  A popup owns the
++ * single active modal loop; nested submenu lists are not stacked on top of
++ * it.  A click on another bar title stops that loop, the old popup window is
++ * ordered out, and only then does the bar open the replacement. */
++static NSWindow *sActivePopupWindow;
++static NSString *sActivePopupTitle;
++static NSInteger sOpenPopupWindows;
++/* Stop code used when a click on the bar switches to another title (or toggles
++ * the active title closed). */
++enum { OpenPopupSwitchCode = -2000 };
++/* Set by a bar click while a popup is active: which title cell was clicked and
++ * whether the click was on the already open title (toggle it closed). */
++static NSInteger sSwitchCell;
++static BOOL sToggleRequested;
++
++static NSString *PopupTitle(NSMenu *m)
++{
++    NSString *t = [m title];
++    if (![t length]) {
++        for (NSMenuItem *it in [m itemArray]) {
++            if ([[it title] length]) { t = [it title]; break; }
++        }
++    }
++    return t ?: @"";
++}
++
++/* The item chosen in a menu shown at (x, y): y up, the top left corner of the list; a submenu replaces the current window instead of nesting a loop */
+ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+ {
+-    NSMutableArray *vis = [NSMutableArray new]; for (NSMenuItem *it in [m itemArray]) if (![it respondsToSelector:@selector(isHidden)] || ![it isHidden]) [vis addObject:it];
+-    CGFloat W = 120; for (NSMenuItem *it in vis) { CGFloat w = 21 + TxtW([it title] ?: @"", NO) + ([[it keyEquivalent] length] ? 44 : 0) + ([it submenu] ? 20 : 0) + 24; if (w > W) W = w; }
+-    CGFloat H = 10; for (NSMenuItem *it in vis) H += [it isSeparatorItem] ? 11 : 24;
+-    NSWindow *w = [[NSWindow alloc] initWithContentRect:CGRectMake(x, y - H, W, H) styleMask:0 backing:NSBackingStoreBuffered defer:NO];
+-    OpenMenuList *v = [[OpenMenuList alloc] initWithFrame:CGRectMake(0, 0, W, H)]; v->items = vis; v->hot = -1; v->W = W; [w setContentView:v]; [w makeFirstResponder:v];
+-    NSInteger r = [NSApp runModalForWindow:w]; if (r < 1000) return nil;
+-    NSMenuItem *it = vis[r - 1000];
+-    if ([it submenu]) { CGFloat top = 5; for (NSInteger k = 0; k < r - 1000; k++) top += [vis[k] isSeparatorItem] ? 11 : 24; return PopupMenu([it submenu], x + W - 4, y - top + 4); }
+-    return it;
++    NSMenu *current = m;
++    CGFloat px = x, py = y;
++    for (;;) {
++        NSString *title = PopupTitle(current);
++        if (sActivePopupWindow) {
++            /* Never stack a second popup modal window: the bar's title click
++             * handler stops the active popup before asking for the new one. */
++            fprintf(stderr, "open: menu popup rejected title=%s active=%s windows=%ld\n",
++                [title UTF8String] ?: "", [sActivePopupTitle UTF8String] ?: "",
++                (long)sOpenPopupWindows);
++            return nil;
++        }
++        NSMutableArray *vis = [NSMutableArray new]; for (NSMenuItem *it in [current itemArray]) if (![it respondsToSelector:@selector(isHidden)] || ![it isHidden]) [vis addObject:it];
++        CGFloat W = 120; for (NSMenuItem *it in vis) { CGFloat w = 21 + TxtW([it title] ?: @"", NO) + ([[it keyEquivalent] length] ? 44 : 0) + ([it submenu] ? 20 : 0) + 24; if (w > W) W = w; }
++        CGFloat H = 10; for (NSMenuItem *it in vis) H += [it isSeparatorItem] ? 11 : 24;
++        NSWindow *w = [[NSWindow alloc] initWithContentRect:CGRectMake(px, py - H, W, H) styleMask:0 backing:NSBackingStoreBuffered defer:NO];
++        OpenMenuList *v = [[OpenMenuList alloc] initWithFrame:CGRectMake(0, 0, W, H)]; v->items = vis; v->hot = -1; v->W = W; [w setContentView:v]; [w makeFirstResponder:v];
++        sActivePopupWindow = w;
++        sActivePopupTitle = [title copy];
++        sOpenPopupWindows++;
++        fprintf(stderr, "open: menu popup open title=%s windows=%ld\n",
++            [title UTF8String] ?: "", (long)sOpenPopupWindows);
++        NSInteger r = 0;
++        @try {
++            r = [NSApp runModalForWindow:w];		/* orders the window out on every exit path */
++        } @finally {
++            if (sActivePopupWindow == w) { sActivePopupWindow = nil; sActivePopupTitle = nil; }
++            sOpenPopupWindows = sOpenPopupWindows > 0 ? sOpenPopupWindows - 1 : 0;
++        }
++        /* A bar click can stop the modal either with the switch code or
++         * through the window's focus-out handler first; both leave the
++         * requested toggle/switch state set. */
++        BOOL switched = (r == OpenPopupSwitchCode) || sToggleRequested || sSwitchCell > 0;
++        const char *reason = switched ? (sToggleRequested ? "toggle" : (sSwitchCell > 0 ? "switch" : "close"))
++                                      : (r < 1000 ? "dismiss" : "select");
++        fprintf(stderr, "open: menu popup close title=%s windows=%ld reason=%s\n",
++            [title UTF8String] ?: "", (long)sOpenPopupWindows, reason);
++        if (switched || r < 1000) return nil;
++        NSInteger row = r - 1000;
++        if (row < 0 || row >= (NSInteger)[vis count]) return nil;
++        NSMenuItem *it = vis[row];
++        if (![it submenu]) return it;
++        CGFloat top = 5; for (NSInteger k = 0; k < row; k++) top += [vis[k] isSeparatorItem] ? 11 : 24;
++        current = [it submenu];
++        px = px + W - 4;
++        py = py - top + 4;
++    }
+ }
+ 
+ /* ---- the bar: handed to the window server, as AppKit of macOS 26 does ----
+@@ -97,7 +159,16 @@ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+  * "Menubar", puts the pear of pearOS in the logo cell (it takes the ink of whatever is drawn there) and sends the clicks on the bar to this window (docs/development/MENUBAR.md).
+  * The cells as AppKit lays them out (measured on the Mac: research/menubar-wire): the logo cell from 10 to 44, then each title with 11 pt on both sides, the application's name bold. */
+ static NSMenu *sMenu; static NSMutableArray *sRects; static NSWindow *sBarWin; static NSInteger sHot = -1;
++static NSString *sPopupRootTitle;
+ static NSString *TopTitle(NSMenuItem *it) { NSString *t = [it title]; if (![t length] && [it submenu]) t = [[it submenu] title]; return t ?: @""; }
++/* Close the currently open dropdown, if any.  The modal loop unwinds and
++ * PopupMenu's runModalForWindow: orders the window out. */
++static void CloseActivePopup(void)
++{
++    if (!sActivePopupWindow || !OpenModalIsWindow(sActivePopupWindow)) return;
++    sToggleRequested = NO; sSwitchCell = 0;
++    [NSApp stopModalWithCode:OpenPopupSwitchCode];
++}
+ @interface OpenBarView : NSView @end
+ @implementation OpenBarView
+ - (void)drawRect:(CGRect)dirty
+@@ -119,12 +190,51 @@ static NSString *TopTitle(NSMenuItem *it) { NSString *t = [it title]; if (![t le
+ {
+     CGFloat px = [e locationInWindow].x; NSInteger i = 0;
+     for (NSValue *v in sRects) { NSRange r = [v rangeValue]; if (px >= r.location && px < r.location + r.length) break; i++; }
+-    if (i == 0 || i >= (NSInteger)[sRects count]) return;		/* the logo cell: the system menu is the window server's (not here yet) */
+-    NSMenuItem *top = [sMenu itemArray][i - 1]; if (![top submenu]) return;
++    if (i == 0 || i >= (NSInteger)[sRects count]) { CloseActivePopup(); return; }		/* the logo cell: the system menu is the window server's (not here yet) */
++    NSMenuItem *top = [sMenu itemArray][i - 1]; if (![top submenu]) { CloseActivePopup(); return; }
+     NSRange r = [sRects[i] rangeValue];
++    if (sActivePopupWindow) {
++        /* Another title (or the same one) was clicked while this popup loops:
++         * stop the active loop first, order its window out, and only then
++         * decide whether to open the new menu or stay closed (toggle). */
++        BOOL fromBar = (sPopupRootTitle != nil);		/* a control pop-up is never toggled by a bar click */
++        NSString *root = sPopupRootTitle ?: sActivePopupTitle;
++        sSwitchCell = i;
++        sToggleRequested = fromBar && [sPopupRootTitle isEqualToString:TopTitle(top)];
++        fprintf(stderr, "open: menu tracking switch from=%s to=%s%s\n",
++            [root UTF8String] ?: "", [TopTitle(top) UTF8String] ?: "",
++            sToggleRequested ? " toggle" : "");
++        [NSApp stopModalWithCode:OpenPopupSwitchCode];
++        return;
++    }
++    sSwitchCell = 0; sToggleRequested = NO;
++    sPopupRootTitle = [TopTitle(top) copy];
+     sHot = i; OpenWindowDisplay(sBarWin);					/* the open title gets its highlight in the image */
+-    NSMenuItem *chosen = PopupMenu([top submenu], r.location, [sBarWin _openFrame].origin.y - 1);
+-    sHot = -1; OpenWindowDisplay(sBarWin);
++    NSMenuItem *chosen = nil;
++    for (;;) {
++        chosen = PopupMenu([top submenu], r.location, [sBarWin _openFrame].origin.y - 1);
++        if (sToggleRequested) {
++            /* The same title was clicked on the bar: its popup stays closed. */
++            sToggleRequested = NO; sSwitchCell = 0;
++            sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin);
++            return;
++        }
++        if (sSwitchCell > 0) {
++            /* The popup loop was stopped by a click on another title.  Wait
++             * until the old window is ordered out, then open the replacement. */
++            NSInteger next = sSwitchCell; sSwitchCell = 0;
++            if (next < 1 || next >= (NSInteger)[sRects count]) { sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin); return; }
++            top = [sMenu itemArray][next - 1];
++            if (!top.submenu) { sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin); return; }
++            /* Remember the new root title so a later click on that same title
++             * toggles its dropdown closed instead of "switching" again. */
++            sPopupRootTitle = [TopTitle(top) copy];
++            sHot = next; r = [sRects[next] rangeValue]; OpenWindowDisplay(sBarWin);
++            continue;
++        }
++        break;
++    }
++    sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin);
+     if (chosen) OpenSendAction([chosen action], [chosen target], chosen);
+ }
+ @end
+diff --git a/decompiled/src/OpenPanels.m b/decompiled/src/OpenPanels.m
+index 8c03341..630313a 100644
+--- a/decompiled/src/OpenPanels.m
++++ b/decompiled/src/OpenPanels.m
+@@ -16,18 +16,65 @@
+ #import "NSMenuItem.h"
+ 
+ @interface NSWindow (OpenFrame) - (CGRect)_openFrame; @end
+-static BOOL sModalRunning; static NSInteger sModalCode;
++
++/* One nested modal session.  Each runModalForWindow: keeps its own session
++ * (window, stop code and running flag) so that a nested loop, such as an alert
++ * over a menu, cannot overwrite the state of the loop below it. */
++@interface OpenModalSession : NSObject
++@property (nonatomic, strong) NSWindow *window;
++@property (nonatomic, assign) NSInteger code;
++@property (nonatomic, assign) BOOL running;
++@end
++@implementation OpenModalSession
++@end
++static NSMutableArray *sModalSessions;
++
++/* YES when w is the window of the topmost modal session.  Focus loss of an
++ * older window must not stop a newly opened modal session. */
++BOOL OpenModalIsWindow(NSWindow *w)
++{
++    OpenModalSession *session = [sModalSessions lastObject];
++    return w != nil && session != nil && session.window == w;
++}
+ 
+ @implementation NSApplication (OpenModal)
+ - (NSInteger)runModalForWindow:(NSWindow *)w
+ {
+-    sModalRunning = YES; sModalCode = 0;
+-    [w makeKeyAndOrderFront:nil];
+-    while (sModalRunning) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+-    [w orderOut:nil];
+-    return sModalCode;
++    if (!w) return 0;
++    if (!sModalSessions) sModalSessions = [NSMutableArray array];
++    OpenModalSession *session = [OpenModalSession new];
++    session.window = w;
++    session.code = 0;
++    session.running = YES;
++    [sModalSessions addObject:session];
++    NSInteger result = 0;
++    @try {
++        [w makeKeyAndOrderFront:nil];
++        while (session.running) {
++            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
++        }
++        result = session.code;
++    } @finally {
++        /* Order the window out and drop this session even when the loop exits
++         * because of an exception or because another modal session stopped it. */
++        [w orderOut:nil];
++        [sModalSessions removeObjectIdenticalTo:session];
++    }
++    return result;
++}
++- (void)stopModalWithCode:(NSInteger)code
++{
++    /* Only the topmost nested session is stopped; outer loops keep their
++     * window, code and running state until it is their turn. */
++    OpenModalSession *session = [sModalSessions lastObject];
++    if (!session) return;
++    session.code = code;
++    session.running = NO;
++    /* Hide the modal window right away: callers may open a replacement
++     * (for example switching menu-bar dropdowns) before this loop unwinds. */
++    [session.window orderOut:nil];
++    CFRunLoopWakeUp(CFRunLoopGetMain());
+ }
+-- (void)stopModalWithCode:(NSInteger)code { sModalCode = code; sModalRunning = NO; }
+ - (void)stopModal { [self stopModalWithCode:-1000]; }
+ - (void)abortModal { [self stopModalWithCode:-1001]; }
+ @end

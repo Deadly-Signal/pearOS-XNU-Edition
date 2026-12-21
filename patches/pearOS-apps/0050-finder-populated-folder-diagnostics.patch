@@ -1,0 +1,10 @@
+--- a/finder-cocoa/FCBrowserViews.m
++++ b/finder-cocoa/FCBrowserViews.m
+@@ -77,0 +78,1 @@
++	FCDebug(@"folder contents: %@ entries=%lu", folder, (unsigned long)listed.count);
+@@ -143,0 +144,1 @@
++	if (access("/tmp/finder-debug", F_OK) == 0) FCDebug(@"folder draw: %@ entries=%lu frame=%@ bounds=%@ super=%@", folder, (unsigned long)entries.count, NSStringFromRect(self.frame), NSStringFromRect(self.bounds), NSStringFromRect(self.superview.bounds));
+--- a/finder-cocoa/FCBrowser.m
++++ b/finder-cocoa/FCBrowser.m
+@@ -123,0 +124,1 @@
++		else if ([cmd isEqualToString: @"layers"]) [b dumpLayers];

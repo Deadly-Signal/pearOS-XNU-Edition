@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000055 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] apps: repair open SDK source and toolchain mismatches
+
+Use host-discovered LLVM tools in the shared BSD recipe and make narrow
+source-level type adjustments where the pinned open SDK differs from Apple's
+headers. Keep upstream sources unchanged in the parent checkout.
+---
+diff --git a/common/build-bsd-generic.sh b/common/build-bsd-generic.sh
+--- a/common/build-bsd-generic.sh
++++ b/common/build-bsd-generic.sh
+@@ -21,2 +21,3 @@
+-RES=$(ls -d /usr/local/llvm*/lib/clang/*/include 2>/dev/null | tail -1); LD=$(ls /usr/local/llvm*/bin/ld64.lld 2>/dev/null | tail -1)
+-[ -n "$RES" ] && [ -n "$LD" ] || { echo "ERROR: clang and ld64.lld (llvm) are needed"; exit 2; }
++CLANG_BIN=${BSD_CLANG:-$(command -v clang)}; LD=${LD64_LLD:-$(command -v ld64.lld)}
++RES=$("$CLANG_BIN" -print-resource-dir)/include
++[ -d "$RES" ] && [ -x "$LD" ] || { echo "ERROR: clang and ld64.lld (llvm) are needed"; exit 2; }
+diff --git a/loginwindow/session/ForceQuitPanel.m b/loginwindow/session/ForceQuitPanel.m
+--- a/loginwindow/session/ForceQuitPanel.m
++++ b/loginwindow/session/ForceQuitPanel.m
+@@ -3,2 +3,2 @@
+-#import "SessionEvents.h"
+-#import <Cocoa/Cocoa.h>
++#import <Cocoa/Cocoa.h>
++#import "SessionEvents.h"
+diff --git a/imagecapture/src/main.m b/imagecapture/src/main.m
+--- a/imagecapture/src/main.m
++++ b/imagecapture/src/main.m
+@@ -33 +33 @@
+-- (NSInteger)outlineView: (NSOutlineView *)ov numberOfChildrenOfItem: (id)item { return item == nil ? 2 : [item isKindOfClass: NSString.class] ? (NSInteger)[self sectionRows: item].count : 0; }
++- (int)outlineView: (NSOutlineView *)ov numberOfChildrenOfItem: (id)item { return item == nil ? 2 : [item isKindOfClass: NSString.class] ? (int)[self sectionRows: item].count : 0; }
+@@ -34 +34 @@
+-- (id)outlineView: (NSOutlineView *)ov child: (NSInteger)i ofItem: (id)item { return item == nil ? (i == 0 ? @"DEVICES" : @"SHARED") : [self sectionRows: item][i]; }
++- (id)outlineView: (NSOutlineView *)ov child: (int)i ofItem: (id)item { return item == nil ? (i == 0 ? @"DEVICES" : @"SHARED") : [self sectionRows: item][i]; }
+diff --git a/installer/src/main.m b/installer/src/main.m
+--- a/installer/src/main.m
++++ b/installer/src/main.m
+@@ -42 +42 @@
+-	for (NSString *f in [NSFileManager.defaultManager subpathsAtPath: tmp] ?: @[]) if ([f.lastPathComponent isEqual: @"PackageInfo"]) { NSXMLDocument *x = [[NSXMLDocument alloc] initWithData: [NSData dataWithContentsOfFile: [tmp stringByAppendingPathComponent: f]] options: 0 error: nil]; kb += [[[[x nodesForXPath: @"//payload" error: nil].firstObject attributeForName: @"installKBytes"] stringValue] longLongValue]; }
++	for (NSString *f in [NSFileManager.defaultManager subpathsAtPath: tmp] ?: @[]) if ([f.lastPathComponent isEqual: @"PackageInfo"]) { NSXMLDocument *x = [[NSXMLDocument alloc] initWithData: [NSData dataWithContentsOfFile: [tmp stringByAppendingPathComponent: f]] options: 0 error: nil]; NSXMLElement *payload = (NSXMLElement *)[x nodesForXPath: @"//payload" error: nil].firstObject; kb += [[[payload attributeForName: @"installKBytes"] stringValue] longLongValue]; }
+diff --git a/summaryservice/src/main.m b/summaryservice/src/main.m
+--- a/summaryservice/src/main.m
++++ b/summaryservice/src/main.m
+@@ -51 +51 @@
+-	for (NSString *u in units) for (NSString *w in Words(u)) freq[w] = @(freq[w].intValue + 1);
++	for (NSString *u in units) for (NSString *w in Words(u)) { NSNumber *count = freq[w]; freq[w] = @((count ? count.intValue : 0) + 1); }
+@@ -54 +54 @@
+-		NSArray *w = Words(units[i]); double s = 0; for (NSString *x in w) s += freq[x].doubleValue;
++		NSArray *w = Words(units[i]); double s = 0; for (NSString *x in w) s += ((NSNumber *)freq[x]).doubleValue;
+diff --git a/usernotificationcenter/src/main.m b/usernotificationcenter/src/main.m
+--- a/usernotificationcenter/src/main.m
++++ b/usernotificationcenter/src/main.m
+@@ -204 +204 @@
+-	for (NSUInteger i = 0; i < checks.count; i++) if ([checks[i] state] == NSControlStateValueOn) flags |= 1u << (8 + i);
++	for (NSUInteger i = 0; i < checks.count; i++) if ([(NSButton *)checks[i] state] == NSControlStateValueOn) flags |= 1u << (8 + i);
+diff --git a/controlcenter-cocoa/compat/CCCompat.h b/controlcenter-cocoa/compat/CCCompat.h
+--- a/controlcenter-cocoa/compat/CCCompat.h
++++ b/controlcenter-cocoa/compat/CCCompat.h
+@@ -57,3 +57,6 @@
+ #ifndef kNumberSpacingType
+ enum { kNumberSpacingType = 6, kMonospacedNumbersSelector = 0 };		/* SFNTLayoutTypes.h */
+ #endif
++@interface NSString (PearBSDStringCompatibility)
++- (NSString *)stringByAppendingFormat:(NSString *)format, ...;
++@end

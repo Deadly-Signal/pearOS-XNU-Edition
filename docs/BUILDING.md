@@ -420,14 +420,40 @@ bootstrap tools, pearOS daemons, display stack, frameworks, services and
 upstream app inventory in dependency order, verifies x86_64 Mach-O symbols and
 entry points, stages the deployable tree, verifies the staged binaries, and
 resolves their Mach-O load commands against that tree.
+When staging is enabled, one combined symbol pass checks build outputs and the
+staged tree; the independent staged dependency-closure check runs alongside it.
+`--no-stage` runs only the build-output symbol check and skips filesystem staging.
 `./scripts/build-pearos-userland.sh --from-source` additionally rebuilds every
 listed PureDarwin output and compares it with an existing pinned reference;
-this is an opt-in, potentially hours-long source audit. `--no-stage` stops after
-compilation and symbol checks.
+this is an opt-in, potentially hours-long source audit.
 It selects PureDarwin's `apple-sdk-xcode` SDK variant, which removes the
 upstream RISC-V target from TAPI stubs unsupported by the x86_64 host linker.
 The fetched Security.framework runtime is staged with its public dependencies
 for Keychain Access and other Security clients.
+Add Printer's compile-time CUPS headers come from the pinned pearOS SDK's
+provenance-tracked Apple CUPS headers; its Mach-O link uses PureDarwin's open
+`libcups` from the app-framework package.
+Carbon and its nested HIToolbox come from PureDarwin's source-built package.
+Its text-input-source implementation currently covers three fixed keyboard
+layouts; input-method discovery and cross-process composition remain unverified.
+`scripts/build-pearos-frameworks.sh` builds open Automator and MapKit framework
+subsets after AppKit. Automator preserves observed workflow plist fields and
+unresolved actions, but refuses edits that would invalidate nonempty connector
+graphs and does not execute actions. MapKit stores and validates coordinate
+state but draws no map because no map-data provider is configured. Their
+cross-compiled runtime tests run as part of the desktop ISO regression; these
+subsets are not full Apple framework implementations.
+
+Before building the app inventory, `app-framework-audit.log` lists each
+manifest's declared framework and any x86-64 Mach-O provider found in the
+build and PureDarwin outputs. This diagnostic does not check nested bundles,
+symbols, implementation completeness or runtime behavior; the build and
+staged dependency checks remain mandatory.
+
+The app builder compiles InputMethodKit against the pearOS SDK before linking
+AinuIM. To rebuild just this pair with the toolchain variables set, run
+`scripts/build-pearos-apps.sh --only ainuim`. Staging installs AinuIM under
+`/System/Library/Input Methods` and verifies both framework class exports.
 
 For a Security source reproducibility audit, apply the generator ordering
 patch in a detached worktree so the normal cache lookup keeps its pinned hash:
@@ -474,6 +500,12 @@ download the `pearos-x86_64-uefi` artifact (ISO and SHA-256 checksum) from the
 Actions run. The lightweight CI workflow separately checks ISO packaging with
 a placeholder loader; that image is not a bootable OS and is not distributed.
 Neither workflow creates a GitHub release automatically.
+
+The bootable workflow enables `PEAROS_XPC_COPY_QEMU_TEST=1` for its ISO build
+and Darwin shell regression. That opt-in stages the XPC copy test, checks its
+two-level binding (and the `distnoted`/`lsd-stub` bindings) against the
+designated provider, then requires the guest to print `xpc-copy: PASS` and exit
+successfully. The test is off by default for local ISO builds.
 
 The **Manual Build ISO** workflow runs only on manual dispatch and performs the
 same full kernel, kext, userland and ISO build without the automatic QEMU test

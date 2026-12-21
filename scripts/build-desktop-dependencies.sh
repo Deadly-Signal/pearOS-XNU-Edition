@@ -100,6 +100,30 @@ build_coreservices() {
         objects+=("$OBJ/coreservices/$name.o")
     done
 
+    # pearOS LaunchServices session client: talks XPC to launchservicesd so
+    # Dock's dlsym(_LSCopyRunningApplicationArray) and AppKit check-in work.
+    for extra in "$ROOT/src/display/pear_launchservices_client.c" \
+        "$ROOT/src/display/pear_launchservices_client.m"; do
+        [ -f "$extra" ] || continue
+        echo "==> CoreServices $(basename "$extra")"
+        if [ "${extra##*.}" = m ]; then
+            "$CC" "${BASE_FLAGS[@]}" -fblocks -fobjc-arc -D_DARWIN_C_SOURCE \
+                -isystem "$PD_LIBSYSTEM/usr/include" -I"$source/include" \
+                -c "$extra" -o "$OBJ/coreservices/pear_launchservices_client.o" >>"$LOG" 2>&1 || {
+                    echo "build-desktop-dependencies.sh: CoreServices failed compiling $extra; see $LOG" >&2
+                    return 1
+                }
+        else
+            "$CC" "${BASE_FLAGS[@]}" -D_DARWIN_C_SOURCE \
+                -isystem "$PD_LIBSYSTEM/usr/include" -I"$source/include" \
+                -c "$extra" -o "$OBJ/coreservices/pear_launchservices_client.o" >>"$LOG" 2>&1 || {
+                    echo "build-desktop-dependencies.sh: CoreServices failed compiling $extra; see $LOG" >&2
+                    return 1
+                }
+        fi
+        objects+=("$OBJ/coreservices/pear_launchservices_client.o")
+    done
+
     for name in CFProxySupport CFHTTPMessage CFHost; do
         echo "==> CoreServices CFNetwork $name.c"
         "$CC" "${BASE_FLAGS[@]}" -D_DARWIN_C_SOURCE \

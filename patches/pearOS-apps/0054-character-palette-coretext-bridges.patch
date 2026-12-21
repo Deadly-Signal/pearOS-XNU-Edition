@@ -1,0 +1,22 @@
+diff --git a/characterpalette/src/main.m b/characterpalette/src/main.m
+index 1a808b1..9f2e8ab 100644
+--- a/characterpalette/src/main.m
++++ b/characterpalette/src/main.m
+@@ -33,14 +33,14 @@ static NSArray<NSArray *> *Sections(void) {
+ 	NSArray *ranges = @[@[@0x203C, @0x3299], @[@0x1F000, @0x1FAFF]];
+ 	for (NSArray *r in ranges) for (UTF32Char c = [r[0] unsignedIntValue]; c <= [r[1] unsignedIntValue]; c++) {
+ 		UTF32Char le = NSSwapHostIntToLittle(c); NSString *s = [[NSString alloc] initWithBytes: &le length: 4 encoding: NSUTF32LittleEndianStringEncoding]; if (!s) continue;
+-		CTFontRef f = CTFontCreateForString(base, (__bridge CFStringRef)s, CFRangeMake(0, (CFIndex)s.length)); NSString *fn = f ? (__bridge_transfer NSString *)CTFontCopyPostScriptName(f) : nil; if (f) CFRelease(f);
++		CTFontRef f = CTFontCreateForString(base, (__bridge CFStringRef)s, CFRangeMake(0, (CFIndex)s.length)); NSString *fn = f ? (__bridge_transfer NSString *)CTFontCopyPostScriptName(f) : nil; if (f) CFRelease((__bridge CFTypeRef)f);
+ 		if (![fn.lowercaseString containsString: @"emoji"]) continue;
+ 		NSMutableString *nm = [s mutableCopy]; CFStringTransform((__bridge CFMutableStringRef)nm, NULL, CFSTR("Any-Name"), false);
+ 		NSString *name = [[nm stringByReplacingOccurrencesOfString: @"\\N{" withString: @""] stringByReplacingOccurrencesOfString: @"}" withString: @""]; gNames[s] = name;
+ 		NSUInteger b = cats.count - 1;   /* default: Symbols */
+ 		for (NSUInteger i = 0; i < cats.count; i++) { for (NSString *k in cats[i][1]) if ([name containsString: k]) { b = i; goto found; } }
+ 		found: [buckets[b] addObject: s];
+ 	}
+-	if (base) CFRelease(base);
++	if (base) CFRelease((__bridge CFTypeRef)base);
+ 	NSMutableArray *out = [NSMutableArray array];
+ 	for (NSUInteger i = 0; i < cats.count; i++) if ([buckets[i] count]) [out addObject: @[cats[i][0], buckets[i]]];
+ 	cached = out; return out;

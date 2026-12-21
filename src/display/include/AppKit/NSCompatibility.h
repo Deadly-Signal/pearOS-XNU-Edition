@@ -22,6 +22,15 @@
 #endif
 
 /*
+ * NSStringCompareOptions includes this public Foundation flag, but the pinned
+ * PureDarwin headers omit it. Keep AppKit's NSString search compatibility
+ * methods source-compatible with the documented option.
+ */
+#ifndef NSDiacriticInsensitiveSearch
+#define NSDiacriticInsensitiveSearch ((NSStringCompareOptions)(1UL << 7))
+#endif
+
+/*
  * These operations are implemented by PureDarwin's NSSet, but absent from its
  * header declaration. AppKit's compression options need the public prototypes.
  */

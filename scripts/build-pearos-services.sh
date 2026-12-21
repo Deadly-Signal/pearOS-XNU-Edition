@@ -91,8 +91,16 @@ if [ ! -d "$IOKIT_HEADERS" ]; then
     exit 1
 fi
 cp -a "$IOKIT_HEADERS" "$SDK_WORK/sdk/ravyn/"
+# PureDarwin's IOKit tree intentionally leaves a few public primitive types in
+# the open Darwin SDK. Fill only missing headers so its own declarations remain
+# authoritative, matching the upstream-app private SDK setup.
+cp -a -n \
+    "$SDK/System/Library/Frameworks/IOKit.framework/Headers/." \
+    "$SDK_WORK/sdk/ravyn/IOKit/"
 cp -a "$ROOT/third_party/PureDarwin/src/Libraries/IOKit/include/PDIOKitLib.h" \
     "$SDK_WORK/sdk/ravyn/"
+patch --silent --forward -p1 -d "$SDK_WORK/sdk/ravyn" \
+    < "$ROOT/patches/puredarwin/0004-userspace-iokit-constants.patch"
 # PureDarwin exposes CoreFoundation/CoreFoundation.h through a self-referencing
 # include symlink; copy the include directory's contents under that namespace.
 mkdir -p "$SDK_WORK/sdk/ravyn/CoreFoundation"
@@ -112,6 +120,7 @@ export PATH="$TOOLBIN:$PATH"
 export SDK_WORK
 export DARWIN_CC=$CLANG
 export LD64_LLD=$LD
+export PD_LIBSYSTEM
 export PEAROS_CLANG_RESOURCE_INCLUDE=$("$CLANG" -print-resource-dir)/include
 
 echo "==> pearOS LaunchServices (upstream BSD cross-build)"
@@ -124,7 +133,9 @@ patch --silent --forward -p1 -d "$WORK/LaunchServices" \
 patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0004-weak-unavailable-private-frameworks.patch"
 patch --silent --forward -p1 -d "$WORK/LaunchServices" \
-    < "$ROOT/patches/pearOS-LaunchServices/0005-puredarwin-xpc-copy.patch"
+    < "$ROOT/patches/pearOS-LaunchServices/0006-puredarwin-nsurl-bookmarks.patch"
+patch --silent --forward -p1 -d "$WORK/LaunchServices" \
+    < "$ROOT/patches/pearOS-LaunchServices/0007-link-shared-xpc-provider.patch"
 sh "$WORK/LaunchServices/build-bsd.sh" "$WORK/out/LaunchServices"
 
 echo "==> pearOS IconServices (upstream BSD cross-build)"
@@ -146,6 +157,11 @@ for name in lsd launchservicesd settingspanes; do
         exit 1
     fi
 done
+if ! "${LLVM_NM:-llvm-nm}" -m -u "$WORK/out/LaunchServices/launchservicesd" |
+    rg -q '_xpc_copy \(from libSystem\)$'; then
+    echo "build-pearos-services.sh: launchservicesd must bind xpc_copy to libSystem" >&2
+    exit 1
+fi
 for name in iconservicesagent iconservicesd; do
     source=$WORK/out/IconServices/$name
     if ! file -b "$source" | rg -q '^Mach-O 64-bit x86_64 executable'; then

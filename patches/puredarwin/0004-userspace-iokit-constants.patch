@@ -1,0 +1,13 @@
+--- a/PDIOKitLib.h
++++ b/PDIOKitLib.h
+@@ -35,7 +35,8 @@
+ typedef char io_name_t[128];
+ typedef char io_string_t[512];
+ 
+-#define kIOMapAnywhere 0x00000001u
+-#define kIOConnectMethodVarOutputSize ((size_t)-3)
++/* The public IOKit enums are authoritative; macro aliases corrupt later
++ * enum definitions in clients that include IOTypes.h. */
++#include <IOKit/IOTypes.h>
+ 
+ extern const mach_port_t kIOMasterPortDefault;

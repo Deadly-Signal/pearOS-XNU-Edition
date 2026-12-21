@@ -16,7 +16,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Avoid hardcoding anything that is meant to change later; it also applies to the OS desktop shell (it should never own other apps in the same binary for instance); **You should use upstream pearOS-bsd implementations instead of inventing custom ones whenever possible.**
 - GitHub CLI is available.
 - There are no time constraints.
-- Add and turn on by default auto VM screenshot to the QEMU script tests when testing the desktop shell.
+- **Add and turn on by default auto VM screenshot to any QEMU script tests when testing the desktop shell.**
 - When debugging issues, your logs must be as detailed and helpful as possible, convering all parts of the code.
 - **Always aim for the best long-term fix; You should never implement quick hacks/workarounds; this is very important for the final pearOS**
 - Always add helpful comments in the code.

@@ -1,0 +1,34 @@
+diff --git a/dock-cocoa/DockAlea.m b/dock-cocoa/DockAlea.m
+--- a/dock-cocoa/DockAlea.m
++++ b/dock-cocoa/DockAlea.m
+@@ -2,0 +3,12 @@
++/* PureDarwin's NSData does not yet implement rangeOfData:options:range:.
++ * Search the bounded byte buffer directly so parsing a Dock minimize request
++ * cannot raise an unrecognized-selector exception in the desktop session. */
++static NSRange findData(NSData *data, NSData *needle, NSUInteger start)
++{
++	const uint8_t *bytes = data.bytes, *pattern = needle.bytes;
++	NSUInteger length = data.length, patternLength = needle.length;
++	if (!patternLength || start > length || patternLength > length - start) return NSMakeRange(NSNotFound, 0);
++	for (NSUInteger i = start; i <= length - patternLength; i++)
++		if (memcmp(bytes + i, pattern, patternLength) == 0) return NSMakeRange(i, patternLength);
++	return NSMakeRange(NSNotFound, 0);
++}
+@@ -7 +19 @@
+-	NSRange rt = [d rangeOfData: utf16(@"title") options: 0 range: NSMakeRange(0, n)];
++	NSRange rt = findData(d, utf16(@"title"), 0);
+@@ -15 +27 @@
+-	NSRange ri = [d rangeOfData: utf16(@"item") options: 0 range: NSMakeRange(0, n)];
++	NSRange ri = findData(d, utf16(@"item"), 0);
+@@ -20 +32 @@
+-	NSRange ra = [d rangeOfData: utf16(@"animate") options: 0 range: NSMakeRange(0, n)];
++	NSRange ra = findData(d, utf16(@"animate"), 0);
+@@ -31 +43 @@
+-		NSRange r = [d rangeOfData: ki options: 0 range: NSMakeRange(at, n - at)]; if (r.location == NSNotFound) break;
++		NSRange r = findData(d, ki, at); if (r.location == NSNotFound) break;
+@@ -36 +48 @@
+-		NSRange r = [d rangeOfData: kt options: 0 range: NSMakeRange(at, n - at)]; if (r.location == NSNotFound) break;
++		NSRange r = findData(d, kt, at); if (r.location == NSNotFound) break;
+@@ -45 +57 @@
+-		NSRange r = [d rangeOfData: ka options: 0 range: NSMakeRange(at, n - at)]; if (r.location == NSNotFound) break;
++		NSRange r = findData(d, ka, at); if (r.location == NSNotFound) break;

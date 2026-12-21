@@ -1,0 +1,146 @@
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -55,6 +55,118 @@
+     CGGradientRelease(g); CGColorSpaceRelease(cs);
+ }
+ 
++/* one window button drawn with CoreGraphics (no .car catalogue needed): the three traffic lights of a key
++ * window (close red #FF5F57, minimize yellow #FEBC2E, zoom green #28C840; an edited close button keeps the
++ * red disc and shows the edited dot at rest), the grey discs of a window that is not key until the pointer
++ * comes over the group. A pressed button swells to 1.143 times its size and darkens like macOS. The glyph
++ * (x, minus, plus/diagonal arrows) shows while the pointer is over the group or while a button is held.
++ * kind: 0 close, 1 minimize, 2 zoom, 3 close of an edited document; state: 0 rest, 1 hover, 2 pressed.
++ * r is the 16 x 16 pt button rect; y grows up. */
++static void VectorWindowButton(CGContextRef cg, CGRect r, int kind, int state, BOOL key)
++{
++    /* amber body colours: top, 45%, bottom (the measured vertical gradient of the Mac buttons) */
++    static const CGFloat cols[4][9] = {
++        { 247 / 255.0, 94 / 255.0, 85 / 255.0, 244 / 255.0, 83 / 255.0, 70 / 255.0, 239 / 255.0, 104 / 255.0, 97 / 255.0 },  /* close: #FF5F57-ish red */
++        { 251 / 255.0, 180 / 255.0, 1 / 255.0, 253 / 255.0, 193 / 255.0, 1 / 255.0, 254 / 255.0, 207 / 255.0, 48 / 255.0 },   /* minimize: #FEBC2E yellow */
++        { 51 / 255.0, 194 / 255.0, 1 / 255.0, 0 / 255.0, 188 / 255.0, 0 / 255.0, 78 / 255.0, 194 / 255.0, 58 / 255.0 },     /* zoom: #28C840 green */
++        { 247 / 255.0, 94 / 255.0, 85 / 255.0, 244 / 255.0, 83 / 255.0, 70 / 255.0, 239 / 255.0, 104 / 255.0, 97 / 255.0 }   /* edited close: the same red disc + dot */
++    };
++    int slot = kind == 3 ? 0 : kind;
++    if (slot < 0 || slot > 2) slot = 0;
++    BOOL pressed = state == 2, hovered = state == 1;
++    if (!key && !hovered && !pressed) { GreyDisc(cg, CGRectInset(r, 1, 1)); return; }
++
++    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
++    CGGradientRef g = NULL;
++    CGRect disc = r;
++    if (pressed) { /* held: the disc swells to 1.143 times (16 pt), as on macOS */
++        double k = 1.143;
++        disc = CGRectMake(CGRectGetMidX(r) - 8 * k, CGRectGetMidY(r) - 8 * k, 16 * k, 16 * k);
++    }
++    {
++        CGFloat c[12]; double darken = pressed ? 0.82 : 1.0;
++        for (int i = 0; i < 3; i++) {
++            c[i * 4 + 0] = cols[slot][i * 3 + 0] * darken;
++            c[i * 4 + 1] = cols[slot][i * 3 + 1] * darken;
++            c[i * 4 + 2] = cols[slot][i * 3 + 2] * darken;
++            c[i * 4 + 3] = 1;
++        }
++        CGFloat loc[3] = { 0, 0.45, 1 };
++        g = CGGradientCreateWithColorComponents(cs, c, loc, 3);
++    }
++    CGRect inner = CGRectInset(disc, 0.5, 0.5);
++    CGContextSaveGState(cg);
++    CGContextAddEllipseInRect(cg, inner); CGContextClip(cg);
++    /* gradient top (lighter/stronger) to bottom; CG y grows upward so the top edge is the max-y point */
++    CGContextDrawLinearGradient(cg, g, CGPointMake(0, CGRectGetMaxY(inner)), CGPointMake(0, CGRectGetMinY(inner)), 0);
++    /* faint bottom inner shadow gives the button its rounded, glassy look */
++    CGContextSetRGBFillColor(cg, 0, 0, 0, pressed ? 0.16 : 0.06);
++    CGContextFillEllipseInRect(cg, CGRectMake(inner.origin.x, CGRectGetMinY(inner) - inner.size.height * 0.45, inner.size.width, inner.size.height * 0.75));
++    CGContextRestoreGState(cg);
++
++    /* rim: thin dark border on the outside, light cap highlight on the top inner edge */
++    CGContextSaveGState(cg);
++    CGContextSetRGBStrokeColor(cg, 0, 0, 0, key ? (pressed ? 0.22 : 0.12) : 0.10);
++    CGContextSetLineWidth(cg, 1.0);
++    CGContextStrokeEllipseInRect(cg, inner);
++    if (key && !pressed) {
++        /* bright top cap: an arc across the top of the disc (y up: angles 55..125 degrees) */
++        CGFloat cx = CGRectGetMidX(disc), cy = CGRectGetMidY(disc);
++        CGContextSetRGBStrokeColor(cg, 1, 1, 1, hovered ? 0.55 : 0.34);
++        CGContextSetLineWidth(cg, 1.0);
++        CGContextAddArc(cg, cx, cy, 6.5, 55.0 * 3.14159265358979323846 / 180.0, 125.0 * 3.14159265358979323846 / 180.0, false);
++        CGContextStrokePath(cg);
++    }
++    CGContextRestoreGState(cg);
++
++    /* edited document marker: a dark dot at the centre of the close disc at rest */
++    if (kind == 3 && !hovered && !pressed) {
++        CGRect dot = CGRectMake(CGRectGetMidX(disc) - 1.6, CGRectGetMidY(disc) - 1.6, 3.2, 3.2);
++        CGContextSaveGState(cg);
++        CGContextSetRGBFillColor(cg, 0.30, 0.05, 0.03, 0.90);
++        CGContextFillEllipseInRect(cg, dot);
++        CGContextRestoreGState(cg);
++    }
++
++    /* the glyphs: only when the pointer is over the group or while one of the buttons is held (state 1 or 2) */
++    if (hovered || pressed) {
++        CGFloat cx = CGRectGetMidX(disc), cy = CGRectGetMidY(disc), s = pressed ? 1.143 : 1.0;
++        if (slot == 0) {
++            /* close: a dark x */
++            CGFloat d = 3.4 * s, lw = 1.6 * s;
++            CGContextSaveGState(cg);
++            CGContextSetRGBStrokeColor(cg, 0.30, 0.05, 0.03, 0.90);
++            CGContextSetLineWidth(cg, lw); CGContextSetLineCap(cg, kCGLineCapRound);
++            CGContextMoveToPoint(cg, cx - d, cy - d); CGContextAddLineToPoint(cg, cx + d, cy + d); CGContextStrokePath(cg);
++            CGContextMoveToPoint(cg, cx - d, cy + d); CGContextAddLineToPoint(cg, cx + d, cy - d); CGContextStrokePath(cg);
++            CGContextRestoreGState(cg);
++        } else if (slot == 1) {
++            /* minimize: a dark minus */
++            CGFloat d = 3.8 * s, lw = 1.6 * s;
++            CGContextSaveGState(cg);
++            CGContextSetRGBStrokeColor(cg, 0.36, 0.22, 0.02, 0.92);
++            CGContextSetLineWidth(cg, lw); CGContextSetLineCap(cg, kCGLineCapRound);
++            CGContextMoveToPoint(cg, cx - d, cy); CGContextAddLineToPoint(cg, cx + d, cy); CGContextStrokePath(cg);
++            CGContextRestoreGState(cg);
++        } else {
++            /* zoom: two small diagonal arrows (a plus/expand cross), the macOS full-screen glyph */
++            CGFloat d = 3.2 * s, lw = 1.4 * s;
++            CGContextSaveGState(cg);
++            CGContextSetRGBStrokeColor(cg, 0.02, 0.22, 0.04, 0.92);
++            CGContextSetLineWidth(cg, lw); CGContextSetLineCap(cg, kCGLineCapRound);
++            /* arrow pointing up-right */
++            CGContextMoveToPoint(cg, cx - d, cy + d); CGContextAddLineToPoint(cg, cx + d, cy - d); CGContextStrokePath(cg);
++            CGContextMoveToPoint(cg, cx + d * 0.1, cy - d); CGContextAddLineToPoint(cg, cx + d, cy - d); CGContextAddLineToPoint(cg, cx + d, cy - d * 0.1); CGContextStrokePath(cg);
++            /* arrow pointing down-left */
++            CGContextMoveToPoint(cg, cx + d, cy - d); CGContextAddLineToPoint(cg, cx - d, cy + d); CGContextStrokePath(cg);
++            CGContextMoveToPoint(cg, cx - d * 0.1, cy + d); CGContextAddLineToPoint(cg, cx - d, cy + d); CGContextAddLineToPoint(cg, cx - d, cy + d * 0.1); CGContextStrokePath(cg);
++            CGContextRestoreGState(cg);
++        }
++    }
++    if (g) CGGradientRelease(g);
++    CGColorSpaceRelease(cs);
++}
++
+ /* the title bar into the top TB points of the window (CG: y up, the bar is at the top) */
+ #define OPEN_TB 32.0
+ void OpenDrawTitleBar(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom)
+@@ -70,10 +182,21 @@
+     for (int i = 0; i < 3; i++) {
+         CGRect r = CGRectMake(8 + 23 * i, H - OPEN_TB + 8, 16, 16);
+         BOOL p = pressed == i;
+-        if (en[i] && (key || hover || p)) {
+-            int kind = (i == 0 && edited) ? 3 : i, state = p ? 2 : (hover ? 1 : 0); CGImageRef im = OpenWindowButtonImage(kind, state, YES);
+-            if (im) { if (p) { double k = 1.143; r = CGRectMake(CGRectGetMidX(r) - 8 * k, CGRectGetMidY(r) - 8 * k, 16 * k, 16 * k); } CGContextDrawImage(cg, r, im); continue; }
++        if (!en[i]) {
++            /* button the window lacks: a dim grey disc, as on macOS */
++            GreyDisc(cg, CGRectInset(r, 1, 1));
++            continue;
++        }
++        /* key window, or any window while the pointer is over the group or a button is held: coloured disc
++         * with the glyph state. Vector drawing is the default so pearOS never depends on Apple's .car catalogs. */
++        BOOL colour = key || hover || p;
++        if (colour) {
++            int kind = (i == 0 && edited) ? 3 : i;
++            int state = p ? 2 : (hover ? 1 : 0);
++            VectorWindowButton(cg, r, kind, state, key);
++            continue;
+         }
++        /* not the key window and not hovered: grey disc (the old fallback) */
+         GreyDisc(cg, CGRectInset(r, 1, 1));
+     }
+ }

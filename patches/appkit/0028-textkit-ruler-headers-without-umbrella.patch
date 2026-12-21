@@ -1,0 +1,7 @@
+--- NSRulerMarker+NSTextExtensions.h
++++ NSRulerMarker+NSTextExtensions.h
+@@ -9 +9,3 @@
+-#import <AppKit/AppKit.h>
++#import <AppKit/NSRulerMarker.h>
++#import <AppKit/NSRulerView.h>
++#import <AppKit/NSImage.h>

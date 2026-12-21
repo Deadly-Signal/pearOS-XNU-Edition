@@ -1,0 +1,83 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -642,7 +642,80 @@
+ - (CGSize)sizeWithAttributes:(NSDictionary *)attrs
+ {
+     CGFloat asc = 0, desc = 0, w = 0;
+     CTLineRef line = OpenLine(self, attrs, &asc, &desc, &w); CFRelease(line);
+     return CGSizeMake(w, asc + desc);
+ }
++/*
++ * Return the measured bounds directly from CoreText. Keeping this documented
++ * struct-returning API implemented here avoids Objective-C forwarding through
++ * the incomplete x86_64 stret trampoline, and lets AppKit clients measure
++ * wrapped labels before drawing them.
++ */
++- (CGRect)boundingRectWithSize:(CGSize)size
++                       options:(NSInteger)options
++                    attributes:(NSDictionary *)attrs
++{
++    (void)options;
++    NSFont *font = attrs[NSFontAttributeName] ?: [NSFont systemFontOfSize:13];
++    NSDictionary *ctAttrs = @{ (id)kCTFontAttributeName: (id)font };
++    CFAttributedStringRef string = CFAttributedStringCreate(
++        kCFAllocatorDefault, (__bridge CFStringRef)(self ?: @""), (__bridge CFDictionaryRef)ctAttrs);
++    if (!string) return CGRectZero;
++    CTFramesetterRef setter = CTFramesetterCreateWithAttributedString(string);
++    CFRelease(string);
++    if (!setter) return CGRectZero;
++    const CGFloat unbounded = 1000000;
++    CGSize limit = CGSizeMake(size.width > 0 ? size.width : unbounded,
++                              size.height > 0 ? size.height : unbounded);
++    CGSize used = CTFramesetterSuggestFrameSizeWithConstraints(
++        setter, CFRangeMake(0, 0), NULL, limit, NULL);
++    CFRelease(setter);
++    return CGRectMake(0, 0, used.width, used.height);
++}
++/* Use the same CoreText layout engine for drawing and measuring wrapped text.
++ * The frame uses a local coordinate system so clipping and flipped views agree. */
++- (void)drawWithRect:(CGRect)rect options:(NSInteger)options attributes:(NSDictionary *)attrs
++{
++    (void)options;
++    NSGraphicsContext *context = [NSGraphicsContext currentContext];
++    CGContextRef cg = [context CGContext];
++    if (!cg || rect.size.width <= 0 || rect.size.height <= 0 || ![self length]) return;
++    NSFont *font = attrs[NSFontAttributeName] ?: [NSFont systemFontOfSize:13];
++    NSColor *color = attrs[NSForegroundColorAttributeName] ?: [NSColor blackColor];
++    CGFloat r = 0, g = 0, b = 0, a = [color alphaComponent];
++    if ([color numberOfComponents] == 2) r = g = b = [color whiteComponent];
++    else { r = [color redComponent]; g = [color greenComponent]; b = [color blueComponent]; }
++    CGColorRef foreground = CGColorCreateSRGB(r, g, b, a);
++    if (!foreground) return;
++    NSDictionary *ctAttrs = @{ (id)kCTFontAttributeName: (id)font,
++                              (id)kCTForegroundColorAttributeName: (__bridge id)foreground };
++    CFAttributedStringRef string = CFAttributedStringCreate(kCFAllocatorDefault,
++        (__bridge CFStringRef)self, (__bridge CFDictionaryRef)ctAttrs);
++    CGColorRelease(foreground);
++    if (!string) return;
++    CTFramesetterRef setter = CTFramesetterCreateWithAttributedString(string);
++    CFRelease(string);
++    if (!setter) return;
++    CGMutablePathRef path = CGPathCreateMutable();
++    CGPathAddRect(path, NULL, CGRectMake(0, 0, rect.size.width, rect.size.height));
++    CTFrameRef frame = CTFramesetterCreateFrame(setter, CFRangeMake(0, 0), path, NULL);
++    if (frame) {
++        CGContextSaveGState(cg);
++        CGContextClipToRect(cg, rect);
++        CGContextTranslateCTM(cg, rect.origin.x, rect.origin.y + ([context isFlipped] ? rect.size.height : 0));
++        if ([context isFlipped]) CGContextScaleCTM(cg, 1, -1);
++        CTFrameDraw(frame, cg);
++        CGContextRestoreGState(cg);
++        CFRelease(frame);
++    }
++    CGPathRelease(path);
++    CFRelease(setter);
++}
++/* The open Foundation subset predates this documented search convenience API. */
++- (BOOL)localizedCaseInsensitiveContainsString:(NSString *)string
++{
++    if (!string) return NO;
++    return [self rangeOfString:string
++                       options:(NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch)].location != NSNotFound;
++}
+ @end

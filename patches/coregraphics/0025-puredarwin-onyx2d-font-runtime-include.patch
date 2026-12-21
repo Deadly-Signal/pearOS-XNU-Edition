@@ -1,0 +1,7 @@
+--- a/O2Font_freetype.m
++++ b/O2Font_freetype.m
+@@ -1,4 +1,3 @@
+ #include <pthread.h>
+-#import <Onyx2D/O2Context_gles.h>
+ #import <Onyx2D/O2Font_freetype.h>
+ #ifdef FREETYPE_PRESENT

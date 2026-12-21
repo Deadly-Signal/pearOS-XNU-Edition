@@ -8,6 +8,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SRC=$ROOT/third_party/pearOS-CoreGraphics/upstream/ravynos-Onyx2D
+PD_ONYX2D_SRC=$ROOT/third_party/PureDarwin/src/Frameworks/Onyx2D
 OUT=${1:-$ROOT/build/darwin/onyx2d-source}
 PD_OUT=${PEAROS_PD_OUT:-$ROOT/build/darwin-pd}
 
@@ -57,6 +58,26 @@ patch --silent --forward -p1 -d "$WORK/source" \
     < "$ROOT/patches/coregraphics/0007-onyx2d-pdfblock-description-pointer-format.patch"
 patch --silent --forward -p1 -d "$WORK/source" \
     < "$ROOT/patches/coregraphics/0023-onyx2d-freetype-glyphs.patch"
+# CoreGraphics now uses PureDarwin's current CGFont implementation. Its font
+# bridge requires the matching current O2Font API, including the FreeType-backed
+# table, variation, and glyph-bounds methods. Keep these upstream files in the
+# generated build mirror instead of mixing the newer wrapper with the older
+# ravynos O2Font surface.
+for source in O2Font.h O2Font.m O2Font_freetype.h O2Font_freetype.m \
+    O2Font_ttf.h O2Font_ttf.m; do
+    if [ ! -f "$PD_ONYX2D_SRC/$source" ]; then
+        echo "build-onyx2d.sh: missing PureDarwin font source $PD_ONYX2D_SRC/$source" >&2
+        exit 1
+    fi
+    cp "$PD_ONYX2D_SRC/$source" "$WORK/source/$source"
+done
+patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
+    < "$ROOT/patches/coregraphics/0025-puredarwin-onyx2d-font-runtime-include.patch"
+# This Onyx2D build uses the software backend, so remove the matching FreeType
+# atlas cleanup calls along with the GLES-only include. FreeType face lifetime
+# remains owned here; there is no GLES atlas to invalidate.
+patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
+    < "$ROOT/patches/coregraphics/0026-puredarwin-font-software-atlas-cleanup.patch"
 
 mkdir -p "$WORK/staged/Onyx2D" "$WORK/cf-headers"
 cp "$WORK/source"/*.h "$WORK/staged/Onyx2D/"

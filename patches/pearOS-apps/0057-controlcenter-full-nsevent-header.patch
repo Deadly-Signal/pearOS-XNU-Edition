@@ -1,0 +1,16 @@
+From 0000000000000000000000000000000000000057 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] controlcenter: include the full NSEvent interface
+
+The compatibility include directory shadows AppKit/NSEvent.h with a forward
+declaration. The SDK's CGEvent category needs a complete NSEvent class, so
+continue header lookup to the open AppKit declaration instead.
+---
+diff --git a/controlcenter-cocoa/compat/AppKit/NSEvent.h b/controlcenter-cocoa/compat/AppKit/NSEvent.h
+--- a/controlcenter-cocoa/compat/AppKit/NSEvent.h
++++ b/controlcenter-cocoa/compat/AppKit/NSEvent.h
+@@ -1,3 +1,2 @@
+-/* CGEvent.h of the SDK only needs the class name */
+-#import <Foundation/Foundation.h>
+-@class NSEvent;
++/* Forward through this overlay so CGEvent categories see the full class. */
++#include_next <AppKit/NSEvent.h>

@@ -18,7 +18,16 @@ static inline CMTimeRange CMTimeRangeFromTimeToTime(CMTime start, CMTime end)
 }
 
 typedef NSString *AVMediaType;
-extern NSString *const AVMediaTypeVideo;
+typedef NSString *AVFileType;
+typedef NSString *AVLayerVideoGravity;
+typedef NSString *AVCaptureDeviceType;
+extern NSString *const AVMediaTypeVideo, *const AVMediaTypeAudio;
+extern AVFileType const AVFileTypeQuickTimeMovie, AVFileTypeAppleM4A, AVFileTypeMPEG4;
+extern AVLayerVideoGravity const AVLayerVideoGravityResizeAspect,
+    AVLayerVideoGravityResizeAspectFill, AVLayerVideoGravityResize;
+extern NSString *const AVAssetExportPresetAppleM4A, *const AVAssetExportPreset640x480,
+    *const AVAssetExportPreset1280x720, *const AVAssetExportPreset1920x1080,
+    *const AVAssetExportPreset3840x2160;
 extern NSString *const AVAssetExportPresetPassthrough;
 extern NSString *const AVFileTypeQuickTimeMovie;
 
@@ -138,6 +147,15 @@ extern NSString *const AVNumberOfChannelsKey;
 @class AVCaptureOutput;
 @class AVCaptureSession;
 @class AVCaptureVideoDataOutput;
+@class AVCaptureDeviceDiscoverySession, AVCaptureVideoPreviewLayer;
+
+typedef NS_ENUM(NSInteger, AVCaptureDevicePosition) {
+    AVCaptureDevicePositionUnspecified = 0,
+    AVCaptureDevicePositionBack = 1,
+    AVCaptureDevicePositionFront = 2
+};
+extern AVCaptureDeviceType const AVCaptureDeviceTypeBuiltInWideAngleCamera,
+    AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeContinuityCamera;
 
 @protocol AVCaptureVideoDataOutputSampleBufferDelegate <NSObject>
 - (void)captureOutput:(AVCaptureOutput *)output
@@ -147,6 +165,16 @@ extern NSString *const AVNumberOfChannelsKey;
 
 @interface AVCaptureDevice : NSObject
 + (instancetype)defaultDeviceWithMediaType:(NSString *)mediaType;
++ (void)requestAccessForMediaType:(AVMediaType)mediaType
+                completionHandler:(void (^)(BOOL granted))handler;
+@property (readonly, copy) NSString *localizedName;
+@end
+
+@interface AVCaptureDeviceDiscoverySession : NSObject
++ (instancetype)discoverySessionWithDeviceTypes:(NSArray<AVCaptureDeviceType> *)deviceTypes
+                                       mediaType:(AVMediaType)mediaType
+                                        position:(AVCaptureDevicePosition)position;
+@property (readonly, copy) NSArray<AVCaptureDevice *> *devices;
 @end
 
 @interface AVCaptureInput : NSObject
@@ -161,9 +189,16 @@ extern NSString *const AVNumberOfChannelsKey;
 @end
 
 @interface AVCaptureSession : NSObject
+- (BOOL)canAddInput:(AVCaptureInput *)input;
 - (void)addInput:(AVCaptureDeviceInput *)input;
 - (void)addOutput:(AVCaptureOutput *)output;
 - (void)startRunning;
+@end
+
+@interface AVCaptureVideoPreviewLayer : CALayer
++ (instancetype)layerWithSession:(AVCaptureSession *)session;
+@property (copy) AVLayerVideoGravity videoGravity;
+@property (strong) AVCaptureSession *session;
 @end
 
 @interface AVCaptureVideoDataOutput : AVCaptureOutput

@@ -13,10 +13,13 @@ DARWIN_CC=$(find_darwin_libcxx_cc)
 export DARWIN_CC
 
 # Nix needs revCount. Fetch history without moving the pinned submodule HEAD.
+# Check against the index so a locally staged submodule pointer can be built
+# before the parent commit, while still rejecting an unrelated checkout.
 if [[ $(git -C "$PEAROS_PD_FLAKE" rev-parse --is-shallow-repository) == true ]]; then
     git -C "$PEAROS_PD_FLAKE" fetch --unshallow --no-recurse-submodules origin
 fi
-if [[ $(git -C "$PEAROS_PD_FLAKE" rev-parse HEAD) != "$(git rev-parse HEAD:third_party/PureDarwin)" ]]; then
+PINNED_PD_REV=$(git rev-parse :third_party/PureDarwin)
+if [[ $(git -C "$PEAROS_PD_FLAKE" rev-parse HEAD) != "$PINNED_PD_REV" ]]; then
     echo "PureDarwin checkout does not match the pinned revision" >&2
     exit 1
 fi
@@ -28,6 +31,18 @@ fi
     ./scripts/fetch-puredarwin-userland.sh --force
 }
 ./scripts/build-pearos-userland.sh
+
+# Keep guest regressions opt-in; when enabled the test is part of the same
+# staged tree and readback verification as the rest of the ISO payload.
+if [[ ${PEAROS_XPC_COPY_QEMU_TEST:-0} == 1 ]]; then
+    XPC_TEST_OUT="$out/xpc-test" ./scripts/build-xpc-copy-test.sh
+    install -D -m 0755 "$out/xpc-test/xpc-copy-test" \
+        "$out/stage/usr/libexec/pearos/tests/xpc-copy-test"
+    for executable in distnoted lsd-stub tests/xpc-copy-test; do
+        python3 ./scripts/audit-macho-bindings.py --stage "$out/stage" \
+            "/usr/libexec/pearos/$executable"
+    done
+fi
 
 # Keep the bootstrap diagnostics, then overlay the verified userland once.
 USERLAND_BIN="$out/bootstrap/bin" ROOTFS_SIZE_MB=auto ROOTFS_STAGE_DIR="$out/stage" \
@@ -49,6 +64,7 @@ for target in "$out"/apps/*; do
         dock-cocoa) path=System/Library/CoreServices/Dock.app ;;
         finder-cocoa) path=System/Library/CoreServices/Finder.app ;;
         terminal) path=Applications/Terminal.app ;;
+        ainuim) path="System/Library/Input Methods/AinuIM.app" ;;
         topbar) path=usr/libexec/pearos/TopBar ;;
         *) path="Applications/pearOS/$name"
            if [[ ! -d "$check/$path" ]]; then path="usr/libexec/pearos/apps/$name"; fi ;;

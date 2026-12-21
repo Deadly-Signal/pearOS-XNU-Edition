@@ -26,7 +26,10 @@ pd.x86_64.llvm
 pd.x86_64.pdVirglShim
 pd.x86_64.app-frameworks
 pd.x86_64.appkit
+pd.x86_64.coredata
+pd.x86_64.cocoa
 pd.x86_64.audiotoolbox
+pd.x86_64.carbon
 pd.x86_64.corevideo
 pd.x86_64.iosurface
 pd.x86_64.openglFrameworkNox

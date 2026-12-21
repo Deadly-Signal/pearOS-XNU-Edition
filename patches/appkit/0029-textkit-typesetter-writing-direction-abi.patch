@@ -1,0 +1,5 @@
+--- NSTypesetter.m
++++ NSTypesetter.m
+@@ -275 +275 @@
+--(NSTextTab *)textTabForGlyphLocation:(CGFloat)location writingDirection:(NSWritingDirection)direction maxLocation:(CGFloat)maxLocation {
++-(NSTextTab *)textTabForGlyphLocation:(CGFloat)location writingDirection:(NSInteger)direction maxLocation:(CGFloat)maxLocation {

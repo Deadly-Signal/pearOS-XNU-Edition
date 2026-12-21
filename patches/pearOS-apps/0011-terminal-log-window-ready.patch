@@ -1,8 +1,6 @@
-diff --git a/main.m b/main.m
 --- a/main.m
 +++ b/main.m
-@@ -116,7 +116,8 @@
- - (void)applicationDidFinishLaunching:(NSNotification *)n
+@@ -117,6 +117,7 @@
  {
  	(void)n; TermProfile *p = getenv("TERMINAL_PROFILE") ? [TermProfile profileNamed:[NSString stringWithUTF8String:getenv("TERMINAL_PROFILE")]] : nil;
  	TermWindowController *c = [[TermWindowController alloc] initWithProfile:p command:nil];
@@ -10,16 +8,17 @@ diff --git a/main.m b/main.m
  	const char *init = getenv("TERMINAL_INITIAL_INPUT"), *quitAfter = getenv("TERMINAL_EXIT_AFTER");
  	if (getenv("TERMINAL_SETTINGS")) [TermSettings show];
  	if (getenv("TERMINAL_INSPECTOR")) [TermInspector showForTerm:[c term]];
-@@ -141,5 +142,6 @@
- int main(int argc, char **argv)
+@@ -142,6 +143,7 @@
  {
  	(void)argc; (void)argv;
  	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 +	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase main entered");
  	NSApplication *app = [NSApplication sharedApplication];
-@@ -205,7 +207,9 @@
- 	m = SUB(bar, @"Help"); if ([app respondsToSelector:@selector(setHelpMenu:)]) [app performSelector:@selector(setHelpMenu:) withObject:m];
- 	M(m, @"Terminal Help", @selector(showHelp:), @"?", CMD, d);
+ 	TermApp *d = [[TermApp alloc] init]; [app setDelegate:(id)d]; [app setServicesProvider:d];
+ 	const NSUInteger CMD = NSCommandKeyMask, SH = NSShiftKeyMask, OPT = NSAlternateKeyMask, CTL = NSControlKeyMask;
+@@ -228,7 +230,9 @@
+ 	M(m, @"Terminal Help", @selector(showHelp:), @"?", CMD, d); SEP(m);
+ 	M(m, @"Open man Page for Selection", @selector(openManPage:), @"?", CMD | CTL, d); M(m, @"Search man Page Index for Selection", @selector(searchManPage:), @"/", CMD | CTL | OPT, d);
  	[app setMainMenu:bar];
 +	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase main menu installed");
  	[app run];

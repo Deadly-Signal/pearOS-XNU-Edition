@@ -1,0 +1,24 @@
+diff --git a/src/Libraries/XPC/libnv/nvpair.c b/src/Libraries/XPC/libnv/nvpair.c
+index cb50ec9c0..ce4a5837c 100644
+--- a/src/Libraries/XPC/libnv/nvpair.c
++++ b/src/Libraries/XPC/libnv/nvpair.c
+@@ -401,7 +401,8 @@ nvpair_pack_binary(const nvpair_t *nvp, unsigned char *ptr, size_t *leftp)
+ {
+ 
+ 	NVPAIR_ASSERT(nvp);
+-	PJDLOG_ASSERT(nvp->nvp_type == NV_TYPE_BINARY);
++	PJDLOG_ASSERT(nvp->nvp_type == NV_TYPE_BINARY ||
++	    nvp->nvp_type == NV_TYPE_UUID);
+ 
+ 	PJDLOG_ASSERT(*leftp >= nvp->nvp_datasize);
+ 	memcpy(ptr, (const void *)(intptr_t)nvp->nvp_data, nvp->nvp_datasize);
+@@ -685,7 +686,8 @@ nvpair_unpack_binary(bool isbe __unused, nvpair_t *nvp,
+ {
+ 	void *value;
+ 
+-	PJDLOG_ASSERT(nvp->nvp_type == NV_TYPE_BINARY);
++	PJDLOG_ASSERT(nvp->nvp_type == NV_TYPE_BINARY ||
++	    nvp->nvp_type == NV_TYPE_UUID);
+ 
+ 	if (*leftp < nvp->nvp_datasize || nvp->nvp_datasize == 0) {
+ 		RESTORE_ERRNO(EINVAL);

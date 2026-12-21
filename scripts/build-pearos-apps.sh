@@ -13,6 +13,7 @@
 #   PEAROS_DARWIN_SDK      PureDarwin open-source SDK
 #   LD64_LLD               Mach-O linker
 #   PEAROS_APP_BUILD_LOG_DIR logs (default: $TMPDIR/pearos-userland)
+#   PEAROS_APP_CACHE=0       bypass the local bundle cache
 
 set -euo pipefail
 
@@ -59,14 +60,19 @@ recipe_for() {
         # The established desktop builder owns the Dock/Finder/Terminal
         # patch sets; reuse its verified artifacts instead of compiling those
         # apps a second time through their less-complete generic BSD recipes.
-        # Darwin uses the sibling Cocoa app for TextEdit and the tested
-        # source-built TopBar; loginwindow's macOS session agent is nested.
+        # Keep the source target's upstream name but stage its bundle under
+        # the established /Applications/pearOS/textedit path.
+        # TopBar is source-built, while loginwindow's macOS session agent is nested.
         dock-cocoa) echo 'existing-app:Dock' ;;
         finder-cocoa) echo 'existing-app:Finder' ;;
-        textedit) echo 'variant:textedit-mac' ;;
         terminal) echo 'existing-app:Terminal' ;;
         topbar) echo 'existing:TopBar' ;;
         loginwindow) echo 'nested:session' ;;
+        # The macOS script runs its Mach-O output to draw a TIFF.
+        ainuim) echo 'bsd.manifest' ;;
+        # This game requires Apple's Metal/MetalKit/SceneKit/GameKit stack;
+        # the upstream fallback still imports those unavailable SDK APIs.
+        chess) echo 'unsupported:apple-game-frameworks' ;;
         *)
             if [ -f "$APP_SRC/$app/build-bsd.sh" ]; then
                 echo 'build-bsd.sh'
@@ -132,7 +138,7 @@ done
 . "$PD_OUT/store-paths.env"
 for package in PD_LIBSYSTEM PD_LIBOBJC PD_COREF PD_FOUNDATION \
     PD_COREGRAPHICS PD_CORETEXT PD_ONYX2D PD_APP_FRAMEWORKS PD_APPKIT \
-    PD_MESA PD_SECURITY PD_IOKIT PD_SQLITE3 PD_LIBSQLITE3; do
+    PD_MESA PD_SECURITY PD_IOKIT PD_CARBON PD_SQLITE3 PD_LIBSQLITE3; do
     eval "value=\${$package:-}"
     [ -d "$value" ] || {
         echo "build-pearos-apps.sh: $package is absent from $PD_OUT/store-paths.env" >&2
@@ -151,6 +157,27 @@ command -v llvm-nm >/dev/null 2>&1 || {
 }
 
 mkdir -p "$OUT/.obj" "$OUT/apps" "$OUT/.obj/apps/include/Cocoa" "$LOG_DIR"
+install -D -m 0644 "$ROOT/scripts/lib/compat/WebKit/WebKit.h" \
+    "$OUT/.obj/apps/include/WebKit/WebKit.h"
+install -D -m 0644 "$ROOT/scripts/lib/compat/ApplicationServices/ApplicationServices.h" \
+    "$OUT/.obj/apps/include/ApplicationServices/ApplicationServices.h"
+install -D -m 0644 "$ROOT/scripts/lib/compat/Security/Authorization.h" \
+    "$OUT/.obj/apps/include/Security/Authorization.h"
+install -D -m 0644 "$ROOT/third_party/pearOS-SDK/upstream/libnotify/notify.h" \
+    "$OUT/.obj/apps/include/notify.h"
+install -D -m 0644 "$ROOT/scripts/lib/compat/Foundation/NSURLCredential.h" \
+    "$OUT/.obj/apps/include/Foundation/NSURLCredential.h"
+install -D -m 0644 "$PEAROS_DARWIN_SDK/System/Library/Frameworks/IOKit.framework/Headers/pwr_mgt/IOPMLibDefs.h" \
+    "$OUT/.obj/apps/include/IOKit/pwr_mgt/IOPMLibDefs.h"
+cp -a "$ROOT/third_party/pearOS-SDK/include/CoreWLAN" \
+    "$OUT/.obj/apps/include/"
+cp -a "$ROOT/third_party/pearOS-SDK/include/Quartz" \
+    "$OUT/.obj/apps/include/"
+mkdir -p "$OUT/.obj/apps/include-next/Quartz"
+install -D -m 0644 "$ROOT/third_party/pearOS-SDK/include/Quartz/Quartz.h" \
+    "$OUT/.obj/apps/include-next/Quartz/Quartz.h"
+install -D -m 0644 "$ROOT/third_party/pearOS-SDK/include-macho/Quartz/Quartz.h" \
+    "$OUT/.obj/apps/include/Quartz/Quartz.h"
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)-$$
 RUN_OUT=$OUT/.obj/apps-run-$RUN_ID
 WORKSPACE=$(mktemp -d "${TMPDIR:-/tmp}/pearos-apps-workspace.XXXXXX")
@@ -181,12 +208,22 @@ install -D -m 0644 "$ROOT/scripts/lib/compat/CoreImage/CoreImage.h" \
     "$OUT/.obj/apps/include/CoreImage/CoreImage.h"
 install -D -m 0644 "$ROOT/scripts/lib/compat/Foundation/NSCache.h" \
     "$OUT/.obj/apps/include/Foundation/NSCache.h"
+install -D -m 0644 "$ROOT/third_party/pearOS-SDK/include-macho/Foundation/NSByteOrder.h" \
+    "$OUT/.obj/apps/include/Foundation/NSByteOrder.h"
+install -D -m 0644 "$ROOT/third_party/pearOS-SDK/include-macho/pearos/SystemServicesAdds.h" \
+    "$OUT/.obj/apps/include/pearos/SystemServicesAdds.h"
 install -D -m 0644 "$ROOT/scripts/lib/compat/ImageIO/ImageIO.h" \
     "$OUT/.obj/apps/include/ImageIO/ImageIO.h"
 install -D -m 0644 "$ROOT/scripts/lib/compat/OSAKit/OSAKit.h" \
     "$OUT/.obj/apps/include/OSAKit/OSAKit.h"
 install -D -m 0644 "$ROOT/scripts/lib/compat/UserNotifications/UserNotifications.h" \
     "$OUT/.obj/apps/include/UserNotifications/UserNotifications.h"
+# Use the upstream Mach-O declarations for the audio device and MIDI
+# entity queries absent from the PureDarwin umbrella headers.
+for api in CoreAudio CoreLocation CoreMIDI ImageCaptureCore OpenDirectory; do
+    install -D -m 0644 "$ROOT/third_party/pearOS-SDK/include-macho/$api/$api.h" \
+        "$OUT/.obj/apps/include/$api/$api.h"
+done
 
 # A few SDK/libSystem header combinations omit the standard string prototypes
 # used by BSD application sources despite their own <string.h> includes.
@@ -220,8 +257,18 @@ link_repo IconServices "$ROOT/third_party/pearOS-IconServices"
 # mutate the checked-out upstream submodule.
 cp -a "$ROOT/third_party/pearOS-SDK" "$WORKSPACE/SDK"
 rm -f "$WORKSPACE/SDK/.git"
+install -D -m 0644 "$ROOT/scripts/lib/compat/Foundation/NSURLCredential.h" \
+    "$WORKSPACE/SDK/include-macho/Foundation/NSURLCredential.h"
+# AppKit compatibility headers can reach wsbsd/CGEvent.h before the umbrella
+# finishes declaring NSEvent. Resolve that public class header first so its
+# later CGEvent category extends a complete interface instead of a forward
+# declaration; this changes only the private compiler SDK copy.
+install -D -m 0644 "$PD_APPKIT/System/Library/Frameworks/AppKit.framework/Headers/NSEvent.h" \
+    "$WORKSPACE/SDK/include-macho/AppKit/NSEvent.h"
 git -C "$WORKSPACE/SDK" apply --unidiff-zero \
     "$ROOT/patches/pearOS-apps/0044-sdk-security-header-fallback.patch"
+git -C "$WORKSPACE/SDK" apply --unidiff-zero \
+    "$ROOT/patches/pearOS-apps/0046-sdk-foundation-header-dedup.patch"
 
 # Recipes resolve their siblings relative to apps/<name>, and several generate
 # object files beside their sources. Build against a private copy of the whole
@@ -289,8 +336,15 @@ fi
 if [ ! -d "$SDK_WORK/sdk/ravyn/IOKit" ]; then
     cp -a "$IOKIT_HEADERS" "$SDK_WORK/sdk/ravyn/"
 fi
+# PureDarwin keeps a few fundamental public IOKit types only in the open SDK.
+# Fill absent headers without replacing the pinned PureDarwin declarations.
+cp -a -n \
+    "$PEAROS_DARWIN_SDK/System/Library/Frameworks/IOKit.framework/Headers/." \
+    "$SDK_WORK/sdk/ravyn/IOKit/"
 cp -a "$ROOT/third_party/PureDarwin/src/Libraries/IOKit/include/PDIOKitLib.h" \
     "$SDK_WORK/sdk/ravyn/"
+patch --silent --forward -p1 -d "$SDK_WORK/sdk/ravyn" \
+    < "$ROOT/patches/puredarwin/0004-userspace-iokit-constants.patch"
 chmod -R u+w "$SDK_WORK/sdk/ravyn"
 
 BSD_TOOLS=$WORKSPACE/bsd-tools
@@ -342,7 +396,53 @@ has_macho_executable() {
     return 1
 }
 
+# Use the SDK's public declarations for both the runtime and its clients.
+# The framework header is discovered through the same -F path as the dylib.
+build_input_method_kit() {
+    local fw=$OUT/System/Library/Frameworks/InputMethodKit.framework
+    local version=$fw/Versions/A
+    install -D -m 0644 "$ROOT/third_party/pearOS-SDK/include-macho/InputMethodKit/InputMethodKit.h" \
+        "$version/Headers/InputMethodKit.h"
+    ln -sfn A "$fw/Versions/Current"
+    ln -sfn Versions/Current/Headers "$fw/Headers"
+    env PEAROS_ROOT="$ROOT" PEAROS_HOST_CLANG="$HOST_CLANG" \
+        PEAROS_PD_OUT="$PD_OUT" WINDOWSERVER_OUT="$OUT" \
+        "$ROOT/scripts/darwin-app-clang.sh" -dynamiclib -fobjc-arc -fblocks \
+        -install_name /System/Library/Frameworks/InputMethodKit.framework/Versions/A/InputMethodKit \
+        "$ROOT/src/display/inputmethodkit.m" -framework Cocoa -o "$version/InputMethodKit" || return 1
+    ln -sfn Versions/Current/InputMethodKit "$fw/InputMethodKit"
+}
+if [[ -z $ONLY_APP || $ONLY_APP == ainuim ]]; then
+    build_step InputMethodKit build_input_method_kit
+fi
+
+# Many upstream scripts compile and link in one invocation, which ccache
+# cannot reuse. Cache only self-contained macOS recipes, never the mutable
+# BSD SDK workspace or the desktop builder's already-built artifacts.
+cache=$OUT/.obj/app-cache
+shared_key=
+tree_hash() {
+    # Ignore copy timestamps and ownership, but include modes and symlinks.
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --exclude=.git \
+        -cf - "$@" | sha256sum | cut -d' ' -f1
+}
+if [[ ${PEAROS_APP_CACHE:-1} == 1 && $PEAROS_DARWIN_SDK == /nix/store/* ]]; then
+    mkdir -p "$cache"
+    shared_key=$({
+        printf '%s\0' "$PEAROS_DARWIN_SDK" "${PEAROS_MACOS_MIN_VERSION:-}" \
+            "${CFLAGS:-}" "${LDFLAGS:-}" "${SDKROOT:-}"
+        sha256sum "$HOST_CLANG" "$(command -v "$LD64_LLD")" "$PD_OUT/store-paths.env"
+    (cd "$ROOT" && tree_hash scripts/build-pearos-apps.sh scripts/darwin-app-clang.sh \
+            patches/pearOS-apps src/display/include src/display/compat src/display/appkit_window_api.m \
+            third_party/pearOS-SDK/include-macho third_party/pearOS-{QuartzCore,CoreText,IOKit,darwinator,SkyLight,WindowServer,LaunchServices,IconServices} \
+            third_party/pearOS-AppKit/decompiled/src third_party/PureDarwin/src/{Frameworks,Libraries/{Security,DiskArbitration,CoreServices}/include})
+        (cd "$WORKSPACE" && tree_hash SDK apps/common)
+        (cd "$OUT" && tree_hash .obj/apps/include .obj/desktop-frameworks/include System/Library/Frameworks)
+        (cd "$SDK_WORK" && tree_hash sdk)
+    } | sha256sum | cut -d' ' -f1)
+fi
 app_count=0
+failed_apps=()
 for source in "$APP_SRC"/*; do
     [ -d "$source" ] || continue
     name=${source##*/}
@@ -352,6 +452,13 @@ for source in "$APP_SRC"/*; do
     recipe=$(recipe_for "$name")
     case "$recipe" in
         shared-only) continue ;;
+        unsupported:*)
+            echo "SKIP: app $name ($recipe; no supported open runtime/SDK implementation)"
+            if [ -n "$ONLY_APP" ]; then
+                exit 0
+            fi
+            continue
+            ;;
         MISSING|Makefile:no-mac-target)
             echo "build-pearos-apps.sh: $name has no supported build recipe ($recipe)" >&2
             exit 1
@@ -359,9 +466,52 @@ for source in "$APP_SRC"/*; do
     esac
 
     app_source=$WORKSPACE/apps/$name
-    app_out=$RUN_OUT/$name
+    output_name=$name
+    if [ "$name" = textedit-mac ]; then
+        output_name=textedit
+    fi
+    app_out=$RUN_OUT/$output_name
     mkdir -p "$app_out"
+    key=
     case "$recipe" in
+        build.sh|build-bsd.sh|bsd.manifest|Makefile:mac|nested:*) cacheable=1 ;;
+        *) cacheable=0 ;;
+    esac
+    if [[ -n $shared_key && $cacheable == 1 ]]; then
+        key=$shared_key-$(cd "$WORKSPACE/apps" && tree_hash "$name")
+        # Verify the private copy before reuse, including resources. A stale
+        # or interrupted write must never qualify as a completed bundle.
+        if [[ -f $cache/$name.key && -d $cache/$name.bundle ]] &&
+            [[ $(<"$cache/$name.key") == "$key "$(cd "$cache/$name.bundle" && tree_hash .) ]]; then
+            cp -a "$cache/$name.bundle/." "$app_out/"
+            echo "==> cached app $name"
+            app_count=$((app_count + 1))
+            continue
+        fi
+    fi
+    # Isolate each recipe's errexit policy. Using `if ( ... )` instead would
+    # silently disable errexit inside the recipe, hiding failed build steps.
+    set +e
+    (
+    set -e
+    case "$recipe" in
+        bsd.manifest)
+            (
+                cd "$app_source"
+                . ./bsd.manifest
+                contents="$app_out/$NAME.app/Contents"
+                mkdir -p "$contents/MacOS" "$contents/Resources"
+                cp Info.plist "$contents/"
+                frameworks=()
+                for framework in $FRAMEWORKS; do
+                    frameworks+=(-framework "$framework")
+                done
+                build_step "$name" env PEAROS_ROOT="$ROOT" PEAROS_HOST_CLANG="$HOST_CLANG" \
+                    PEAROS_PD_OUT="$PD_OUT" WINDOWSERVER_OUT="$OUT" \
+                    "$ROOT/scripts/darwin-app-clang.sh" -fobjc-arc -fblocks \
+                    $CFLAGS $SRC "${frameworks[@]}" $LIBS -o "$contents/MacOS/$EXE"
+            )
+            ;;
         variant:*)
             variant=${recipe#variant:}
             build_step "$name" env \
@@ -451,8 +601,28 @@ for source in "$APP_SRC"/*; do
         echo "build-pearos-apps.sh: $name recipe returned success without an x86_64 Mach-O output in $app_out" >&2
         exit 1
     fi
+    )
+    status=$?
+    set -e
+    if (( status != 0 )); then
+        failed_apps+=("$name")
+        continue
+    fi
+    if [[ -n $key ]]; then
+        # Save individually verified successes even if a later recipe fails.
+        rm -f "$cache/$name.key"
+        rm -rf "$cache/$name.bundle"
+        cp -a "$app_out" "$cache/$name.bundle"
+        digest=$(cd "$app_out" && tree_hash .)
+        printf '%s %s\n' "$key" "$digest" >"$cache/$name.key"
+    fi
     app_count=$((app_count + 1))
 done
+if (( ${#failed_apps[@]} )); then
+    echo "Failed ${#failed_apps[@]} app builds ($app_count passed): ${failed_apps[*]}" >&2
+    echo "No app outputs published. See $LOG_DIR/app-<name>.log" >&2
+    exit 1
+fi
 if [ "$app_count" -eq 0 ]; then
     echo "build-pearos-apps.sh: no app targets were selected for building" >&2
     exit 1

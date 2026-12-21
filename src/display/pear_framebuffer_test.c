@@ -2,6 +2,7 @@
 #include "pear_framebuffer_client.h"
 
 #include <stdbool.h>
+#include <string.h>
 
 extern long write(int descriptor, const void *buffer, unsigned long length);
 
@@ -15,8 +16,15 @@ fail(const char *message, unsigned long length)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
+	bool sameModeOnly = false;
+	if (argc == 2 && strcmp(argv[1], "--same-mode-only") == 0) {
+		sameModeOnly = true;
+	} else if (argc != 1) {
+		FAIL("PearFBClientTest: FAIL arguments\n");
+	}
+
 	PearFBClient client = {0};
 	if (pear_fb_client_open(&client) != 0) {
 		FAIL("PearFBClientTest: FAIL open\n");
@@ -38,7 +46,7 @@ main(void)
 			pear_fb_client_close(&client);
 			FAIL("PearFBClientTest: FAIL mode query\n");
 		}
-		if (!foundAlternate &&
+		if (!sameModeOnly && !foundAlternate &&
 		    (mode.width != client.info.width ||
 		        mode.height != client.info.height)) {
 			alternate = mode;
@@ -47,8 +55,9 @@ main(void)
 	}
 	if (!foundAlternate) {
 		/*
-		 * Firmware-owned VGA/GOP modes are intentionally read-only. Exercise
-		 * their mode-set path as an explicit same-mode request instead.
+		 * Firmware-owned VGA/GOP modes are intentionally read-only. The
+		 * desktop regression also requests this path so it does not resize
+		 * the live GUI behind clients that are still processing display events.
 		 */
 		alternate.width = client.info.width;
 		alternate.height = client.info.height;

@@ -8,14 +8,6 @@
  */
 #include_next <UserNotifications/UserNotifications.h>
 
-typedef NS_OPTIONS(NSUInteger, UNNotificationPresentationOptions) {
-    UNNotificationPresentationOptionBadge = 1 << 0,
-    UNNotificationPresentationOptionSound = 1 << 1,
-    UNNotificationPresentationOptionAlert = 1 << 2,
-    UNNotificationPresentationOptionList = 1 << 3,
-    UNNotificationPresentationOptionBanner = 1 << 4,
-};
-
 @class UNNotification, UNNotificationResponse;
 
 @protocol UNUserNotificationCenterDelegate <NSObject>

@@ -1,0 +1,28 @@
+--- a/decompiled/src/NSToolbar.m
++++ b/decompiled/src/NSToolbar.m
+@@ -12 +12,3 @@
+-    BOOL _visible;           /* shipping: via window (stage2) */
++    BOOL _visible;
++    __weak id _delegate;
++    NSMutableArray *_items;
+@@ -22 +24,19 @@
+-- (NSString *)identifier { return _identifier; }
++- (NSString *)identifier { return _identifier; }
++- (id)delegate { return _delegate; }
++- (void)setDelegate:(id)delegate { _delegate = delegate; }
++
++/* Expose a snapshot to KVC clients even before any items are installed. */
++- (NSArray *)items { return _items ? [_items copy] : @[]; }
++- (void)insertItemWithItemIdentifier:(NSString *)identifier atIndex:(NSInteger)index
++{
++    id delegate = _delegate;
++    SEL factory = @selector(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:);
++    if (![delegate respondsToSelector:factory]) return;
++    id (*create)(id, SEL, id, id, BOOL) = (void *)[delegate methodForSelector:factory];
++    id item = create(delegate, factory, self, identifier, YES);
++    if (!item) return;
++    if (!_items) _items = [NSMutableArray array];
++    [_items insertObject:item atIndex:index];
++}
++- (void)removeItemAtIndex:(NSInteger)index { [_items removeObjectAtIndex:index]; }
++

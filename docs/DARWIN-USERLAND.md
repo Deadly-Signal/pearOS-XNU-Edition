@@ -26,6 +26,16 @@ If the local PureDarwin checkout is dirty, the default build creates a temporary
 clean worktree at that same pinned commit for Nix cache lookup, preserving the
 developer's edited checkout. Set `PEAROS_PD_USE_DIRTY_FLAKE=1` only when testing
 local PureDarwin Nix-expression changes.
+The staged libSystem is built with the tracked libnv and libxpc overlays.
+Libxpc owns `xpc_copy`: it copies value containers independently, wraps handles
+while retaining their owners, and rejects unsupported types and excessively deep
+graphs.
+For ISO guest coverage, set `PEAROS_XPC_COPY_QEMU_TEST=1` when running both
+`scripts/build-iso-userland.sh` and `scripts/test-darwin-shell-qemu.sh`. The
+build stages the regression and audits its and both daemon bindings; the QEMU
+runner requires its success marker and zero exit status. It covers shared and
+singleton array values, independent copies, scalar types, errors, cycles and
+the depth limit. ISO CI enables this option.
 `--inventory` lists the discovered pearOS app recipes without building. The
 output tree is `build/pearos-userland`, with the deployable root layout at
 `build/pearos-userland/stage`.
@@ -41,6 +51,17 @@ PureDarwin outputs contain absolute store references. The pinned PureDarwin
 flake and its source submodules are used by both build workflows. PureDarwin's
 SDK is assembled from open headers; no Apple SDK or private Apple runtime
 binaries are downloaded or redistributed.
+`scripts/fetch-puredarwin-userland.sh` registers each fetched output as a Nix
+garbage-collection root under `build/darwin-pd/nix-roots/`; the text manifest
+alone is not visible to Nix's collector. Keep these generated roots while the
+manifest is in use.
+The app builder uses the pearOS SDK's provenance-tracked public Apple CUPS
+headers. Add Printer links to PureDarwin's open `libcups` runtime; the SDK
+headers do not add a CUPS daemon to the image.
+Objective-C clients of PureDarwin CoreText are compiled with its
+`CORETEXT_INSIDE_BUILD` declaration enabled, matching the runtime's
+`KTFont`-backed `CTFontRef` representation while C clients keep the opaque
+pointer declaration.
 
 The **Darwin userland from source** workflow builds and stages pearOS-bsd from
 source using cached PureDarwin dependencies by default. Its manual
@@ -61,7 +82,9 @@ bootstrap-image fallback; configuration and pearOS build errors remain fatal.
 | `/bin/toybox` | one multi-call binary linked as `ls`, `cat`, `grep`, `sed`, `find`, `tar`, … |
 | `/sbin/launchd` | pearOS's launchd (`pearOS-bsd/d`) |
 | `/usr/sbin/notifyd` | the notification service launchd starts by default |
+| `/usr/lib/libCoreDataObjC.dylib` | PureDarwin's open CoreData runtime used by Cocoa |
 | `/System/Library/Frameworks/*` | the open frameworks used by the desktop, apps, and services |
+| `/System/Library/Frameworks/Cocoa.framework` | PureDarwin's umbrella re-exporting Foundation, AppKit, and CoreData |
 | `/System/Library/CoreServices/*` | the desktop shell and bundled core apps |
 | `/usr/libexec/pearos/*` | pearOS daemons, system services, and the supported app inventory |
 | `/usr/libexec/pearos/jobs/*.plist` | their jobs; launchd loads every plist in this directory at boot |

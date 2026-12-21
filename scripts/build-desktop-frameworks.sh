@@ -13,8 +13,12 @@ APPKIT_SRC=$ROOT/third_party/pearOS-AppKit/decompiled/src
 QUARTZCORE_SRC=$ROOT/third_party/pearOS-QuartzCore
 COREUI_SRC=$ROOT/third_party/pearOS-CoreUI
 WS_SRC=$ROOT/third_party/pearOS-WindowServer
+PD_APPKIT_SRC=$ROOT/third_party/PureDarwin/src/Frameworks/AppKit
+PD_TEXTKIT_SRC=$PD_APPKIT_SRC/NSTextView.subproj
 APPKIT_HEADERS=$OUT/.obj/desktop-frameworks/include/AppKit
 OBJ=$OUT/.obj/desktop-frameworks
+TEXTKIT_INCLUDE=$OBJ/textkit/include/AppKit
+TEXTKIT_SOURCE=$OBJ/textkit/source
 
 if [ -z "${PEAROS_DARWIN_SDK:-}" ]; then
     echo "build-desktop-frameworks.sh: set PEAROS_DARWIN_SDK to the PureDarwin OSS SDK" >&2
@@ -54,6 +58,16 @@ CORETEXT=$PD_CORETEXT
 . "$ROOT/scripts/xnu-env.sh" >/dev/null
 . "$ROOT/scripts/lib/darwin-toolchain.sh"
 CC=$(find_darwin_cc)
+compiler=("$CC")
+# Cache individual translation units; always relink the selected objects.
+if command -v ccache >/dev/null; then
+    # ccache otherwise prefers XDG_RUNTIME_DIR, which is commonly a tiny
+    # tmpfs (and can be smaller than a single preprocessed AppKit unit).
+    # Honor an explicit ccache override, otherwise use the host's normal
+    # temporary-filesystem location rather than a user runtime socket dir.
+    export CCACHE_TEMPDIR=${CCACHE_TEMPDIR:-${TMPDIR:-/tmp}}
+    compiler=(ccache "$CC")
+fi
 LD=$(find_darwin_ld64)
 
 if [ "${PEAROS_BUILD_ONYX2D_FROM_SOURCE:-0}" = 1 ] ||
@@ -80,7 +94,22 @@ elif [ -n "${PEAROS_COREGRAPHICS_ROOT:-}" ]; then
 fi
 
 for required in "$APPKIT_SRC/NSApplication.m" "$QUARTZCORE_SRC/src/CALayer.m" \
-    "$COREUI_SRC/car.c" "$WS_SRC/src/client.c"; do
+    "$COREUI_SRC/car.c" "$WS_SRC/src/client.c" \
+    "$PD_APPKIT_SRC/NSGlyphGenerator.m" \
+    "$PD_TEXTKIT_SRC/NSLayoutManager.m" \
+    "$PD_TEXTKIT_SRC/NSTypesetter.h" \
+    "$PD_TEXTKIT_SRC/NSTextStorage.m" \
+    "$PD_TEXTKIT_SRC/NSTextStorage_concrete.m" \
+    "$PD_TEXTKIT_SRC/NSTypesetter.m" \
+    "$PD_TEXTKIT_SRC/NSTypesetter_concrete.m" \
+    "$PD_TEXTKIT_SRC/NSBidiHelper.m" \
+    "$PD_TEXTKIT_SRC/NSRulerMarker+NSTextExtensions.m" \
+    "$PD_APPKIT_SRC/AppKitExport.h" "$PD_APPKIT_SRC/NSStringDrawing.h" \
+    "$PD_APPKIT_SRC/NSAttributedString.h" \
+    "$PD_APPKIT_SRC/NSMutableAttributedString.h" \
+    "$PD_APPKIT_SRC/NSGraphicsContextFunctions.h" \
+    "$PD_APPKIT_SRC/NSGraphics.h" "$PD_APPKIT_SRC/NSRaise.h" \
+    "$PD_TEXTKIT_SRC/NSRangeArray.h" "$PD_TEXTKIT_SRC/NSRangeArray.m"; do
     [ -f "$required" ] || {
         echo "build-desktop-frameworks.sh: missing source $required" >&2
         exit 1
@@ -139,6 +168,26 @@ patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0018-coalesce-display.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0019-window-controls.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0020-single-menu-popup-and-modal-stack.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0021-window-control-colors.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0022-open-backend-window-tracking-and-focus.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0023-open-layer-clipping.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0024-toolbar-items.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0025-open-string-bounding-rect.patch"
+# The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
+# the PureDarwin TextKit 1 implementation and its ABI patch require the matching
+# full public interface. Copy it only into the generated source mirror; keep the
+# upstream AppKit checkout untouched.
+cp "$PD_TEXTKIT_SRC/NSTypesetter.h" \
+    "$APPKIT_PATCHED/decompiled/src/NSTypesetter.h"
+patch --silent --forward --fuzz=0 -p0 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0026-nstypesetter-writing-direction-abi.patch"
 
 # Framework headers use <AppKit/...> includes; stage the pinned BSD headers
 # without modifying the upstream submodule checkout.
@@ -164,6 +213,44 @@ for header in "$APPKIT_SRC"/*.h; do
     fi
     cp -f "$header" "$APPKIT_FRAMEWORK/Versions/A/Headers/"
 done
+# The BSD AppKit source set has a TextKit 2 surface but does not provide the
+# classic TextKit 1 storage/layout classes used by TextEdit. Keep the upstream
+# PureDarwin headers in a separate include overlay so these implementations and
+# clients share one ABI declaration without following BSD-header symlinks.
+mkdir -p "$TEXTKIT_INCLUDE"
+for header in NSLayoutManager.h NSTextStorage.h NSTypesetter.h; do
+    cp "$PD_TEXTKIT_SRC/$header" "$TEXTKIT_INCLUDE/$header"
+done
+patch --silent --forward --fuzz=0 -p0 -d "$TEXTKIT_INCLUDE" \
+    < "$ROOT/patches/appkit/0027-puredarwin-nstypesetter-writing-direction-abi.patch"
+for header in NSLayoutManager.h NSTextStorage.h NSTypesetter.h; do
+    cp "$TEXTKIT_INCLUDE/$header" "$APPKIT_FRAMEWORK/Versions/A/Headers/$header"
+done
+cp "$PD_TEXTKIT_SRC/NSTextTab.h" "$TEXTKIT_INCLUDE/NSTextTab.h"
+cp "$PD_APPKIT_SRC/NSGlyphGenerator.h" "$TEXTKIT_INCLUDE/NSGlyphGenerator.h"
+cp "$PD_APPKIT_SRC/NSGlyphGenerator.h" \
+    "$APPKIT_FRAMEWORK/Versions/A/Headers/NSGlyphGenerator.h"
+cp "$PD_APPKIT_SRC/NSAttributedString.h" \
+    "$TEXTKIT_INCLUDE/NSAttributedString.h"
+cp "$PD_APPKIT_SRC/NSAttributedString.h" \
+    "$APPKIT_FRAMEWORK/Versions/A/Headers/NSAttributedString.h"
+for header in AppKitExport.h NSStringDrawing.h NSMutableAttributedString.h \
+    NSGraphicsContextFunctions.h NSGraphics.h NSRaise.h; do
+    cp "$PD_APPKIT_SRC/$header" "$TEXTKIT_INCLUDE/$header"
+    cp "$PD_APPKIT_SRC/$header" "$APPKIT_FRAMEWORK/Versions/A/Headers/$header"
+done
+cp "$PD_TEXTKIT_SRC/NSRangeArray.h" "$TEXTKIT_INCLUDE/NSRangeArray.h"
+cp "$PD_TEXTKIT_SRC/NSRangeArray.h" \
+    "$APPKIT_FRAMEWORK/Versions/A/Headers/NSRangeArray.h"
+mkdir -p "$TEXTKIT_SOURCE"
+cp "$PD_TEXTKIT_SRC/NSLayoutManager.m" \
+    "$PD_TEXTKIT_SRC/NSTypesetter.m" \
+    "$PD_TEXTKIT_SRC/NSRulerMarker+NSTextExtensions.m" \
+    "$PD_TEXTKIT_SRC/NSRulerMarker+NSTextExtensions.h" "$TEXTKIT_SOURCE/"
+patch --silent --forward --fuzz=0 -p0 -d "$TEXTKIT_SOURCE" \
+    < "$ROOT/patches/appkit/0028-textkit-ruler-headers-without-umbrella.patch"
+patch --silent --forward --fuzz=0 -p0 -d "$TEXTKIT_SOURCE" \
+    < "$ROOT/patches/appkit/0029-textkit-typesetter-writing-direction-abi.patch"
 cp "$ROOT/src/display/include/AppKit/AppKit.h" "$APPKIT_FRAMEWORK/Versions/A/Headers/"
 cp "$ROOT/src/display/include/AppKit/NSCompatibility.h" \
     "$ROOT/src/display/include/AppKit/NSGeometry.h" \
@@ -175,7 +262,11 @@ BASE_FLAGS=(
     -Wno-availability -Wno-nullability-completeness
     -Wno-everything
     -DPEAROS_CORETEXT_OBJC_TYPES=1 -DPEAROS_COREGRAPHICS_OBJC_TYPES=1
+    -DCORETEXT_INSIDE_BUILD=1
     -include "$ROOT/src/display/compat/puredarwin_availability.h"
+    -I"$ROOT/scripts/lib/compat"
+    -I"$ROOT/third_party/PureDarwin/src/Frameworks/OpenGL/include"
+    -I"$OBJ/textkit/include"
     -I"$APPKIT_PATCHED/decompiled/src" -I"$APPKIT_SRC"
     -I"$OUT/.obj/desktop-frameworks/include"
     -I"$ROOT/src/display/include" -I"$ROOT/src/display"
@@ -189,6 +280,20 @@ BASE_FLAGS=(
     -F"$PD_COREGRAPHICS/System/Library/Frameworks"
     -F"$CORETEXT/System/Library/Frameworks"
     -F"$PD_ONYX2D/System/Library/Frameworks"
+)
+APPKIT_SOURCE_FLAGS=(
+    -I"$ROOT/third_party/PureDarwin/src/Frameworks"
+    -I"$ROOT/third_party/PureDarwin/src/Libraries/CoreServices/include"
+)
+TEXTKIT_SOURCE_FLAGS=(
+    -I"$OBJ/textkit/include"
+    # Keep TextKit's selected classes ahead of the upstream header tree, but
+    # resolve the rest of AppKit through the BSD headers that match the classes
+    # already compiled into this framework. Mixing PureDarwin's historical
+    # NSView/NSText declarations with pearOS's current AppKit headers creates
+    # duplicate Objective-C interfaces and enum definitions in TextKit units.
+    -I"$OUT/.obj/desktop-frameworks/include"
+    -I"$ROOT/third_party/PureDarwin/src/Frameworks"
 )
 LINK_FLAGS=(
     -arch x86_64 -dylib -platform_version macos 26.5 26.5
@@ -214,7 +319,7 @@ compile_quartzcore() {
         source=$QC_PATCHED/src/$base
         object=$OBJ/quartzcore/${base%.*}.o
         echo "==> QuartzCore $base"
-        "$CC" "${BASE_FLAGS[@]}" -I"$QUARTZCORE_SRC/include" \
+        "${compiler[@]}" "${BASE_FLAGS[@]}" -I"$QUARTZCORE_SRC/include" \
             -c "$source" -o "$object" >>"$LOG" 2>&1
         objects+=("$object")
     done
@@ -241,7 +346,7 @@ compile_coreui() {
         [ -f "$source" ] || continue
         base=${source##*/}
         object=$OBJ/coreui/${base%.*}.o
-        "$CC" --target=x86_64-apple-macosx26.5 -mmacosx-version-min=26.5 \
+        "${compiler[@]}" --target=x86_64-apple-macosx26.5 -mmacosx-version-min=26.5 \
             -isysroot "$SDK" -O2 -fno-stack-protector -I"$COREUI_SRC" \
             -I"$COREUI_SRC/lzfse" -c "$source" -o "$object" >>"$LOG" 2>&1
         objects+=("$object")
@@ -257,6 +362,19 @@ compile_appkit() {
         [ -f "$source" ] || continue
         name=${source##*/}
         name=${name%.m}
+        if [ "$name" = NSTypesetter ]; then
+            # The local source only implements preference properties; the
+            # PureDarwin typesetter below supplies the layout engine used by
+            # the matching NSLayoutManager implementation.
+            echo "==> AppKit replacing incomplete NSTypesetter.m with TextKit implementation"
+            continue
+        fi
+        if [ "$name" = NSATSTypesetter ]; then
+            # PureDarwin's concrete TextKit implementation defines the same
+            # NSATSTypesetter class and supplies the actual layout engine.
+            echo "==> AppKit replacing placeholder NSATSTypesetter.m with TextKit implementation"
+            continue
+        fi
         if [ "$name" = NSSliderAccessoryBehavior ]; then
             # NSSliderAccessory.m contains the current combined implementation
             # of NSSliderAccessory and NSSliderAccessoryBehavior; the older
@@ -288,17 +406,45 @@ compile_appkit() {
         fi
         object=$OBJ/appkit/$name.o
         echo "==> AppKit $name.m"
-        "$CC" "${BASE_FLAGS[@]}" -I"$QUARTZCORE_SRC/include" \
+        "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+            -I"$QUARTZCORE_SRC/include" \
             -include "$ROOT/src/display/compat/puredarwin_appkit_types.h" \
             -c "$source" -o "$object" >>"$LOG" 2>&1
         objects+=("$object")
+    done
+    local textkit_source textkit_name
+    local -a textkit_sources=(
+        "$PD_APPKIT_SRC/NSGlyphGenerator.m"
+        "$ROOT/src/display/appkit_textkit_attributes.m"
+        "$ROOT/src/display/appkit_textkit_font.m"
+        "$TEXTKIT_SOURCE/NSLayoutManager.m"
+        "$PD_TEXTKIT_SRC/NSTextStorage.m"
+        "$PD_TEXTKIT_SRC/NSTextStorage_concrete.m"
+        "$TEXTKIT_SOURCE/NSTypesetter.m"
+        "$PD_TEXTKIT_SRC/NSTypesetter_concrete.m"
+        "$PD_TEXTKIT_SRC/NSBidiHelper.m"
+        "$PD_TEXTKIT_SRC/NSRangeArray.m"
+        "$TEXTKIT_SOURCE/NSRulerMarker+NSTextExtensions.m"
+    )
+    for textkit_source in "${textkit_sources[@]}"; do
+        textkit_name=${textkit_source##*/}
+        echo "==> AppKit PureDarwin TextKit $textkit_name"
+        "${compiler[@]}" "${TEXTKIT_SOURCE_FLAGS[@]}" \
+            "${BASE_FLAGS[@]}" \
+            -fno-objc-arc \
+            -include "$ROOT/src/display/compat/puredarwin_textkit_types.h" \
+            -include "$ROOT/src/display/compat/puredarwin_textkit_api.h" \
+            -I"$PD_APPKIT_SRC" -I"$PD_TEXTKIT_SRC" \
+            -c "$textkit_source" \
+            -o "$OBJ/appkit/pd-${textkit_name%.*}.o" >>"$LOG" 2>&1
+        objects+=("$OBJ/appkit/pd-${textkit_name%.*}.o")
     done
     # The BSD client is the transport adapter used by the AppKit open backend.
     local ws_source base
     for base in client ipc buffer evrec region compositor_sw; do
         ws_source=$WS_SRC/src/$base.c
         echo "==> AppKit WindowServer client $base.c"
-        "$CC" --target=x86_64-apple-macosx26.5 -mmacosx-version-min=26.5 \
+        "${compiler[@]}" --target=x86_64-apple-macosx26.5 -mmacosx-version-min=26.5 \
             -isysroot "$SDK" -O2 -fno-stack-protector \
             -D_DEFAULT_SOURCE -D_BSD_SOURCE \
             -I"$WS_SRC/include" -I"$WS_SRC/src" \
@@ -306,24 +452,63 @@ compile_appkit() {
             -c "$ws_source" -o "$OBJ/appkit/ws-$base.o" >>"$LOG" 2>&1
         objects+=("$OBJ/appkit/ws-$base.o")
     done
-    "$CC" "${BASE_FLAGS[@]}" -c "$ROOT/src/display/appkit_compat.m" \
+    "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+        -c "$ROOT/src/display/appkit_compat.m" \
         -o "$OBJ/appkit/appkit-compat.o" >>"$LOG" 2>&1
-    "$CC" "${BASE_FLAGS[@]}" -I"$APPKIT_PATCHED/decompiled/src" \
+    "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+        -include "$ROOT/src/display/compat/puredarwin_appkit_types.h" \
+        -c "$ROOT/src/display/appkit_textcontainer_compat.m" \
+        -o "$OBJ/appkit/appkit-textcontainer-compat.o" >>"$LOG" 2>&1
+    "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+        -I"$APPKIT_PATCHED/decompiled/src" \
         -c "$ROOT/src/display/appkit_event_monitors.m" \
         -o "$OBJ/appkit/appkit-event-monitors.o" >>"$LOG" 2>&1
-    "$CC" "${BASE_FLAGS[@]}" -I"$APPKIT_PATCHED/decompiled/src" \
+    "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+        -I"$APPKIT_PATCHED/decompiled/src" \
         -I"$QUARTZCORE_SRC/include" \
         -include "$ROOT/src/display/compat/puredarwin_appkit_types.h" \
         -c "$ROOT/src/display/appkit_terminal_compat.m" \
         -o "$OBJ/appkit/appkit-terminal-compat.o" >>"$LOG" 2>&1
+    local appkit_extra=()
+    for extra in appkit_window_api appkit_launchservices; do
+        if [ -f "$ROOT/src/display/$extra.m" ]; then
+            echo "==> AppKit compatibility $extra.m"
+            "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+                -I"$APPKIT_PATCHED/decompiled/src" \
+                -I"$QUARTZCORE_SRC/include" \
+                -include "$ROOT/src/display/compat/puredarwin_appkit_types.h" \
+                -c "$ROOT/src/display/$extra.m" \
+                -o "$OBJ/appkit/$extra.o" >>"$LOG" 2>&1
+            objects+=("$OBJ/appkit/$extra.o")
+        fi
+    done
+    if [ -f "$ROOT/src/display/pear_dock_client.m" ]; then
+        echo "==> AppKit Dock client pear_dock_client.m"
+        "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+            -I"$APPKIT_PATCHED/decompiled/src" \
+            -I"$QUARTZCORE_SRC/include" \
+            -include "$ROOT/src/display/compat/puredarwin_appkit_types.h" \
+            -c "$ROOT/src/display/pear_dock_client.m" \
+            -o "$OBJ/appkit/pear_dock_client.o" >>"$LOG" 2>&1
+        objects+=("$OBJ/appkit/pear_dock_client.o")
+    elif [ -f "$ROOT/src/display/pear_dock_client.c" ]; then
+        echo "==> AppKit Dock client pear_dock_client.c"
+        "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+            -I"$APPKIT_PATCHED/decompiled/src" \
+            -I"$QUARTZCORE_SRC/include" \
+            -c "$ROOT/src/display/pear_dock_client.c" \
+            -o "$OBJ/appkit/pear_dock_client.o" >>"$LOG" 2>&1
+        objects+=("$OBJ/appkit/pear_dock_client.o")
+    fi
     objects+=("$OBJ/appkit/appkit-compat.o" \
+        "$OBJ/appkit/appkit-textcontainer-compat.o" \
         "$OBJ/appkit/appkit-event-monitors.o" \
         "$OBJ/appkit/appkit-terminal-compat.o" "${COREUI_OBJECTS[@]}")
     "$LD" "${LINK_FLAGS[@]}" \
         -install_name /System/Library/Frameworks/AppKit.framework/Versions/A/AppKit \
         "${objects[@]}" -o "$APPKIT_FRAMEWORK/Versions/A/AppKit" >>"$LOG" 2>&1
     if llvm-nm -u "$APPKIT_FRAMEWORK/Versions/A/AppKit" |
-        grep -Eq '^__(NSAddKeyValueDependency|NSViewValidateRect)$'; then
+        grep -Eq '^(__NSAddKeyValueDependency|__NSViewValidateRect|_NS(Font|ForegroundColor|ParagraphStyle)AttributeInDictionary|_NSCurrentGraphicsPort|_NSConvertGlyphsToPackedGlyphs|_NS(Attachment|SpellingState|StrikethroughColor|UnderlineColor)AttributeName|_OBJC_CLASS_\$_NSRangeArray)$'; then
         echo "build-desktop-frameworks.sh: AppKit has unresolved local compatibility helpers" >&2
         exit 1
     fi
@@ -337,10 +522,40 @@ compile_appkit() {
         llvm-nm -u "$APPKIT_FRAMEWORK/Versions/A/AppKit" | grep '^_ws_' >&2
         exit 1
     fi
-    for symbol in _NSFrameRectWithWidth _NSStrikethroughStyleAttributeName; do
+    for symbol in _NSFrameRectWithWidth _NSStrikethroughStyleAttributeName \
+        _NSDocumentTypeDocumentAttribute _NSPlainTextDocumentType \
+        _NSHTMLTextDocumentType _NSRTFTextDocumentType _NSRTFDTextDocumentType \
+        _NSCharacterEncodingDocumentAttribute _NSStrokeWidthAttributeName \
+        _NSFontTraitsAttribute _NSFontWeightTrait _NSObservedObjectKey \
+        _NSObservedKeyPathKey _NSOptionsKey _NSImageNameApplicationIcon \
+        _NSImageNameCaution _NSImageNameNetwork \
+        _NSCollectionElementKindSectionHeader _NSSharingServiceNameComposeEmail \
+        _NSTableViewSelectionDidChangeNotification \
+        _NSViewFrameDidChangeNotification _NSWindowDidBecomeKeyNotification \
+        _NSWindowDidResignKeyNotification _NSUpdateDynamicServices _NSRectClip \
+        _NSPasteboardTypePNG _NSPasteboardTypeRTF _NSPasteboardTypeRTFD; do
         if ! llvm-nm -g --defined-only "$APPKIT_FRAMEWORK/Versions/A/AppKit" |
             awk -v symbol="$symbol" '$NF == symbol { found = 1 } END { exit !found }'; then
             echo "build-desktop-frameworks.sh: AppKit is missing $symbol" >&2
+            exit 1
+        fi
+    done
+    # Finder calls this struct-returning selector on NSString. A zero-context
+    # patch previously attached it to NSView and compiled without warning.
+    for method in 'boundingRectWithSize:options:attributes:' \
+        'drawWithRect:options:attributes:' 'localizedCaseInsensitiveContainsString:'; do
+        if ! llvm-nm -a "$APPKIT_FRAMEWORK/Versions/A/AppKit" |
+            rg -F -- "-[NSString(OpenDrawing) $method]" >/dev/null; then
+            echo "build-desktop-frameworks.sh: NSString drawing implementation missing: $method" >&2
+            exit 1
+        fi
+    done
+    for class_symbol in '_OBJC_CLASS_$_NSLayoutManager' \
+        '_OBJC_CLASS_$_NSTextStorage' '_OBJC_CLASS_$_NSTypesetter' \
+        '_OBJC_CLASS_$_NSGlyphGenerator'; do
+        if ! llvm-nm -g --defined-only "$APPKIT_FRAMEWORK/Versions/A/AppKit" |
+            awk -v symbol="$class_symbol" '$NF == symbol { found = 1 } END { exit !found }'; then
+            echo "build-desktop-frameworks.sh: TextKit implementation missing $class_symbol" >&2
             exit 1
         fi
     done
@@ -354,7 +569,9 @@ compile_smoke() {
 	local object=$OBJ/appkit/appkit-smoke.o
 	local output=$OUT/appkit-smoke
     echo "==> AppKit GUI smoke application"
-    "$CC" "${BASE_FLAGS[@]}" -I"$QUARTZCORE_SRC/include" \
+    "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+        -I"$QUARTZCORE_SRC/include" \
+        -include "$ROOT/src/display/compat/puredarwin_appkit_types.h" \
         -c "$ROOT/src/display/appkit_smoke.m" -o "$object" >>"$LOG" 2>&1
     "$LD" -arch x86_64 -platform_version macos 26.5 26.5 \
         -syslibroot "$SDK" -F"$FRAMEWORKS" \

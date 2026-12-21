@@ -103,24 +103,6 @@ diff --git a/controlcenter-cocoa/compat/CCCompat.h b/controlcenter-cocoa/compat/
 @@ -68,2 +44,0 @@
 -extern const void *CTFontDescriptorCreateWithAttributes(CFDictionaryRef attributes);
 -extern const struct __CTFont *CTFontCreateCopyWithAttributes(const struct __CTFont *font, double size, const void *matrix, const void *attributes);
-diff --git a/controlcenter-cocoa/CCStatusBar.m b/controlcenter-cocoa/CCStatusBar.m
---- a/controlcenter-cocoa/CCStatusBar.m
-+++ b/controlcenter-cocoa/CCStatusBar.m
-@@ -143 +143 @@ static CTFontRef clockFont(void)
--	f = CTFontCreateCopyWithAttributes(base, 13, NULL, d); CFRelease(d); CFRelease(base);
-+	f = CTFontCreateCopyWithAttributes(base, 13, NULL, d); CFRelease(d); CFRelease((__bridge CFTypeRef)base);
-@@ -149 +149 @@ static CTLineRef clockLine(CGFloat ink, CGFloat alpha)
--	NSDictionary *a = @{ (id)kCTFontAttributeName: (__bridge id)clockFont(), (id)kCTForegroundColorAttributeName: (__bridge id)col };
-+	NSDictionary *a = @{ (id)kCTFontAttributeName: (id)clockFont(), (id)kCTForegroundColorAttributeName: (__bridge id)col };
-diff --git a/controlcenter-cocoa/CCDraw.m b/controlcenter-cocoa/CCDraw.m
---- a/controlcenter-cocoa/CCDraw.m
-+++ b/controlcenter-cocoa/CCDraw.m
-@@ -73 +73 @@ static CTLineRef line(NSString *s, CGFloat size, BOOL bold, CGFloat grey)
--	NSDictionary *a = @{ (id)kCTFontAttributeName: (__bridge id)f, (id)kCTForegroundColorAttributeName: (__bridge id)col };
-+	NSDictionary *a = @{ (id)kCTFontAttributeName: (id)f, (id)kCTForegroundColorAttributeName: (__bridge id)col };
-@@ -75 +75 @@ static CTLineRef line(NSString *s, CGFloat size, BOOL bold, CGFloat grey)
--	CFRelease(f); CGColorRelease(col); return l;
-+	CFRelease((__bridge CFTypeRef)f); CGColorRelease(col); return l;
 diff --git a/dictionary/src/main.m b/dictionary/src/main.m
 --- a/dictionary/src/main.m
 +++ b/dictionary/src/main.m
@@ -246,12 +228,6 @@ diff --git a/quicktimeplayer/src/main.m b/quicktimeplayer/src/main.m
 @@ -61 +62 @@
 -	[m removeAllItems]; for (NSURL *u in NSDocumentController.sharedDocumentController.recentDocumentURLs) { NSMenuItem *i = [m addItemWithTitle: u.lastPathComponent action: @selector(recent:) keyEquivalent: @""]; i.target = self; i.representedObject = u; }
 +	for (NSURL *u in [(NSDocumentController *)NSDocumentController.sharedDocumentController recentDocumentURLs]) { NSMenuItem *i = [m addItemWithTitle: u.lastPathComponent action: @selector(recent:) keyEquivalent: @""]; i.target = self; i.representedObject = u; }
-diff --git a/screencapture/src/screencapture.m b/screencapture/src/screencapture.m
---- a/screencapture/src/screencapture.m
-+++ b/screencapture/src/screencapture.m
-@@ -124 +124 @@
--	if (which) name = [name stringByAppendingFormat: @" (%@)", which];
-+	if (which) name = [name stringByAppendingString: [NSString stringWithFormat: @" (%@)", which]];
 diff --git a/scripteditor/src/main.m b/scripteditor/src/main.m
 --- a/scripteditor/src/main.m
 +++ b/scripteditor/src/main.m
@@ -264,9 +240,9 @@ diff --git a/scripteditor/src/main.m b/scripteditor/src/main.m
 @@ -32 +32 @@
 -	NSString *type = [t isEqualToString: @"com.apple.applescript.script-bundle"] ? @"scptd" : @"scpt"; { NSDictionary *we = nil; BOOL ok = [s writeToURL: url ofType: type error: &we]; if (!ok && e) *e = [NSError errorWithDomain: @"OSAScriptErrorDomain" code: 1 userInfo: @{ NSLocalizedDescriptionKey: we[OSAScriptErrorMessageKey] ?: @"Could not save the script" }]; return ok; }
 +	if (e) *e = [NSError errorWithDomain: @"OSAScriptErrorDomain" code: 1 userInfo: @{ NSLocalizedDescriptionKey: err[OSAScriptErrorMessageKey] ?: @"The scripting component is not available." }]; return NO;
-@@ -88 +88 @@
--	NSToolbarItemGroup *pg = [NSToolbarItemGroup groupWithItemIdentifier: i images: @[ [NSImage imageWithSystemSymbolName: @"rectangle.bottomthird.inset.filled" accessibilityDescription: @"Show or hide results"], [NSImage imageWithSystemSymbolName: @"sidebar.right" accessibilityDescription: @"Show or hide the accessory view"] ] selectionMode: NSToolbarItemGroupSelectionModeSelectAny labels: @[ @"Results", @"Accessory" ] target: self action: @selector(paneGroup:)]; [pg setSelected: YES atIndex: 0]; return pg;
-+	NSToolbarItemGroup *pg = [NSToolbarItemGroup groupWithItemIdentifier: i images: @[ [NSImage imageWithSystemSymbolName: @"rectangle.bottomthird.inset.filled" accessibilityDescription: @"Show or hide results"], [NSImage imageWithSystemSymbolName: @"sidebar.right" accessibilityDescription: @"Show or hide the accessory view"] ] selectionMode: NSToolbarItemGroupSelectionModeSelectAny labels: @[ @"Results", @"Accessory" ] target: self action: @selector(paneGroup:)]; return pg;
+@@ -89 +89 @@
+-	NSToolbarItemGroup *pg = [NSToolbarItemGroup groupWithItemIdentifier: i images: @[ [NSImage pearSymbol: @"rectangle.bottomthird.inset.filled" accessibilityDescription: @"Show or hide results"], [NSImage pearSymbol: @"sidebar.right" accessibilityDescription: @"Show or hide the accessory view"] ] selectionMode: NSToolbarItemGroupSelectionModeSelectAny labels: @[ @"Results", @"Accessory" ] target: self action: @selector(paneGroup:)]; [pg setSelected: YES atIndex: 0]; return pg;
++	NSToolbarItemGroup *pg = [NSToolbarItemGroup groupWithItemIdentifier: i images: @[ [NSImage pearSymbol: @"rectangle.bottomthird.inset.filled" accessibilityDescription: @"Show or hide results"], [NSImage pearSymbol: @"sidebar.right" accessibilityDescription: @"Show or hide the accessory view"] ] selectionMode: NSToolbarItemGroupSelectionModeSelectAny labels: @[ @"Results", @"Accessory" ] target: self action: @selector(paneGroup:)]; return pg;
 @@ -60 +60 @@
 -	if (![s compileAndReturnError: &err]) { [self showPane: 1]; self.result.string = err[OSAScriptErrorMessageKey] ?: @"Compile error"; NSRange r = [err[OSAScriptErrorRangeKey] rangeValue]; if (r.length && NSMaxRange(r) <= src.length) { [self.source setSelectedRange: r]; [self.source scrollRangeToVisible: r]; } return NO; }
 +	if (![s compileAndReturnError: &err]) { [self showPane: 1]; self.result.string = err[OSAScriptErrorMessageKey] ?: @"Compile error"; return NO; }
@@ -335,10 +311,10 @@ diff --git a/textedit-mac/src/main.m b/textedit-mac/src/main.m
 @@ -79 +79 @@
 -	NSTextContainer *tc = [[NSTextContainer alloc] initWithSize: NSMakeSize(1e7, 1e7)]; tc.widthTracksTextView = NO; [lm addTextContainer: tc];
 +	NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize: NSMakeSize(1e7, 1e7)]; tc.widthTracksTextView = NO; [lm addTextContainer: tc];
-@@ -81 +81 @@
--	t.richText = self.rich; t.importsGraphics = self.rich; t.allowsUndo = YES; t.usesFindBar = YES; t.incrementalSearchingEnabled = YES; t.usesRuler = self.rich; t.usesFontPanel = YES; t.automaticSpellingCorrectionEnabled = PrefBool(@"CorrectSpellingAutomatically", YES);
-+	t.richText = self.rich; t.importsGraphics = self.rich; t.allowsUndo = YES; t.usesFindBar = YES; t.usesRuler = self.rich; t.usesFontPanel = YES; t.automaticSpellingCorrectionEnabled = PrefBool(@"CorrectSpellingAutomatically", YES);
-@@ -82 +82 @@
+@@ -93 +93 @@
+-	t.richText = self.rich; t.importsGraphics = self.rich; t.allowsUndo = YES; t.usesFindBar = YES; t.incrementalSearchingEnabled = YES; t.usesRuler = self.rich && kRulerWorks; t.usesFontPanel = YES; t.automaticSpellingCorrectionEnabled = PrefBool(@"CorrectSpellingAutomatically", YES);
++	t.richText = self.rich; t.importsGraphics = self.rich; t.allowsUndo = YES; t.usesFindBar = YES; t.usesRuler = self.rich && kRulerWorks; t.usesFontPanel = YES; t.automaticSpellingCorrectionEnabled = PrefBool(@"CorrectSpellingAutomatically", YES);
+@@ -94 +94 @@
 -	t.allowsDocumentBackgroundColorChange = YES; t.continuousSpellCheckingEnabled = PrefBool(@"CheckSpellingAsYouType", YES); t.grammarCheckingEnabled = PrefBool(@"CheckGrammarWithSpelling", NO);
 +	t.continuousSpellCheckingEnabled = PrefBool(@"CheckSpellingAsYouType", YES);
 diff --git a/ticketviewer/src/main.m b/ticketviewer/src/main.m

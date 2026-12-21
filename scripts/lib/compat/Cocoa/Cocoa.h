@@ -1,10 +1,157 @@
 #pragma once
 #include <CoreText/CoreText.h>
+/* PureDarwin's ApplicationServices umbrella references the Carbon IconRef
+ * handle without including its declaring header. Keep the SDK type available
+ * before AppKit pulls that umbrella into the application include graph. */
+typedef struct OpaqueIconRef *IconRef;
 #include <AppKit/AppKit.h>
 #include <Foundation/Foundation.h>
 #include <Foundation/NSCache.h>
+#include <Foundation/NSByteOrder.h>
+#include <pearos/SystemServicesAdds.h>
 #include <QuartzCore/QuartzCore.h>
+#include <CoreServices/AppleEvents.h>
 #include <string.h>
+@protocol NSSharingServicePickerToolbarItemDelegate <NSObject>
+- (NSArray *)itemsForSharingServicePickerToolbarItem:(id)pickerToolbarItem;
+@end
+@interface NSSharingServicePickerToolbarItem : NSToolbarItem
+@property (nullable, weak) id<NSSharingServicePickerToolbarItemDelegate> delegate;
+@property (readonly, getter=isShowing) BOOL showing;
+- (void)share:(nullable id)sender;
+@end
+/* The open Foundation headers omit this public NSString convenience method. */
+@interface NSString (PearOpenCompatibility)
+- (BOOL)localizedCaseInsensitiveContainsString:(NSString *)string;
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)useAuxiliaryFile
+          encoding:(NSStringEncoding)encoding error:(NSError **)error;
+@end
+/* Public SDK declarations not exposed by PureDarwin's compact headers. */
+extern NSString *const NSCharacterEncodingDocumentAttribute;
+@interface NSWorkspace (PearOpenWorkspaceCompatibility)
+- (nullable NSURL *)URLForApplicationToOpenContentType:(id)contentType;
+- (NSArray<NSURL *> *)URLsForApplicationsToOpenContentType:(id)contentType;
+@end
+@interface NSViewController (PearOpenSizingCompatibility)
+@property CGSize preferredContentSize;
+@end
+@interface NSSplitViewItem (PearOpenInspectorCompatibility)
++ (instancetype)inspectorWithViewController:(NSViewController *)viewController;
+@end
+@protocol NSTabViewDelegate <NSObject>
+@end
+@interface NSTabViewItem (PearOpenImageCompatibility)
+@property (strong) NSImage *image;
+@end
+@interface NSTableView (PearOpenRowCompatibility)
+@property BOOL usesAutomaticRowHeights;
+- (NSView *)viewAtColumn:(NSInteger)column row:(NSInteger)row makeIfNecessary:(BOOL)makeIfNecessary;
+@end
+@interface NSTextView (PearOpenLinkCompatibility)
+@property BOOL automaticLinkDetectionEnabled;
+@property BOOL automaticQuoteSubstitutionEnabled;
+@property (copy) NSArray<NSString *> *allowedInputSourceLocales;
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange;
+@end
+@interface NSScanner (PearOpenScannerCompatibility)
+@property (getter=isAtEnd, readonly) BOOL atEnd;
+@end
+@interface NSMenuItem (PearOpenSectionHeaderCompatibility)
++ (instancetype)sectionHeaderWithTitle:(NSString *)title;
+@end
+typedef NS_ENUM(NSInteger, NSTextFinderAction) {
+    NSTextFinderActionShowFindInterface = 1,
+    NSTextFinderActionNextMatch = 2
+};
+#ifndef NSRegularExpressionSearch
+#define NSRegularExpressionSearch 1024
+#endif
+#ifndef NSWindingRuleEvenOdd
+#define NSWindingRuleEvenOdd 1
+#endif
+CGContextRef CGPDFContextCreateWithURL(CFURLRef url, const CGRect *mediaBox,
+                                       CFDictionaryRef auxiliaryInfo);
+/* Foundation exports this resource key; its compact NSURL.h omits the symbol. */
+extern NSURLResourceKey const NSURLContentTypeKey;
+extern NSURLResourceKey const NSURLVolumeAvailableCapacityKey, NSURLVolumeIsReadOnlyKey,
+    NSURLVolumeNameKey, NSURLVolumeTotalCapacityKey;
+/* Public declarations from the pearOS SDK absent in the compact headers. */
+@interface NSString (PearSubstringEnumeration)
+- (void)enumerateSubstringsInRange:(NSRange)range options:(NSUInteger)options
+    usingBlock:(void (^)(NSString *, NSRange, NSRange, BOOL *))block;
+- (NSRange)rangeOfCharacterFromSet:(NSCharacterSet *)set options:(NSUInteger)options
+                             range:(NSRange)range;
+- (BOOL)canBeConvertedToEncoding:(NSStringEncoding)encoding;
+- (void)drawWithRect:(NSRect)rect options:(NSUInteger)options
+         attributes:(NSDictionary *)attributes;
+@end
+@interface NSViewController (PearSheetPresentation)
+@property (readonly) NSViewController *presentingViewController;
+- (void)presentViewControllerAsSheet:(NSViewController *)controller;
+- (void)dismissViewController:(NSViewController *)controller;
+@end
+@interface NSView (PearAccessibility)
+@property (copy) NSString *accessibilityIdentifier;
+@property (copy) NSString *accessibilityHelp;
+@property (copy) NSString *accessibilitySubrole;
+- (NSArray<NSString *> *)exposedBindings;
+@end
+@interface NSWindow (PearAccessibility)
+- (void)setAccessibilitySubrole:(NSString *)subrole;
+@property (copy) NSString *accessibilitySubrole;
+@end
+@interface NSTextView (PearScrolling)
++ (NSScrollView *)scrollableTextView;
+@end
+@interface NSSearchField (PearSearch)
+@property BOOL sendsSearchStringImmediately;
+@end
+@interface NSFileWrapper (PearDocumentAttachment)
+- (instancetype)initWithURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error;
+@end
+@interface NSDocumentController (PearDocumentOpening)
+- (void)openDocumentWithContentsOfURL:(NSURL *)url display:(BOOL)display
+                    completionHandler:(void (^)(NSDocument *, BOOL, NSError *))handler;
+@end
+#ifndef NSToolbarToggleInspectorItemIdentifier
+#define NSToolbarToggleInspectorItemIdentifier @"NSToolbarToggleInspectorItemIdentifier"
+#endif
+#ifndef NSFontDescriptorTraitItalic
+#define NSFontDescriptorTraitItalic (1UL << 0)
+#endif
+#ifndef NSLineJoinStyleRound
+#define NSLineJoinStyleRound NSRoundLineJoinStyle
+#endif
+#define NSTextMovementReturn NSReturnTextMovement
+/* Add the public text-field properties used by pearOS's shared nib-layout
+ * builder when compiling against the compact PureDarwin AppKit headers. */
+@interface NSTextField (PearLayoutCompatibility)
+@property (getter=isEditable) BOOL editable;
+@property (getter=isSelectable) BOOL selectable;
+@property CGFloat preferredMaxLayoutWidth;
+@property BOOL usesSingleLineMode;
+@end
+@interface NSSlider (PearLayoutCompatibility)
+@property (getter=isVertical) BOOL vertical;
+@end
+/* Constants are present in the pearOS Mach-O SDK, but not PureDarwin's
+ * compact system AppKit headers used by the Linux cross-build. */
+#ifndef NSDatePickerStyleTextFieldAndStepper
+#define NSDatePickerStyleTextFieldAndStepper 0
+#endif
+#ifndef NSDiacriticInsensitiveSearch
+#define NSDiacriticInsensitiveSearch 128
+#endif
+#ifndef NSDatePickerElementFlagYearMonthDay
+#define NSDatePickerElementFlagYearMonthDay 0x00e0
+#endif
+#ifndef NSDatePickerElementFlagHourMinute
+#define NSDatePickerElementFlagHourMinute 0x000c
+#endif
+/* PureDarwin uses the older NS*LineCapStyle spellings. */
+#ifndef NSLineCapStyleRound
+#define NSLineCapStyleRound NSRoundLineCapStyle
+#endif
 /* Some open SDK builds hide this declaration behind feature-test macros. */
 extern char *strchr(const char *string, int character);
 /* Public AppKit/CoreGraphics APIs used by upstream apps but omitted by the
@@ -136,6 +283,7 @@ typedef NS_ENUM(NSInteger, PearOSAppNSToolbarItemGroupSelectionMode) {
 
 @interface NSSplitViewItem (PearOSAppSDKCompatibility)
 @property (getter=isCollapsed) BOOL collapsed;
+@property (readonly, strong) NSSplitViewItem *animator;
 @end
 
 #ifndef NSTableViewNoColumnAutoresizing
@@ -230,6 +378,7 @@ extern NSString *const NSCollectionElementKindSectionHeader;
 
 @interface NSToolbarItem (PearOSAppSDKCompatibility)
 @property BOOL bordered;
+@property (copy) NSString *title;
 @end
 
 @interface NSSegmentedControl (PearOSAppSDKCompatibility)
@@ -259,6 +408,7 @@ typedef NS_ENUM(NSUInteger, PearOSAppNumberFormatterRoundingMode) {
 
 @interface NSMenuToolbarItem : NSToolbarItem
 @property (strong) NSMenu *menu;
+@property BOOL showsIndicator;
 @end
 
 #ifndef NSEdgeInsetsZero

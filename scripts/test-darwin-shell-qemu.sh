@@ -34,6 +34,7 @@
 #   PEAROS_ISO     optional ISO to boot instead of the temporary EFI FAT disk
 #   PEAROS_QEMU_VGA_ONLY=1 omit VirtIO-GPU and exercise VGA's WindowServer fallback
 #   PEAROS_QEMU_VMWARE_SVGA=1 use QEMU's VMware SVGA-II device (implies VGA-only)
+#   PEAROS_XPC_COPY_QEMU_TEST=1 run the explicitly staged libxpc regression
 #   PEARBOOT_DARWIN_LOG  serial log (default: /tmp/pearboot-darwin-shell.log)
 
 set -euo pipefail
@@ -385,6 +386,7 @@ export PEARBOOT_DARWIN_VIRTIO_RECOVERY=$VIRTIO_RECOVERY
 export PEARBOOT_DARWIN_TAP=$TAP
 export PEARBOOT_DARWIN_VGA_ONLY=$VGA_ONLY
 export PEARBOOT_QEMU_VMWARE_SVGA=$VMWARE_SVGA
+export PEAROS_XPC_COPY_QEMU_TEST=${PEAROS_XPC_COPY_QEMU_TEST:-0}
 
 expect -f - <<'EXPECT'
 set timeout $env(PEARBOOT_DARWIN_TIMEOUT)
@@ -878,6 +880,12 @@ if {$env(PEARBOOT_DARWIN_SERVICES) == 1} {
         "shell stopped after cfprefsd startup" {preferences daemon up}
 }
 
+}
+
+# This is explicitly enabled only for images that stage the guest regression.
+if {$env(PEAROS_XPC_COPY_QEMU_TEST) == 1} {
+    run_shell {/usr/libexec/pearos/tests/xpc-copy-test} \
+        "the staged libxpc copy regression failed" {xpc-copy: PASS}
 }
 
 # Split the marker in the command so echoed input cannot produce it.

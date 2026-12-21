@@ -1,0 +1,91 @@
+diff --git a/build-bsd.sh b/build-bsd.sh
+index a770804..c294587 100644
+--- a/build-bsd.sh
++++ b/build-bsd.sh
+@@ -22,1 +22,2 @@
+  for f in csstore lsdb; do clang $T -std=gnu11 -Wno-everything -O1 -c "$H/store/$f.c" -o "$OUT/o/$f.o" || ERR=1; done
++o="$OUT/o/lsd-NSURLCompatibility.o"; clang $OBJC -c "$H/lsd/NSURLCompatibility.m" -o "$o" 2>"$o.err" || { ERR=1; echo "== lsd/NSURLCompatibility"; grep error "$o.err" | head -30; }
+ [ $ERR = 0 ] || { echo "compile errors"; exit 1; }
+ for n in Foundation CoreFoundation; do
+diff --git a/lsd/NSURLCompatibility.m b/lsd/NSURLCompatibility.m
+new file mode 100644
+index 0000000..503e7a6
+--- /dev/null
++++ b/lsd/NSURLCompatibility.m
+@@ -0,0 +1,76 @@
++/* NSURL bookmark methods on top of PureDarwin CoreFoundation.
++ *
++ * The open PureDarwin Foundation NSURL class does not implement
++ * -bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:
++ * or +URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:,
++ * although CoreFoundation provides the CFURL bookmark functions. lsd writes
++ * the Alias of every registered bundle as bookmark data, so the missing
++ * selectors aborted the daemon during its first database build. These
++ * categories call the CFURL APIs directly and are used only by the
++ * FreeBSD/pearOS recipe (macOS already implements the methods). BSD-2-Clause. */
++#import <Foundation/Foundation.h>
++#import <CoreFoundation/CoreFoundation.h>
++
++@implementation NSURL (LSBookmarkCompatibility)
++- (NSData *)bookmarkDataWithOptions:(NSUInteger)options
++    includingResourceValuesForKeys:(NSArray *)keys
++    relativeToURL:(NSURL *)relativeURL
++    error:(NSError **)error
++{
++	CFErrorRef cfError = NULL;
++	CFDataRef data = CFURLCreateBookmarkData(kCFAllocatorDefault, (__bridge CFURLRef)self,
++	    (CFURLBookmarkCreationOptions)options, (__bridge CFArrayRef)keys,
++	    (__bridge CFURLRef)relativeURL, &cfError);
++	if (!data) {
++		if (error && cfError) *error = (__bridge_transfer NSError *)cfError;
++		else if (cfError) CFRelease(cfError);
++		return nil;
++	}
++	return (__bridge_transfer NSData *)data;
++}
++
+++ (NSURL *)URLByResolvingBookmarkData:(NSData *)bookmarkData
++    options:(NSUInteger)options
++    relativeToURL:(NSURL *)relativeURL
++    bookmarkDataIsStale:(BOOL *)isStale
++    error:(NSError **)error
++{
++	CFErrorRef cfError = NULL;
++	Boolean stale = false;
++	CFURLRef url = CFURLCreateByResolvingBookmarkData(kCFAllocatorDefault,
++	    (__bridge CFDataRef)bookmarkData, (CFURLBookmarkResolutionOptions)options,
++	    (__bridge CFURLRef)relativeURL, NULL, &stale, &cfError);
++	if (isStale) *isStale = stale ? YES : NO;
++	if (!url) {
++		if (error && cfError) *error = (__bridge_transfer NSError *)cfError;
++		else if (cfError) CFRelease(cfError);
++		return nil;
++	}
++	return (__bridge_transfer NSURL *)url;
++}
++
+++ (BOOL)writeBookmarkData:(NSData *)bookmarkData toURL:(NSURL *)url
++    options:(NSUInteger)options error:(NSError **)error
++{
++	CFErrorRef cfError = NULL;
++	Boolean ok = CFURLWriteBookmarkDataToFile((__bridge CFDataRef)bookmarkData,
++	    (__bridge CFURLRef)url, (CFURLBookmarkFileCreationOptions)options, &cfError);
++	if (!ok) {
++		if (error && cfError) *error = (__bridge_transfer NSError *)cfError;
++		else if (cfError) CFRelease(cfError);
++	}
++	return ok ? YES : NO;
++}
++
++/* Reading an Alias file has no open CoreFoundation implementation; keep the
++ * identity mapping so callers receive the URL they passed instead of
++ * crashing on an unimplemented selector. */
+++ (NSURL *)URLByResolvingAliasFileAtURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error
++{
++	(void)options; (void)error;
++	return url;
++}
++
++- (BOOL)startAccessingSecurityScopedResource { return YES; }
++- (void)stopAccessingSecurityScopedResource {}
++@end

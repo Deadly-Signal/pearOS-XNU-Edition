@@ -1,0 +1,20 @@
+--- a/finder-cocoa/FCBrowserViews.m
++++ b/finder-cocoa/FCBrowserViews.m
+@@ -269,0 +270,14 @@
++/* AppKit's open NSView subset does not yet propagate an enclosing frame change
++ * through autoresizing masks. Keep the scroll/clip/document frames coherent so
++ * Finder can lay out and draw the icon grid when its window is first sized. */
++- (void)syncScrollGeometry
++{
++	if (!grid) return;
++	NSRect bounds = self.bounds;
++	if (scroll) { scroll.frame = bounds; NSView *clip = [scroll valueForKey: @"contentView"]; clip.frame = scroll.bounds; }
++	else grid.frame = bounds;
++	[grid layoutSize];
++	[grid setNeedsDisplay: YES];
++}
++- (void)setFrame:(NSRect)frame { [super setFrame: frame]; [self syncScrollGeometry]; }
++
+@@ -289,1 +303,1 @@
+-- (void)resizeSubviewsWithOldSize:(NSSize)o { [super resizeSubviewsWithOldSize: o]; [grid layoutSize]; [grid setNeedsDisplay: YES]; }
++- (void)resizeSubviewsWithOldSize:(NSSize)o { [super resizeSubviewsWithOldSize: o]; [self syncScrollGeometry]; }

@@ -1,0 +1,5 @@
+--- NSTypesetter.h
++++ NSTypesetter.h
+@@ -116,1 +116,1 @@
+-- (NSTextTab *)textTabForGlyphLocation:(CGFloat)location writingDirection:(NSWritingDirection)direction maxLocation:(CGFloat)maxLocation;
++- (NSTextTab *)textTabForGlyphLocation:(CGFloat)location writingDirection:(NSInteger)direction maxLocation:(CGFloat)maxLocation;

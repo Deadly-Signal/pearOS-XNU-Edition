@@ -1,0 +1,20 @@
+--- a/decompiled/src/OpenDocument.m
++++ b/decompiled/src/OpenDocument.m
+@@ -319,3 +319,6 @@
+ @interface OpenLayer : NSObject { @public CGColorRef bg; CGFloat radius, opacity; }
++/* KVC needs typed accessors for Finder's sidebar and Calculator's root. */
++@property(nonatomic) BOOL masksToBounds;
++@property(nonatomic, copy) NSString *cornerCurve;
+ @end
+ @implementation OpenLayer
+@@ -350 +353,9 @@
+-    OpenLayer *l = [v layer]; if (![l isKindOfClass:[OpenLayer class]] || !l->bg) return;
++    OpenLayer *l = [v layer]; if (![l isKindOfClass:[OpenLayer class]]) return;
++    /* OpenDrawView saves the context around this view and its descendants. */
++    if (l.masksToBounds && l->radius > 0) {
++        CGPathRef clip = CGPathCreateWithRoundedRect(b, l->radius, l->radius, NULL);
++        CGContextAddPath(cg, clip);
++        CGContextClip(cg);
++        CGPathRelease(clip);
++    }
++    if (!l->bg) return;

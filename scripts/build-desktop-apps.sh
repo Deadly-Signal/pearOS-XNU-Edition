@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Build the pinned pearOS BSD Dock, Cocoa Finder, TopBar and Terminal for the
-# source-built Darwin GUI stack. This intentionally builds only the initial
-# desktop app set; unavailable apps are not written into Dock's default layout.
+# Build the core pearOS BSD Dock, Cocoa Finder, TopBar and Terminal for the
+# source-built Darwin GUI stack. The unified userland build adds the other
+# pinned application targets afterward; Dock skips any bundle absent at launch.
 
 set -euo pipefail
 
@@ -97,6 +97,7 @@ BASE_FLAGS=(
     -isysroot "$SDK" -O2 -fblocks -fobjc-exceptions
     -Wno-everything -Wno-availability -Wno-nullability-completeness
     -DPEAROS_CORETEXT_OBJC_TYPES=1 -DPEAROS_COREGRAPHICS_OBJC_TYPES=1
+    -DCORETEXT_INSIDE_BUILD=1
     -isystem "$RES"
     -I"$ROOT/src/display/include"
     -I"$ROOT/src/display/compat"
@@ -174,6 +175,10 @@ compile_dock() {
         < "$ROOT/patches/pearOS-apps/0025-dock-redraw-layer-updates.patch"
     patch --silent --forward --fuzz=0 -p1 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0046-dock-backing-damage.patch"
+    patch --silent --forward --fuzz=0 -p2 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0047-dock-alea-byte-search.patch"
+    patch --batch --silent --forward --fuzz=0 -p2 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0048-dock-darwin-client.patch"
 
     local -a names=(
         main DockPrefs DockServices DockServer DockAlea DockNotify DockWindow
@@ -225,6 +230,16 @@ compile_finder() {
     local -a sources=("$src"/*.m)
     local -a objects=()
     local source name object
+    patch --batch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0049-finder-browser-layout.patch"
+    patch --batch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0050-finder-populated-folder-diagnostics.patch"
+    patch --batch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0051-finder-icon-grid-layout.patch"
+    # Foundation now owns the bookmark option enums; retain Finder's method
+    # compatibility declarations without redefining SDK-provided option types.
+    patch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0052-finder-use-sdk-bookmark-options.patch"
     cp "$src/main.m" "$patched_main"
     patch --silent --forward -p1 -d "$OBJ/finder" \
         < "$ROOT/patches/pearOS-apps/0010-finder-log-desktop-ready.patch"

@@ -1,0 +1,13 @@
+diff --git a/common/PearLayout.h b/common/PearLayout.h
+index 4196d07..1e04e3f 100644
+--- a/common/PearLayout.h
++++ b/common/PearLayout.h
+@@ -108,7 +108,7 @@ static NSView *PearLayoutView(NSDictionary *d, id target) {
+ 		if (d[@"borderWidth"]) b.borderWidth = [d[@"borderWidth"] doubleValue]; if (d[@"cornerRadius"]) b.cornerRadius = [d[@"cornerRadius"] doubleValue]; if (d[@"borderType"]) b.borderType = (NSBorderType)[d[@"borderType"] integerValue];
+ 		if (d[@"borderColor"]) b.borderColor = PearLColor(d[@"borderColor"]);
+ 		NSDictionary *cv = [d[@"children"] firstObject];
+-		if (cv) { NSRect cf = PearLRect(cv[@"frame"]); b.contentViewMargins = NSMakeSize(cf.origin.x, cf.origin.y); b.contentView.frame = cf; PearLayoutKids(b.contentView, cv, target); }   /* the content view sits where the nib's did */
++		if (cv) { NSRect cf = PearLRect(cv[@"frame"]); b.contentViewMargins = NSMakeSize(cf.origin.x, cf.origin.y); [(NSView *)b.contentView setFrame: cf]; PearLayoutKids(b.contentView, cv, target); }   /* the content view sits where the nib's did */
+ 		v = b; d = @{ @"class": cls, @"frame": d[@"frame"] ?: @[], @"hidden": d[@"hidden"] ?: @NO, @"tooltip": d[@"tooltip"] ?: @"", @"identifier": d[@"identifier"] ?: @"", @"font": d[@"font"] ?: @{} };
+ 	} else if ([cls isEqual: @"NSStackView"]) {   /* the arranged views are placed by the stack itself; the app adds its own */
+ 		NSStackView *s = [[NSStackView alloc] initWithFrame: fr]; s.orientation = (NSUserInterfaceLayoutOrientation)[d[@"orientation"] integerValue]; s.spacing = [d[@"spacing"] doubleValue];

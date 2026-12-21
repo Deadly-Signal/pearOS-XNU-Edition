@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000056 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] apps: align browser and utility sources with open APIs
+
+Keep the source buildable against the implemented open AppKit and WebKit
+surface. Avoid calling selectors the current runtime does not provide.
+---
+diff --git a/pearscriptutility/src/main.m b/pearscriptutility/src/main.m
+--- a/pearscriptutility/src/main.m
++++ b/pearscriptutility/src/main.m
+@@ -66,1 +66,1 @@
+-	[self.pos cellAtRow: 0 column: 0].title = @"Top"; [self.pos cellAtRow: 1 column: 0].title = @"Bottom"; [self.pos selectCellAtRow: [d integerForKey: @"ApplicationScriptsPosition"] ? 1 : 0 column: 0]; self.pos.target = self; self.pos.action = @selector(scriptMenu:); [self.win.contentView addSubview: self.pos];
++	((NSButtonCell *)[self.pos cellAtRow: 0 column: 0]).title = @"Top"; ((NSButtonCell *)[self.pos cellAtRow: 1 column: 0]).title = @"Bottom"; [self.pos selectCellAtRow: [d integerForKey: @"ApplicationScriptsPosition"] ? 1 : 0 column: 0]; self.pos.target = self; self.pos.action = @selector(scriptMenu:); [self.win.contentView addSubview: self.pos];
+diff --git a/pafari/src/Browser.m b/pafari/src/Browser.m
+--- a/pafari/src/Browser.m
++++ b/pafari/src/Browser.m
+@@ -212,10 +212,8 @@
+ - (instancetype)initPrivate: (BOOL)priv {
+ 	if (!(self = [super init])) return nil;
+ 	_priv = priv; _tabs = [NSMutableArray array]; [[PBrowser all] addObject: self];
+-	_cfg = [WKWebViewConfiguration new]; _cfg.applicationNameForUserAgent = @"Version/26.6.2 Safari/605.1.15";
+-	if (priv) _cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+-	_cfg.preferences.javaScriptCanOpenWindowsAutomatically = YES; _cfg.preferences.fraudulentWebsiteWarningEnabled = [PPrefs() objectForKey: @"WarnAboutFraudulentWebsites"] ? [PPrefs() boolForKey: @"WarnAboutFraudulentWebsites"] : YES;
+-	if ([PPrefs() objectForKey: @"WebKitJavaScriptEnabled"] && ![PPrefs() boolForKey: @"WebKitJavaScriptEnabled"]) _cfg.defaultWebpagePreferences.allowsContentJavaScript = NO;
++	/* Keep configuration to the public subset implemented by PureDarwin WebKit. */
++	_cfg = [WKWebViewConfiguration new];
+ 	[self buildWindow];
+ 	return self;
+ }
+@@ -260,1 +258,1 @@
+-		NSToolbarItemGroup *g = [[NSToolbarItemGroup alloc] initWithItemIdentifier: ident]; g.subitems = @[b, f]; g.controlRepresentation = NSToolbarItemGroupControlRepresentationExpanded; g.selectionMode = NSToolbarItemGroupSelectionModeMomentary; g.label = @"Back/Forward"; _navItem = g; return g;
++		NSToolbarItemGroup *g = [[NSToolbarItemGroup alloc] initWithItemIdentifier: ident]; g.subitems = @[b, f]; g.label = @"Back/Forward"; _navItem = g; return g;
+@@ -264,1 +262,1 @@
+-		_addr.placeholderString = @"Search or enter website name"; _addr.alignment = NSTextAlignmentCenter; _addr.delegate = self; _addr.target = self; _addr.action = @selector(addressEntered:); _addr.sendsSearchStringImmediately = NO; _addr.sendsWholeSearchString = YES;
++		_addr.placeholderString = @"Search or enter website name"; _addr.alignment = NSTextAlignmentCenter; _addr.delegate = self; _addr.target = self; _addr.action = @selector(addressEntered:); _addr.sendsSearchStringImmediately = NO; ((NSSearchFieldCell *)_addr.cell).sendsWholeSearchString = YES;
+diff --git a/pafari/src/main.m b/pafari/src/main.m
+--- a/pafari/src/main.m
++++ b/pafari/src/main.m
+@@ -95,1 +95,1 @@
+-	if (a == @selector(toggleSidebar:)) { NSSplitViewController *sv = (NSSplitViewController *)b.window.contentViewController; BOOL hidden = sv.splitViewItems.firstObject.collapsed; i.title = hidden ? @"Show Sidebar" : @"Hide Sidebar"; return b != nil; }
++	if (a == @selector(toggleSidebar:)) { NSSplitViewController *sv = (NSSplitViewController *)b.window.contentViewController; BOOL hidden = ((NSSplitViewItem *)sv.splitViewItems.firstObject).collapsed; i.title = hidden ? @"Show Sidebar" : @"Hide Sidebar"; return b != nil; }

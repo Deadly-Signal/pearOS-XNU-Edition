@@ -1,7 +1,9 @@
 diff --git a/pty.c b/pty.c
+index a5a4a9d..ed3a35a 100644
 --- a/pty.c
 +++ b/pty.c
-@@ -32,20 +32,41 @@
+@@ -31,21 +31,42 @@ void pty_set_size(int fd, int cols, int rows)
+ 
  int pty_spawn(const char *shell, int cols, int rows, pid_t *pid)
  {
 +	/* Resolve the account before fork: Darwin directory lookups may use IPC.
@@ -24,7 +26,7 @@ diff --git a/pty.c b/pty.c
 -	if (p < 0) return -1;
 +	if (p < 0) { perror("terminal: forkpty"); return -1; }
  	if (p == 0) {
--		{ const char *cwd = getenv("TERMINAL_CWD"); if (cwd && *cwd) { if (chdir(cwd) == 0) setenv("PWD", cwd, 1); unsetenv("TERMINAL_CWD"); } }       /* a window opened for a folder (Finder: New Terminal at Folder) */
+-		{ const char *cwd = getenv("TERMINAL_CWD"); if (cwd && *cwd) { if (chdir(cwd) == 0) setenv("PWD", cwd, 1); unsetenv("TERMINAL_CWD"); } else { const char *h = getenv("HOME"); if (h && *h && chdir(h) == 0) setenv("PWD", h, 1); } }   /* as Terminal.app: a new shell starts in the home folder */       /* a window opened for a folder (Finder: New Terminal at Folder) */
 +		if (login && setenv("SHELL", shell, 1) < 0) {
 +			perror("terminal: SHELL"); _exit(127);
 +		}

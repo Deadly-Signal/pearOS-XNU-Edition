@@ -33,3 +33,5 @@ svga2_geometry_test = executable(
     native: true,
 )
 test('svga2-geometry', svga2_geometry_test)
+
+subdir('tests/mapkit')

@@ -7,10 +7,15 @@ from pathlib import Path
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit(f"usage: {sys.argv[0]} desktop-qemu.ppm")
+    args = sys.argv[1:]
+    print_cells = False
+    if "--print-cells" in args:
+        args.remove("--print-cells")
+        print_cells = True
+    if len(args) != 1:
+        sys.exit(f"usage: {sys.argv[0]} [--print-cells] desktop-qemu.ppm")
     scanout = runpy.run_path(str(Path(__file__).with_name("check-virtio-gpu-scanout.py")))
-    width, _, pixels = scanout["parse_ppm"](sys.argv[1])
+    width, _, pixels = scanout["parse_ppm"](args[0])
 
     def ink(x, y):
         # Both light and dark glyphs have sharp edges against the wallpaper.
@@ -21,6 +26,26 @@ def main():
         return any(abs(sum(p) - sum(scanout["pixel"](pixels, width, x, y + dy))) > 180
                    for dy in (-3, 3))
 
+    if print_cells:
+        # Report the contiguous ink runs of the menu bar as title cell centres
+        # so tests can click File/Edit without hardcoding their positions.
+        occupied = [any(ink(x, y) for y in range(4, 26)) for x in range(width)]
+        runs = []
+        start = None
+        last = None
+        for x, used in enumerate(occupied):
+            if used:
+                if start is None:
+                    start = x
+                last = x
+            elif start is not None and x - last > 6:
+                runs.append((start, last))
+                start = None
+        if start is not None:
+            runs.append((start, last))
+        for index, (begin, end) in enumerate(runs):
+            print(f"cell {index} {(begin + end) // 2} 15 {begin} {end}")
+        return
     # Count occupied columns independently so a single bright blob cannot
     # stand in for the logo, application title, several menus and the clock.
     missing = []

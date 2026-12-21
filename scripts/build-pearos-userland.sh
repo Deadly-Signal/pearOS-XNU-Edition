@@ -41,7 +41,8 @@ PD_REQUIRED_VARS=(
     PD_CORETEXT PD_COREGRAPHICS PD_FREETYPE PD_LIBPNG PD_LIBJPEG PD_ZLIB
     PD_LIBZ_DYLIB PD_LIBICONV PD_FONTCONFIG PD_EXPAT PD_MESA PD_LLVM \
     PD_VIRGL_SHIM \
-    PD_APP_FRAMEWORKS PD_APPKIT PD_AUDIO_TOOLBOX PD_COREVIDEO \
+    PD_APP_FRAMEWORKS PD_APPKIT PD_COREDATA PD_COCOA \
+    PD_AUDIO_TOOLBOX PD_CARBON PD_COREVIDEO \
     PD_IOSURFACE PD_OPENGL_FRAMEWORK PD_GLU \
     PD_DISK_ARBITRATION PD_SECURITY PD_IOKIT PD_SYSTEM_CONFIGURATION \
     PD_SYMPTOM_REPORTER PD_SQLITE3 PD_LIBSQLITE3
@@ -268,15 +269,25 @@ run_step pearos-daemons "$ROOT/scripts/build-pearos-daemons.sh" --force
 run_step framebuffer-client "$ROOT/scripts/build-pearframebuffer-client.sh" --force
 run_step windowserver "$ROOT/scripts/build-windowserver.sh" --force
 run_step desktop-frameworks "$ROOT/scripts/build-desktop-frameworks.sh"
+run_step pearos-frameworks "$ROOT/scripts/build-pearos-frameworks.sh"
 run_step desktop-dependencies "$ROOT/scripts/build-desktop-dependencies.sh"
 run_step pearos-daemon-extras "$ROOT/scripts/build-pearos-daemon-extras.sh"
 run_step pearos-system-services "$ROOT/scripts/build-pearos-services.sh"
 run_step desktop-apps "$ROOT/scripts/build-desktop-apps.sh"
+# Diagnostic only: source manifests omit some nested and dynamically loaded
+# dependencies, and a Mach-O provider may itself be an incomplete stub.
+audit_roots=(--root "$OUT")
+while IFS='=' read -r key value; do
+    case "$key" in PD_*)
+        value=${value#\"}
+        value=${value%\"}
+        [ ! -d "$value" ] || audit_roots+=(--root "$value")
+        ;;
+    esac
+done < "$PD_OUT/store-paths.env"
+run_step app-framework-audit python3 "$ROOT/scripts/audit-app-frameworks.py" \
+    --apps "$ROOT/third_party/pearOS-apps" "${audit_roots[@]}"
 run_step upstream-apps "$ROOT/scripts/build-pearos-apps.sh"
-
-run_step symbol-verification env WINDOWSERVER_OUT="$OUT" \
-    LLVM_NM=llvm-nm LLVM_OBJDUMP=llvm-objdump FILE=file \
-    "$ROOT/scripts/verify-pearos-userland-symbols.sh"
 
 if [ "$NO_STAGE" = 0 ]; then
     stage=$OUT/stage
@@ -309,14 +320,36 @@ if [ "$NO_STAGE" = 0 ]; then
         PEAROS_DAEMONS_OUT="$OUT" \
         WINDOWSERVER_OUT="$OUT" \
         "$ROOT/scripts/stage-pearos-userland.sh" --output "$stage"
+    # The staged verifier also validates every compiled output. Running a
+    # separate pre-stage scan duplicates a full llvm-nm/file walk of OUT.
+    # These two read-only checks cover disjoint properties, so overlap them
+    # after staging to reduce elapsed time without weakening either check.
     run_step staged-symbol-verification env \
         WINDOWSERVER_OUT="$OUT" \
         LLVM_NM=llvm-nm LLVM_OBJDUMP=llvm-objdump FILE=file \
-        "$ROOT/scripts/verify-pearos-userland-symbols.sh" --stage "$stage"
+        "$ROOT/scripts/verify-pearos-userland-symbols.sh" --stage "$stage" &
+    symbol_pid=$!
     run_step dependency-verification env \
         WINDOWSERVER_OUT="$OUT" PEAROS_USERLAND_STAGE="$stage" \
         LLVM_OBJDUMP=llvm-objdump FILE=file \
-        "$ROOT/scripts/verify-pearos-userland-dependencies.sh"
+        "$ROOT/scripts/verify-pearos-userland-dependencies.sh" &
+    dependency_pid=$!
+    # Wait for both so failures from either verifier remain fatal and both
+    # diagnostic logs are complete.
+    symbol_status=0
+    dependency_status=0
+    wait "$symbol_pid" || symbol_status=$?
+    wait "$dependency_pid" || dependency_status=$?
+    if [ "$symbol_status" -ne 0 ] || [ "$dependency_status" -ne 0 ]; then
+        if [ "$symbol_status" -ne 0 ]; then
+            exit "$symbol_status"
+        fi
+        exit "$dependency_status"
+    fi
+else
+    run_step symbol-verification env WINDOWSERVER_OUT="$OUT" \
+        LLVM_NM=llvm-nm LLVM_OBJDUMP=llvm-objdump FILE=file \
+        "$ROOT/scripts/verify-pearos-userland-symbols.sh"
 fi
 
 echo "pearOS Darwin userland build and verification complete."

@@ -1,0 +1,238 @@
+diff --git a/decompiled/src/NSApplication.h b/decompiled/src/NSApplication.h
+index d7bc927..c22ffd6 100644
+--- a/decompiled/src/NSApplication.h
++++ b/decompiled/src/NSApplication.h
+@@ -27,6 +27,10 @@ NS_ASSUME_NONNULL_BEGIN
+ - (nullable id)targetForAction:(SEL)action to:(nullable id)target from:(nullable id)sender;
+ 
+ - (void)run;
++
++/* pearOS open backend: keep the application's window list in sync. */
++- (void)_openAddWindow:(nullable NSWindow *)window;
++- (void)_openRemoveWindow:(nullable NSWindow *)window;
+ @end
+ 
+ /* The process-wide application instance (set by +sharedApplication). */
+diff --git a/decompiled/src/NSApplication.m b/decompiled/src/NSApplication.m
+index fb8e1ab..7c40274 100644
+--- a/decompiled/src/NSApplication.m
++++ b/decompiled/src/NSApplication.m
+@@ -55,6 +55,19 @@ static NSApplication *sSharedApplication = nil;   /* strong owner of the singlet
+ /* -[NSApplication isRunning] 0x184f00e74 (_running > 0). */
+ - (BOOL)isRunning { return _running > 0; }
+ 
++/* pearOS open backend: the open layer registers every NSWindow it creates. */
++- (void)_openAddWindow:(NSWindow *)window
++{
++    if (!window || !_windows) return;
++    if (![_windows containsObject:window]) [_windows addObject:window];
++}
++
++- (void)_openRemoveWindow:(NSWindow *)window
++{
++    if (!window || !_windows) return;
++    [_windows removeObjectIdenticalTo:window];
++}
++
+ - (NSArray<NSWindow *> *)windows { return [_windows copy]; }
+ 
+ /* -[NSApplication targetForAction:to:from:]
+diff --git a/decompiled/src/OpenBackend.h b/decompiled/src/OpenBackend.h
+index ce667ba..06c5eea 100644
+--- a/decompiled/src/OpenBackend.h
++++ b/decompiled/src/OpenBackend.h
+@@ -13,5 +13,8 @@ void OpenMenuBarShow(void);			/* the bar of the application: drawn into a window
+ void OpenMenuBarUpdate(void);			/* draws the bar again and hands it over when its titles moved */
+ int OpenMenuBarHandOver(NSWindow *w, const int32_t *brk, int n);	/* SetMenuBars with the window as the image; 0 when the window server took it */
+ void OpenWindowEnsure(NSWindow *w);			/* the window server window of an NSWindow, made if needed (not ordered in) */
++void OpenWindowMakeKey(NSWindow *w);		/* make the NSWindow the key window, redraw both title bars and notify delegates */
++NSWindow *OpenMainWindow(void);			/* the application's main window (last keyed titled window) */
++BOOL OpenWindowIsOrdered(NSWindow *w);		/* YES when the window is currently ordered in on the server */
+ CGFloat OpenScreenWidth(void);
+ CGFloat OpenScreenHeight(void);
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index fe40b19..28f142c 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -28,6 +28,7 @@ extern void OpenDrawCheck(CGContextRef cg, CGRect box, BOOL radio, BOOL on);
+ static ws_conn *sConn;
+ static NSMapTable *sWindows;
+ static NSWindow *sKeyWindow;			/* wsd window id -> NSWindow (weak) */
++static NSWindow *sMainWindow;			/* the application's main window (the last titled key window) */
+ static int sScreenW = 1280, sScreenH = 800;
+ 
+ /* Monotonic timing for opt-in diagnosis of synchronous AppKit repaint work. */
+@@ -112,6 +113,9 @@ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+         fprintf(stderr, "pearos trace: bitmap context create complete %p\n", (void *)o->cg);
+     CGColorSpaceRelease(cs);
+     objc_setAssociatedObject(w, kOpenWinKey, o, OBJC_ASSOCIATION_RETAIN);
++    /* Track the NSWindow in NSApp.windows so delegates, reopen handling and the
++     * Window menu can enumerate every window the application created. */
++    if (NSApp && [NSApp respondsToSelector:@selector(_openAddWindow:)]) [NSApp performSelector:@selector(_openAddWindow:) withObject:w];
+     if (!sWindows) sWindows = [NSMapTable strongToWeakObjectsMapTable];
+     [sWindows setObject:w forKey:@(o->win.id)];
+     ws_win_set_event_mask(c, &o->win, -1);
+@@ -234,6 +238,43 @@ void OpenWindowDisplay(NSWindow *w)
+ }
+ 
+ NSWindow *OpenKeyWindow(void) { return sKeyWindow; }
++NSWindow *OpenMainWindow(void) { return sMainWindow; }
++BOOL OpenWindowIsOrdered(NSWindow *w) { OpenWin *o = OpenWinOf(w, NO); return o && o->shown; }
++
++/* Notify the delegate and observers about a key-window change the same way
++ * AppKit does. The open backend currently has no NSWindow notification
++ * center observer for these names, so call the delegate directly and post the
++ * public notification for application code that observes it. */
++static void OpenPostWindowNotification(NSString *name, NSWindow *w, SEL delegateSelector)
++{
++    id d = [w delegate];
++    NSNotification *n = [NSNotification notificationWithName:name object:w];
++    if (d && [d respondsToSelector:delegateSelector]) {
++        ((void (*)(id, SEL, id))objc_msgSend)(d, delegateSelector, n);
++    }
++    @try { [[NSNotificationCenter defaultCenter] postNotification:n]; } @catch (NSException *e) { }
++}
++
++void OpenWindowMakeKey(NSWindow *w)
++{
++    if (!w) return;
++    OpenWin *o = OpenWinOf(w, NO);
++    if (!o) { (void)OpenWinOf(w, YES); o = OpenWinOf(w, NO); }
++    NSWindow *old = sKeyWindow;
++    if (old == w) {
++        if (o && sConn) ws_win_set_key(sConn, &o->win);
++        return;
++    }
++    sKeyWindow = w;
++    if ([w styleMask] & 1) sMainWindow = w;		/* titled windows take the main-window role, like AppKit */
++    if (o && sConn && [w level] < 24) ws_win_set_key(sConn, &o->win);
++    /* Both title bars change appearance: the old key window loses the coloured
++     * traffic lights, the new key window gains them. */
++    if (old) { OpenWindowDisplay(old); OpenPostWindowNotification(@"NSWindowDidResignKeyNotification", old, @selector(windowDidResignKey:)); }
++    OpenWindowDisplay(w);
++    OpenPostWindowNotification(@"NSWindowDidBecomeKeyNotification", w, @selector(windowDidBecomeKey:));
++    OpenMenuBarUpdate();
++}
+ CGFloat OpenScreenWidth(void) { OpenConn(); return sScreenW > 0 ? sScreenW : 1280; }
+ CGFloat OpenScreenHeight(void) { OpenConn(); return sScreenH > 0 ? sScreenH : 800; }
+ void OpenWindowEnsure(NSWindow *w) { (void)OpenWinOf(w, YES); }
+@@ -248,7 +289,6 @@ int OpenMenuBarHandOver(NSWindow *w, const int32_t *brk, int n)
+     int rc = ws_transaction_commit(sConn, tx, k, 0); if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: menu bar handed over (window %u, %d cells): rc %d\n", o->win.id, n, rc);
+     return rc;
+ }
+-BOOL OpenWindowIsOrdered(NSWindow *w) { OpenWin *o = OpenWinOf(w, NO); return o && o->shown; }
+ void OpenWindowOrderFront(NSWindow *w)
+ {
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front begin\n");
+@@ -268,8 +308,15 @@ void OpenWindowOrderFront(NSWindow *w)
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front ordered\n");
+     int keyRC = 0;
+     if ([w level] < 24) {
++        /* Ordering front makes the window key; use the shared helper so the
++         * previous window loses its focus colour and delegates are notified. */
++        NSWindow *old = sKeyWindow;
++        if (old != w && old) { OpenWindowDisplay(old); OpenPostWindowNotification(@"NSWindowDidResignKeyNotification", old, @selector(windowDidResignKey:)); }
+         keyRC = ws_win_set_key(sConn, &o->win);
+         sKeyWindow = w;
++        if ([w styleMask] & 1) sMainWindow = w;
++        OpenWindowDisplay(w);
++        if (old != w) OpenPostWindowNotification(@"NSWindowDidBecomeKeyNotification", w, @selector(windowDidBecomeKey:));
+     } /* Status windows must not activate their process. */
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: order front keyed\n");
+     OpenMenuBarUpdate();
+@@ -371,8 +418,18 @@ static void OpenDispatch(const ws_event *e)
+         else if (ty == NSEventTypeLeftMouseDragged) [v mouseDragged:ev];
+         else [v mouseMoved:ev];
+         break; }
+-    case WS_EV_FOCUS_IN: { OpenWin *fo = OpenWinOf(w, NO); if (fo && fo->tb) { sKeyWindow = w; OpenMenuBarUpdate(); } break; }
+-    case WS_EV_FOCUS_OUT: { if ([cv respondsToSelector:@selector(_openFocusOut)]) [cv performSelector:@selector(_openFocusOut)]; break; }
++    case WS_EV_FOCUS_IN: { OpenWin *fo = OpenWinOf(w, NO); if (fo && fo->tb) { OpenWindowMakeKey(w); } else if (fo) { sKeyWindow = w; OpenMenuBarUpdate(); } break; }
++    case WS_EV_FOCUS_OUT: {
++        /* Losing key focus clears the title bar focus colour even when the
++         * next key window belongs to another application. */
++        if (sKeyWindow == w) {
++            sKeyWindow = nil;
++            OpenWindowDisplay(w);
++            OpenPostWindowNotification(@"NSWindowDidResignKeyNotification", w, @selector(windowDidResignKey:));
++            OpenMenuBarUpdate();
++        }
++        if ([cv respondsToSelector:@selector(_openFocusOut)]) [cv performSelector:@selector(_openFocusOut)];
++        break; }
+     case WS_EV_SCROLL: {
+         NSView *v = [cv hitTest:p];
+         while (v && ![v respondsToSelector:@selector(_openScrollBy:)]) v = [v superview];
+@@ -666,7 +723,13 @@ static const void *kOpenPressed = &kOpenPressed;
+  * (not resolveInstanceMethod: that one is also asked by respondsToSelector:, and the answer YES would be wrong; OPEN_STRICT=1 keeps the exception) ---- */
+ static BOOL OpenInheritsOurs(Class c)
+ {
+-    for (; c; c = class_getSuperclass(c)) { const char *img = class_getImageName(c); if (img && strstr(img, "/open/")) return YES; }
++    for (; c; c = class_getSuperclass(c)) {
++        const char *img = class_getImageName(c);
++        /* Accept both the development /open/ layout and the staged system
++         * path (/System/Library/Frameworks/AppKit.framework/...); otherwise
++         * subclasses such as FCDesktopWindow or app windows abort on a gap. */
++        if (img && (strstr(img, "/open/") || strstr(img, "AppKit.framework/"))) return YES;
++    }
+     return NO;
+ }
+ static IMP sOrigSig, sOrigFwd, sOrigCSig, sOrigCFwd;
+@@ -678,27 +741,55 @@ static void OpenLogGap(Class c, SEL s, BOOL cls)
+     if ([sLogged containsObject:k]) return; [sLogged addObject:k];
+     { char ch[256] = ""; for (Class k = class_getSuperclass(c); k && strlen(ch) < 200; k = class_getSuperclass(k)) { strcat(ch, " < "); strcat(ch, class_getName(k)); } fprintf(stderr, "open: unimplemented %c[%s %s]  (%s)\n", cls ? '+' : '-', class_getName(c), sel_getName(s), ch); }
+ }
++/* A plausible method signature for an unimplemented AppKit selector: setters
++ * take one object and return void; predicates return BOOL; numeric properties
++ * return NSInteger/CGFloat; remaining selectors return object pointers. Using
++ * a generic "@@:" for every gap made callers of value-returning methods read
++ * the wrong ABI. Unknown methods still answer zero/nil safely. */
++static const char *OpenGapTypes(SEL s)
++{
++    const char *n = sel_getName(s);
++    if (strncmp(n, "set", 3) == 0 && strchr(n, ':')) return "v@:@";
++    if (strncmp(n, "is", 2) == 0 || strncmp(n, "has", 3) == 0 || strncmp(n, "can", 3) == 0 ||
++        strncmp(n, "should", 6) == 0 || strncmp(n, "accepts", 7) == 0 || strncmp(n, "responds", 8) == 0)
++        return "c@:";
++    if (strstr(n, "count") || strstr(n, "integer") || strstr(n, "index") || strstr(n, "tag") ||
++        strstr(n, "row") || strstr(n, "numberOf") || strstr(n, "mode") || strstr(n, "style"))
++        return "q@:";
++    if (strstr(n, "float") || strstr(n, "double") || strstr(n, "alpha") || strstr(n, "width") ||
++        strstr(n, "height") || strstr(n, "size") || strstr(n, "length") || strstr(n, "scale"))
++        return "d@:";
++    if (strchr(n, ':')) return "v@:@";
++    return "@@:";
++}
++static void OpenZeroReturn(NSInvocation *inv)
++{
++    NSUInteger len = [[inv methodSignature] methodReturnLength];
++    if (!len) return;
++    void *zero = calloc(1, len);
++    if (zero) { [inv setReturnValue:zero]; free(zero); }
++}
+ static id OpenSig(id self, SEL _cmd, SEL s)
+ {
+     id sig = ((id(*)(id, SEL, SEL))sOrigSig)(self, _cmd, s);
+-    if (!sig && !getenv("OPEN_STRICT") && OpenInheritsOurs(object_getClass(self))) { OpenLogGap(object_getClass(self), s, NO); sig = [NSMethodSignature signatureWithObjCTypes:"@@:"]; }
++    if (!sig && !getenv("OPEN_STRICT") && OpenInheritsOurs(object_getClass(self))) { OpenLogGap(object_getClass(self), s, NO); sig = [NSMethodSignature signatureWithObjCTypes:OpenGapTypes(s)]; }
+     return sig;
+ }
+ static void OpenFwd(id self, SEL _cmd, NSInvocation *inv)
+ {
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: fwd %s on %s inherits=%d\n", sel_getName([inv selector]), class_getName(object_getClass(self)), (int)OpenInheritsOurs(object_getClass(self)));
+-    if (!getenv("OPEN_STRICT") && OpenInheritsOurs(object_getClass(self)) ) { id zero = nil; if ([[inv methodSignature] methodReturnLength] == sizeof(id)) [inv setReturnValue:&zero]; return; }
++    if (!getenv("OPEN_STRICT") && OpenInheritsOurs(object_getClass(self)) ) { OpenZeroReturn(inv); return; }
+     ((void(*)(id, SEL, id))sOrigFwd)(self, _cmd, inv);
+ }
+ static id OpenCSig(id self, SEL _cmd, SEL s)
+ {
+     id sig = ((id(*)(id, SEL, SEL))sOrigCSig)(self, _cmd, s);
+-    if (!sig && !getenv("OPEN_STRICT") && OpenInheritsOurs((Class)self)) { OpenLogGap((Class)self, s, YES); sig = [NSMethodSignature signatureWithObjCTypes:"@@:"]; }
++    if (!sig && !getenv("OPEN_STRICT") && OpenInheritsOurs((Class)self)) { OpenLogGap((Class)self, s, YES); sig = [NSMethodSignature signatureWithObjCTypes:OpenGapTypes(s)]; }
+     return sig;
+ }
+ static void OpenCFwd(id self, SEL _cmd, NSInvocation *inv)
+ {
+-    if (!getenv("OPEN_STRICT") && OpenInheritsOurs((Class)self) ) { id zero = nil; if ([[inv methodSignature] methodReturnLength] == sizeof(id)) [inv setReturnValue:&zero]; return; }
++    if (!getenv("OPEN_STRICT") && OpenInheritsOurs((Class)self) ) { OpenZeroReturn(inv); return; }
+     ((void(*)(id, SEL, id))sOrigCFwd)(self, _cmd, inv);
+ }
+ #define _XOPEN_SOURCE 600

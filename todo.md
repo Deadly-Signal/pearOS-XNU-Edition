@@ -197,33 +197,64 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       dependencies. The unified `scripts/build-pearos-userland.sh` entry point,
       app recipe inventory, staging and load-command verifiers are implemented
       and wired into the source-build and both ISO workflows. Both ISO builds
-      require the full staged payload before packaging. The complete
-      local cache-first Linux build compiled all 47 upstream app targets,
-      staged the userland, passed symbol/architecture/entry-point checks, and
-      resolved all 204 staged Mach-O binaries' required load commands.
+      require the full staged payload before packaging. The current inventory
+      has 134 top-level directories: 132 app build targets, shared `common`,
+      and Chess (explicitly skipped because its fallback requires unavailable
+      Apple Metal/MetalKit/SceneKit/GameKit SDKs and providers). All 132
+      supported app targets and the Automator/MapKit subsets compiled locally.
       AppServerSupport and BackgroundTaskManagement are explicitly weak loads
       because no open runtime providers are shipped.
+      The manifest framework audit reports missing Mach-O providers before app
+      compilation; presence does not establish symbol or behavioral support.
       PureDarwin source rebuilds for IOSurface, OpenGL, GLU, the virgl shim and
       LLVM passed. PureDarwin's signed Hydra cache is now the default for the
       complete pearOS-bsd build; the scheduled/manual userland workflow uses
       those prebuilt outputs and offers a separate opt-in full PureDarwin source
       rebuild. A cache dry-run for the pinned PureDarwin revision found only
       eight uncached derivations among the manifest targets. A local fallback
-      build recovered the hash-invalid Swift toolchain substitute, and the
-      focused app-framework output then built successfully. A fresh full-
-      userland ISO regression now passes in QEMU: staging installs the
-      source-built CoreGraphics exports used by Finder and Dock, and the
-      LaunchServices build supplies the missing bounded `xpc_copy` operation.
-      Dock/Finder/TopBar readiness, wallpaper and icons, Terminal input,
-      WindowServer scanout, AppKit and QuartzCore all passed; the desktop
-      screenshot was captured. The full userland now checks for Clang 19's
-      generic bit-count builtins before building against PureDarwin libc++.
-      Keep this item open until the bootable-ISO CI
-      run confirms them.
+      build recovered the hash-invalid Swift toolchain substitute. External
+      staged symbol and load-closure verification now passes for 315 binaries,
+      including Cocoa/CoreData and AinuIM. A separate static binding audit now
+      reads chained and legacy imports and checks ordinal-selected providers
+      and re-exports. The baseline stable-stage scan found `_xpc_copy` missing
+      from the designated libSystem provider for `distnoted` and `lsd-stub`.
+      The patched provider now exports `_xpc_copy` from libxpc and re-exports it
+      through libSystem; an audit of the exact latest provider reports
+      `distnoted` 33/0, `lsd-stub` 48/0, and the XPC test 37/0
+      resolved/unresolved imports. Process-context flat/weak lookups elsewhere
+      remain explicitly indeterminate. The fresh-ISO guest test passes its
+      array/scalar/error/cycle and copied-file-descriptor lifetime assertions.
+      An isolated audit overlay with the rebuilt AppKit resolved every
+      two-level import in AppKit, Finder, Dock, TopBar, Terminal, Calculator,
+      TextEdit, Activity Monitor, Console, and Script Editor; process-context
+      imports remain indeterminate in AppKit and several app bundles.
+      PureDarwin TextKit 1 now has the selected NSFont metric/glyph methods and
+      NSRangeArray implementation linked into AppKit; the GUI smoke passes
+      guest selector, glyph-layout, and text-container-origin assertions. The
+      three reported window selectors (`makeKeyWindow`, `setSubtitle:`, and
+      `setTitlebarAppearsTransparent:`) were exercised by Finder, Activity
+      Monitor, and Calculator startup without unrecognized-selector failures.
+      The current fresh-ISO QEMU
+      desktop run passed: File-to-Edit replacement and menu toggle with one
+      popup, focused colored traffic lights, Terminal running/minimize/restore
+      without a second launch, Finder readiness and populated-folder navigation,
+      Calculator launch without selector errors or crashes, and TextEdit,
+      Activity Monitor, Console and Script Editor launch/check-in. The initial
+      screenshot visibly contains all seven pinned app icons. AppKit TextKit
+      runtime smoke and Automator/MapKit framework tests also passed. The managed
+      stage and root image passed all 315 dependency closures; the patched XPC
+      guest test passed with status 0. A fresh UEFI ISO embeds that root image.
+      GitHub CI remains pending.
+      The full userland checks for Clang 19's generic bit-count builtins before
+      building against PureDarwin libc++.
 - [x] Define the `macdeps` policy: no Apple binaries in the repository; users
       may supply their own system disk. **Policy documented** in
       `docs/LICENSING.md` and `docs/ARCHITECTURE.md`; any future helper must
       remain local-only and must never package or publish Apple binaries.
+
+- [x] Runtime-validate the shared libxpc `xpc_copy` provider and independent
+      array/handle ownership with `tests/xpc/copy.c` on the fresh ISO; the guest
+      prints `xpc-copy: PASS` and exits with status 0.
 
 ## Phase 4 — pearOS desktop
 
@@ -449,9 +480,23 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       Terminal and menu bar, plus the bundled wallpaper. QEMU verifies Dock
       launching, visible upright Terminal output/PTY input, Finder artwork,
       menu-bar text and clock, WindowServer drawing, AppKit and QuartzCore.
-- [ ] Integrate and runtime-validate Control Center, Spotlight and TextEdit in
-      the desktop session. Their app targets are part of the full userland
-      build, but build coverage does not imply runtime integration.
+      The desktop regression asserts exclusive File/Edit switching and
+      dismissal, focused traffic lights, minimized-window restoration, Calculator
+      startup, and artwork for all seven pinned icons; the fresh-ISO rerun passed.
+- [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
+      session. The fresh-ISO local desktop run passed Dock startup/crash
+      assertions and screenshot checks for TextEdit, Activity Monitor, Console
+      and Script Editor; keep the item open until the bootable-ISO CI run passes.
+- [ ] Connect InputMethodKit's in-process controllers to desktop text clients
+      across processes and verify AinuIM marked text, editing and commit in QEMU.
+- [ ] Validate the staged PureDarwin Carbon/HIToolbox keyboard-layout subset
+      with the pearOS input path; its fixed layouts do not discover input methods.
+- [ ] Expand the Automator subset beyond loss-preserving observed workflow
+      plist handling: action loading/execution and editing connected workflows
+      are explicitly unsupported.
+- [ ] Add a real MapKit data provider and rendering/interaction; the current
+      view retains validated coordinate state and remains transparent without
+      map data.
 - [ ] pearOS theming and Liquid Glass (`Solarium`) on XNU.
 - [ ] Installer and first-boot experience (auto-login for the VM image).
 

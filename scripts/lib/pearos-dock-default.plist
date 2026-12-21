@@ -18,6 +18,76 @@
 				<integer>41</integer>
 			</dict>
 		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/calculator/Calculator.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/textedit/TextEdit.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/activitymonitor/Activity Monitor.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/console/Console.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/scripteditor/Script Editor.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
 	</array>
 	<key>persistent-others</key>
 	<array/>

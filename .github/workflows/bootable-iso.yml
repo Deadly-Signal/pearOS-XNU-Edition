@@ -52,7 +52,9 @@ jobs:
         run: rustup toolchain install nightly --profile minimal --component rust-src --target x86_64-unknown-uefi
 
       - name: Verify live Q35 AML link programming and IOAPIC delivery
-        run: python3 tests/qemu/q35-apic-routing.py --aml
+        run: |
+          python3 -m unittest discover -s tests -p test_app_framework_audit.py
+          python3 tests/qemu/q35-apic-routing.py --aml
 
       - name: Install Nix for the open-source Darwin runtime
         uses: cachix/install-nix-action@v31
@@ -80,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
-          PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland bash scripts/build-iso-userland.sh
+          PEAROS_XPC_COPY_QEMU_TEST=1 PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland bash scripts/build-iso-userland.sh
 
       - name: Upload kernel and graphics build diagnostics
         if: failure()
@@ -114,10 +116,11 @@ jobs:
         run: |
           export PEAROS_ISO="$PWD/build/pearos-x86_64.iso"
           bash scripts/test-windowserver-damage.sh
-          ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
+          PEAROS_XPC_COPY_QEMU_TEST=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           PEAROS_QEMU_VGA_ONLY=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           PEAROS_QEMU_VMWARE_SVGA=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-          PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
+          PEARBOOT_GPU_LOG="$RUNNER_TEMP/desktop-serial.log" \
+            PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
             PEAROS_DESKTOP_EXPECT_TOPBAR=1 ./scripts/test-virtio-gpu-qemu.sh --timeout 240
           python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
           python3 scripts/test-ps2-keyboard-qemu.py --virtio-input --timeout 240
@@ -186,6 +189,7 @@ jobs:
           path: |
             /tmp/pearboot-darwin-shell.log
             /tmp/pearboot-gpu*.log
+            ${{ runner.temp }}/desktop-serial*.log
             build/test-artifacts/desktop-qemu*.ppm
             ${{ runner.temp }}/pearboot-aml-runtime.log
           if-no-files-found: ignore

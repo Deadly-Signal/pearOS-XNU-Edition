@@ -1,6 +1,34 @@
 /* Included by OpenBackend.m to share the window map and its owning connection. */
 #include "sls_msgids.h"
+#include "pear_dock_client.h"
 #include <unistd.h>
+
+/* Resolve a WindowServer window id (from CoreDock SelectWindow) back to its
+ * NSWindow so AppKit can deminiaturize it. Exported to appkit_launchservices. */
+@interface NSWindow (PearMiniatureDecl) - (BOOL)isMiniaturized; - (void)deminiaturize:(id)sender; @end
+
+NSWindow *PearOpenWindowForServerID(uint32_t wid)
+{
+    for (NSNumber *k in [sWindows keyEnumerator]) {
+        NSWindow *candidate = [sWindows objectForKey:k];
+        OpenWin *o = candidate ? OpenWinOf(candidate, NO) : nil;
+        if (o && o->win.id == wid) return candidate;
+    }
+    return nil;
+}
+
+static void PearDockRestoreWindow(uint32_t wid, void *context)
+{
+    (void)context;
+    NSWindow *w = PearOpenWindowForServerID(wid);
+    if (w) { [w deminiaturize:nil]; return; }
+    /* If Dock cannot map the window id, restore a miniaturized window of
+     * this application so the minimized tile still returns to the screen. */
+    for (NSNumber *k in [sWindows keyEnumerator]) {
+        NSWindow *candidate = [sWindows objectForKey:k];
+        if (candidate.isMiniaturized) [candidate deminiaturize:nil];
+    }
+}
 
 static int OpenBeginDrag(OpenWin *o, const ws_event *e)
 {
@@ -30,22 +58,35 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
 }
 
 - (BOOL)isMiniaturized { OpenWin *o = OpenWinOf(self, NO); return o && o->mini; }
-- (void)deminiaturize:(id)sender { if ([self isMiniaturized]) [self makeKeyAndOrderFront:nil]; }
+- (void)deminiaturize:(id)sender
+{
+    OpenWin *o = OpenWinOf(self, NO);
+    if (!o || !o->mini) return;
+    o->mini = NO;
+    [self makeKeyAndOrderFront:sender];
+}
 - (void)performMiniaturize:(id)sender
 {
     OpenWin *o = OpenWinOf(self, NO);
     if (!o || !o->shown || !([self styleMask] & 4)) return;
-    /* Dock supplies a bundle path even when process lookup is unavailable. */
-    static id observer;
-    if (!observer) observer = [[NSDistributedNotificationCenter defaultCenter]
-        addObserverForName:@"com.wsbsd.dock.reopen" object:nil queue:nil
-        usingBlock:^(NSNotification *note) {
-            NSDictionary *info = [note userInfo];
-            int pid = [info[@"pid"] intValue];
-            if (pid ? pid != getpid() : ![info[@"path"] isEqual:[[NSBundle mainBundle] bundlePath]]) return;
-            for (NSWindow *w in [[sWindows objectEnumerator] allObjects])
-                [w deminiaturize:nil];
-        }];
+    /* Register with the Dock once and install the SelectWindow restore
+     * callback; the Dock tile carries this application's icon and path. */
+    PearDockSetRestoreCallback(PearDockRestoreWindow, NULL);
+    NSString *title = [self title] ?: @"Window";
+    if (!PearDockMinimizeWindow(o->win.id, [title UTF8String], true)) {
+        /* Fall back to the distributed notification reopen path if the Dock
+         * is not reachable (unit tests or an image without Dock). */
+        static id observer;
+        if (!observer) observer = [[NSDistributedNotificationCenter defaultCenter]
+            addObserverForName:@"com.wsbsd.dock.reopen" object:nil queue:nil
+            usingBlock:^(NSNotification *note) {
+                NSDictionary *info = [note userInfo];
+                int pid = [info[@"pid"] intValue];
+                if (pid ? pid != getpid() : ![info[@"path"] isEqual:[[NSBundle mainBundle] bundlePath]]) return;
+                for (NSWindow *w in [[sWindows objectEnumerator] allObjects])
+                    [w deminiaturize:nil];
+            }];
+    }
     o->mini = YES;
     [self orderOut:nil];
 }

@@ -84,8 +84,8 @@ REQUIRED_VARS=(
     PD_COREF PD_FOUNDATION PD_ICU PD_ONYX2D PD_LIBSYSTEM_LINK PD_CORETEXT
     PD_COREGRAPHICS PD_FREETYPE PD_LIBPNG PD_LIBJPEG PD_ZLIB PD_LIBZ_DYLIB
     PD_LIBICONV PD_FONTCONFIG PD_EXPAT PD_MESA PD_LLVM PD_VIRGL_SHIM \
-    PD_APP_FRAMEWORKS PD_APPKIT \
-    PD_AUDIO_TOOLBOX PD_COREVIDEO PD_IOSURFACE PD_OPENGL_FRAMEWORK \
+    PD_APP_FRAMEWORKS PD_APPKIT PD_COREDATA PD_COCOA \
+    PD_AUDIO_TOOLBOX PD_CARBON PD_COREVIDEO PD_IOSURFACE PD_OPENGL_FRAMEWORK \
     PD_GLU PD_DISK_ARBITRATION PD_SECURITY PD_IOKIT PD_SYSTEM_CONFIGURATION \
     PD_SYMPTOM_REPORTER PD_SQLITE3 PD_LIBSQLITE3
 )
@@ -133,6 +133,15 @@ if [ ! -f "$FLAKE/flake.nix" ]; then
 fi
 
 mkdir -p "$OUT"
+NIX_ROOTS=$OUT/nix-roots
+mkdir -p "$NIX_ROOTS"
+register_nix_root() {
+    local name=$1 path=$2 root=$NIX_ROOTS/$1-$(basename "$2")
+    if [ -L "$root" ] && [ "$(readlink -f "$root")" = "$path" ]; then
+        return 0
+    fi
+    nix-store --add-root "$root" --realise "$path" >/dev/null
+}
 
 # nix resolves a flake reference relative to the working directory, so this must
 # be absolute regardless of how the caller spelled it.
@@ -180,8 +189,14 @@ ATTRS=(
     "pd.x86_64.app-frameworks:PD_APP_FRAMEWORKS"
     # Full open AppKit API headers support the broad upstream app inventory.
     "pd.x86_64.appkit:PD_APPKIT"
+    # Cocoa's upstream umbrella re-exports CoreData's runtime library.
+    "pd.x86_64.coredata:PD_COREDATA"
+    # Upstream's open Cocoa umbrella re-exports Foundation, AppKit, and CoreData.
+    "pd.x86_64.cocoa:PD_COCOA"
     # AVFoundation's runtime closure includes CoreAudio and CoreVideo.
     "pd.x86_64.audiotoolbox:PD_AUDIO_TOOLBOX"
+    # Open HIToolbox/Carbon text-input-source implementation.
+    "pd.x86_64.carbon:PD_CARBON"
     "pd.x86_64.corevideo:PD_COREVIDEO"
     "pd.x86_64.iosurface:PD_IOSURFACE"
     "pd.x86_64.openglFrameworkNox:PD_OPENGL_FRAMEWORK"
@@ -257,8 +272,33 @@ for entry in "${ATTRS[@]}"; do
         echo "fetch-puredarwin-userland.sh: Nix output is missing from the shared store: $path" >&2
         exit 1
     fi
+    # The store-path manifest is not visible to Nix's garbage collector.
+    # Register every active output as a canonical-store GC root so routine
+    # nix-collect-garbage runs cannot invalidate this build environment.
+    register_nix_root "$var" "$path"
     echo "$var=$path" >> "$TMPFILE"
 done
+# PureDarwin's pinned libnv (src/Libraries/XPC/libnv) aborts on xpc_uuid
+# serialization (nvpair_pack_binary asserted NV_TYPE_BINARY only). Every
+# launchservicesd reply carries the LaunchServices ASN marker UUID, so
+# substitute the libSystem output built from the same pinned revision with the
+# tracked libnv and libxpc patches applied (patches/puredarwin/0003-* and 0005-*).
+PATCHED_LIBSYSTEM=$(
+    PEAROS_PD_FLAKE="$FLAKE" PEAROS_PD_OUT="$OUT" NIX_BIN="$NIX" \
+        "$ROOT/scripts/build-puredarwin-patched-libsystem.sh" 2>"$NIX_ERROR" | tail -1
+) || {
+    echo "fetch-puredarwin-userland.sh: patched libSystem build failed" >&2
+    tail -60 "$NIX_ERROR" >&2
+    exit 1
+}
+if [ -z "$PATCHED_LIBSYSTEM" ] || [ ! -f "$PATCHED_LIBSYSTEM/usr/lib/system/libxpc.dylib" ]; then
+    echo "fetch-puredarwin-userland.sh: patched libSystem output is incomplete" >&2
+    exit 1
+fi
+register_nix_root PD_LIBSYSTEM "$PATCHED_LIBSYSTEM"
+SED_TMP=$(mktemp "$OUT/.store-paths.XXXXXX")
+sed "s|^PD_LIBSYSTEM=.*|PD_LIBSYSTEM=$PATCHED_LIBSYSTEM|" "$TMPFILE" > "$SED_TMP"
+mv "$SED_TMP" "$TMPFILE"
 mv "$TMPFILE" "$ENVFILE"
 rm -f "$NIX_ERROR"
 trap - EXIT

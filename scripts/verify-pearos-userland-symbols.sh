@@ -72,21 +72,29 @@ failures=0
 verify_macho() {
     local path=$1
     local description=$2
-    local kind headers sections
+    local kind headers sections nm_status=0 symbols
+    MACHO_SYMBOLS=
     if [ ! -f "$path" ]; then
         echo "MISSING: $description: $path" >&2
         failures=$((failures + 1))
         return
     fi
-    if ! "$FILE" -b "$path" | rg -q '^Mach-O 64-bit x86_64 '; then
-        echo "WRONG FORMAT: $description: $("$FILE" -b "$path")" >&2
+    if [ "$#" -ge 3 ]; then
+        kind=$3
+    else
+        kind=$("$FILE" -b "$path" 2>/dev/null || true)
+    fi
+    if [[ "$kind" != 'Mach-O 64-bit x86_64 '* ]]; then
+        echo "WRONG FORMAT: $description: $kind" >&2
         failures=$((failures + 1))
         return
     fi
-    # Do not use rg -q here: with pipefail, llvm-nm can receive SIGPIPE on
-    # large frameworks and make a valid symbol table look empty.
-    if ! "$NM" -g --defined-only "$path" 2>/dev/null | rg '\S' >/dev/null; then
-        kind=$("$FILE" -b "$path")
+    # Retain one symbol-table read for the caller's entry-point checks too.
+    # Capturing first avoids a second llvm-nm process and avoids SIGPIPE on
+    # large frameworks when a downstream search finds an early match.
+    symbols=$("$NM" -g --defined-only "$path" 2>/dev/null) || nm_status=$?
+    MACHO_SYMBOLS=$symbols
+    if (( nm_status != 0 )) || ! rg -q '\S' <<<"$symbols"; then
         headers=$("$OBJDUMP" --macho --private-headers "$path" 2>/dev/null || true)
         # Re-export-only umbrella dylibs expose their API through the referenced
         # dylibs, while intentionally empty stub dylibs have no code or symbols.
@@ -111,7 +119,7 @@ verify_executable() {
     local path=$OUT/$name
     verify_macho "$path" "$name"
     [ -f "$path" ] || return
-    if ! "$NM" -g --defined-only "$path" 2>/dev/null | rg ' _main$' >/dev/null; then
+    if ! rg -q ' _main$' <<<"$MACHO_SYMBOLS"; then
         echo "MISSING ENTRY SYMBOL: $name does not define _main" >&2
         failures=$((failures + 1))
     fi
@@ -130,8 +138,7 @@ verify_bootstrap_executable() {
 
     # These no_std Rust executables have no `main` symbol or LC_MAIN command:
     # their entry point is encoded directly in the x86_64 thread state.
-    if ! "$NM" -g --defined-only "$path" 2>/dev/null |
-        rg ' __mh_execute_header$' >/dev/null; then
+    if ! rg -q ' __mh_execute_header$' <<<"$MACHO_SYMBOLS"; then
         echo "MISSING MACH-O HEADER SYMBOL: bootstrap/$name" >&2
         failures=$((failures + 1))
     fi
@@ -232,11 +239,8 @@ while IFS='|' read -r name _repository _plist _image_path kind; do
     esac
 done < "$SERVICES_LIST"
 
-if [ -f "$OUT/launchservicesd" ]; then
-    verify_exports "$OUT/launchservicesd" xpc_copy
-    if [ -n "$STAGE" ]; then
-        verify_exports "$STAGE/usr/libexec/pearos/launchservicesd" xpc_copy
-    fi
+if [ -n "$STAGE" ]; then
+    verify_exports "$STAGE/usr/lib/system/libxpc.dylib" xpc_copy
 fi
 if [ -f "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" ]; then
     verify_exports "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" \
@@ -248,10 +252,37 @@ if [ -f "$OUT/coregraphics-source/usr/lib/libCoreGraphicsObjC.dylib" ]; then
 fi
 
 for framework in \
-    AppKit QuartzCore CoreServices ImageIO UniformTypeIdentifiers; do
+    AppKit QuartzCore CoreServices ImageIO UniformTypeIdentifiers InputMethodKit \
+    Automator MapKit; do
     binary=$OUT/System/Library/Frameworks/$framework.framework/Versions/A/$framework
     verify_macho "$binary" "$framework.framework"
 done
+
+verify_exports "$OUT/System/Library/Frameworks/Automator.framework/Versions/A/Automator" \
+    'OBJC_CLASS_$_AMAction' 'OBJC_CLASS_$_AMBundleAction' \
+    'OBJC_CLASS_$_AMWorkflow' 'OBJC_CLASS_$_AMWorkflowController'
+verify_exports "$OUT/System/Library/Frameworks/MapKit.framework/Versions/A/MapKit" \
+    'OBJC_CLASS_$_MKMapView'
+for runtime_test in automator-framework-test mapkit-framework-test; do
+    verify_macho "$OUT/tests/$runtime_test" "$runtime_test"
+    if [ -n "$STAGE" ]; then
+        verify_macho "$STAGE/usr/libexec/pearos/$runtime_test" "staged $runtime_test"
+    fi
+done
+
+imk=System/Library/Frameworks/InputMethodKit.framework/Versions/A/InputMethodKit
+verify_exports "$OUT/$imk" 'OBJC_CLASS_$_IMKServer' 'OBJC_CLASS_$_IMKInputController'
+if [ -n "$STAGE" ]; then
+    verify_macho "$STAGE/usr/lib/libCoreDataObjC.dylib" \
+        "staged CoreData runtime"
+    cocoa=System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa
+    verify_macho "$STAGE/$cocoa" "staged Cocoa.framework"
+    verify_exports "$STAGE/$imk" 'OBJC_CLASS_$_IMKServer' 'OBJC_CLASS_$_IMKInputController'
+    verify_macho "$STAGE/System/Library/Input Methods/AinuIM.app/Contents/MacOS/AinuIM" AinuIM
+    hitoolbox="$STAGE/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox"
+    verify_macho "$hitoolbox" HIToolbox
+    verify_exports "$hitoolbox" TISCreateInputSourceList TISGetInputSourceProperty TISSelectInputSource
+fi
 
 skylight=$OUT/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight
 verify_macho "$skylight" "SkyLight.framework"
@@ -282,11 +313,10 @@ verify_tree() {
                         continue
                         ;;
                 esac
-                verify_macho "$path" "$description"
+                verify_macho "$path" "$description" "$kind"
                 case "$kind" in
                     *' dynamic linker'*)
-                        if ! "$NM" -g --defined-only "$path" 2>/dev/null |
-                            rg ' __dyld_start$' >/dev/null; then
+                        if ! rg -q ' __dyld_start$' <<<"$MACHO_SYMBOLS"; then
                             echo "MISSING DYLD ENTRY SYMBOL: $description" >&2
                             failures=$((failures + 1))
                         fi
@@ -307,8 +337,7 @@ verify_tree() {
                         fi
                         ;;
                     *executable*|*'command '*)
-                        if ! "$NM" -g --defined-only "$path" 2>/dev/null |
-                            rg ' _main$' >/dev/null; then
+                        if ! rg -q ' _main$' <<<"$MACHO_SYMBOLS"; then
                             echo "MISSING ENTRY SYMBOL: $description does not define _main" >&2
                             failures=$((failures + 1))
                         fi

@@ -1,0 +1,387 @@
+--- a/src/Libraries/XPC/libxpc/xpc_internal.h
++++ b/src/Libraries/XPC/libxpc/xpc_internal.h
+@@ -51,9 +51,17 @@
+ 
+ struct xpc_object;
+ struct xpc_dict_pair;
++struct xpc_array_entry;
+ 
+ TAILQ_HEAD(xpc_dict_head, xpc_dict_pair);
+-TAILQ_HEAD(xpc_array_head, xpc_object);
++TAILQ_HEAD(xpc_array_head, xpc_array_entry);
++
++/* List membership belongs to the array, not to the retained value: values can
++ * be shared by several arrays and global singleton values are read-only. */
++struct xpc_array_entry {
++	struct xpc_object *value;
++	TAILQ_ENTRY(xpc_array_entry) link;
++};
+ 
+ typedef union {
+ 	struct xpc_dict_head dict;
+@@ -91,6 +99,9 @@
+ 	 * not retained - the connection outlives the message it delivers.
+ 	 */
+ 	xpc_connection_t	xo_remote_connection;
++	/* A copied handle borrows its port from this retained original object. */
++	struct xpc_object *	xo_copy_owner;
++	bool			xo_copy_owns_port;
+ 	TAILQ_ENTRY(xpc_object) xo_link;
+ };
+ 
+@@ -176,6 +187,7 @@
+ __private_extern__ int xpc_pipe_receive(mach_port_t local, mach_port_t *remote,
+     xpc_object_t *result, uint64_t *id);
+ __private_extern__ void xpc_dictionary_set_value_nokeycheck(xpc_object_t xdict, const char *key, xpc_object_t value);
++__private_extern__ bool _xpc_array_append_checked(xpc_object_t array, xpc_object_t value);
+ __private_extern__ void xpc_api_misuse(const char *info, ...) __attribute__((noreturn, format(printf, 1, 2)));
+ 
+ #define xpc_precondition(cond, message, ...) \
+--- a/src/Libraries/XPC/libxpc/xpc_array.c
++++ b/src/Libraries/XPC/libxpc/xpc_array.c
+@@ -29,6 +29,7 @@
+ #include <mach/mach.h>
+ #include <xpc/launchd.h>
+ #include "xpc_internal.h"
++#include <stdlib.h>
+ 
+ xpc_object_t
+ xpc_array_create(const xpc_object_t *objects, size_t count)
+@@ -48,7 +49,8 @@
+ void
+ xpc_array_set_value(xpc_object_t xarray, size_t index, xpc_object_t value)
+ {
+-	struct xpc_object *xo, *xotmp, *xotmp2;
++	struct xpc_object *xo;
++	struct xpc_array_entry *entry;
+ 	struct xpc_array_head *arr;
+ 	size_t i;
+ 
+@@ -67,13 +69,11 @@
+ 	if (index >= (size_t)xo->xo_size)
+ 		return;
+ 
+-	TAILQ_FOREACH_SAFE(xotmp, arr, xo_link, xotmp2) {
++	TAILQ_FOREACH(entry, arr, link) {
+ 		if (i++ == index) {
+-			TAILQ_INSERT_AFTER(arr, (struct xpc_object *)value,
+-			    xotmp, xo_link);
+-			TAILQ_REMOVE(arr, xotmp, xo_link);
+ 			xpc_retain(value);
+-			xpc_release(xotmp);
++			xpc_release(entry->value);
++			entry->value = value;
+ 			break;
+ 		}
+ 	}
+@@ -82,24 +82,38 @@
+ void
+ xpc_array_append_value(xpc_object_t xarray, xpc_object_t value)
+ {
++	(void)_xpc_array_append_checked(xarray, value);
++}
++
++bool
++_xpc_array_append_checked(xpc_object_t xarray, xpc_object_t value)
++{
+ 	struct xpc_object *xo;
+ 	struct xpc_array_head *arr;
++	struct xpc_array_entry *entry;
+ 	
+ 	xo = xarray;
+ 	xpc_assert_nonnull(xo);
+ 	xpc_assert_type(xo, XPC_TYPE_ARRAY);
+ 	arr = &xo->xo_array;
+ 
+-	TAILQ_INSERT_TAIL(arr, (struct xpc_object *)value, xo_link);
++	xpc_assert_nonnull(value);
++	entry = malloc(sizeof(*entry));
++	if (entry == NULL)
++		return false;
++	entry->value = value;
+ 	xpc_retain(value);
++	TAILQ_INSERT_TAIL(arr, entry, link);
+ 	xo->xo_size++;
++	return true;
+ }
+ 
+ 
+ xpc_object_t
+ xpc_array_get_value(xpc_object_t xarray, size_t index)
+ {
+-	struct xpc_object *xo, *xotmp;
++	struct xpc_object *xo;
++	struct xpc_array_entry *entry;
+ 	struct xpc_array_head *arr;
+ 	size_t i;
+ 
+@@ -112,9 +126,9 @@
+ 	if (index >= xo->xo_size)
+ 		return (NULL);
+ 	
+-	TAILQ_FOREACH(xotmp, arr, xo_link) {
++	TAILQ_FOREACH(entry, arr, link) {
+ 		if (i++ == index)
+-			return (xotmp);
++			return (entry->value);
+ 	}
+ 
+ 	return (NULL);
+@@ -355,7 +369,8 @@
+ bool
+ xpc_array_apply(xpc_object_t xarray, xpc_array_applier_t applier)
+ {
+-	struct xpc_object *xo, *xotmp;
++	struct xpc_object *xo;
++	struct xpc_array_entry *entry;
+ 	struct xpc_array_head *arr;
+ 	size_t i;
+ 
+@@ -363,8 +378,8 @@
+ 	xo = xarray;
+ 	arr = &xo->xo_array;
+ 
+-	TAILQ_FOREACH(xotmp, arr, xo_link) {
+-		if (!applier(i++, xotmp))
++	TAILQ_FOREACH(entry, arr, link) {
++		if (!applier(i++, entry->value))
+ 			return (false);
+ 	}
+ 
+--- a/src/Libraries/XPC/libxpc/xpc_misc.c
++++ b/src/Libraries/XPC/libxpc/xpc_misc.c
+@@ -88,21 +88,22 @@
+ static void
+ xpc_array_destroy(struct xpc_object *dict)
+ {
+-	struct xpc_object *p, *ptmp;
++	struct xpc_array_entry *p, *ptmp;
+ 	struct xpc_array_head *head;
+ 
+ 	head = &dict->xo_array;
+ 
+-	TAILQ_FOREACH_SAFE(p, head, xo_link, ptmp) {
+-		TAILQ_REMOVE(head, p, xo_link);
+-		xpc_release(p);
++	TAILQ_FOREACH_SAFE(p, head, link, ptmp) {
++		TAILQ_REMOVE(head, p, link);
++		xpc_release(p->value);
++		free(p);
+ 	}
+ }
+ 
+ void
+ xpc_object_destroy(struct xpc_object *xo)
+ {
+-	if (xo->xo_xpc_type == XPC_TYPE_DICTIONARY)
++	if (xo->xo_xpc_type == XPC_TYPE_DICTIONARY || xo->xo_xpc_type == XPC_TYPE_ERROR)
+ 		xpc_dictionary_destroy(xo);
+ 
+ 	if (xo->xo_xpc_type == XPC_TYPE_ARRAY)
+@@ -114,8 +115,17 @@
+ 	if (xo->xo_xpc_type == XPC_TYPE_DATA)
+ 		free((void *)xo->xo_u.ptr);
+ 
+-	if (xo->xo_xpc_type == XPC_TYPE_SHMEM && MACH_PORT_VALID(xo->xo_u.port))
++	/* FD fileports and shared-memory entries own their send rights. Copies
++	 * borrow the right from their retained owner and must not deallocate it. */
++	if ((xo->xo_xpc_type == XPC_TYPE_SHMEM || xo->xo_xpc_type == XPC_TYPE_FD) &&
++	    xo->xo_copy_owner == NULL &&
++	    MACH_PORT_VALID(xo->xo_u.port))
+ 		mach_port_deallocate(mach_task_self(), xo->xo_u.port);
++	if (xo->xo_copy_owns_port && MACH_PORT_VALID(xo->xo_u.port))
++		mach_port_deallocate(mach_task_self(), xo->xo_u.port);
++
++	if (xo->xo_copy_owner != NULL)
++		xpc_release(xo->xo_copy_owner);
+ 
+ 	if (xo->xo_audit_token != NULL)
+ 		free(xo->xo_audit_token);
+@@ -133,6 +143,136 @@
+ 	_pd_xpc_release(obj);
+ }
+ 
++/*
++ * Copy containers and mutable values independently. A copied handle retains
++ * its original owner so the borrowed Mach right remains alive.
++ * Limit nesting (including cycles) rather than trusting input from a peer.
++ */
++#define XPC_COPY_MAX_DEPTH 128
++static xpc_object_t
++xpc_copy_level(xpc_object_t object, unsigned depth)
++{
++	struct xpc_object *source = object, *copy;
++	struct xpc_dict_pair *pair, *newpair;
++	struct xpc_array_entry *entry;
++	xpc_object_t value;
++	xpc_u payload = {0};
++
++	if (source == NULL || depth > XPC_COPY_MAX_DEPTH)
++		return NULL;
++	if (source->xo_xpc_type == XPC_TYPE_DICTIONARY ||
++	    source->xo_xpc_type == XPC_TYPE_ERROR) {
++		copy = xpc_dictionary_create(NULL, NULL, 0);
++		if (copy == NULL)
++			return NULL;
++		copy->xo_xpc_type = source->xo_xpc_type;
++		TAILQ_FOREACH(pair, &source->xo_dict, xo_link) {
++			value = xpc_copy_level(pair->value, depth + 1);
++			if (value == NULL)
++				goto fail;
++			newpair = malloc(sizeof(*newpair));
++			if (newpair == NULL) {
++				xpc_release(value);
++				goto fail;
++			}
++			newpair->key = strdup(pair->key);
++			if (newpair->key == NULL) {
++				free(newpair);
++				xpc_release(value);
++				goto fail;
++			}
++			/* The pair owns the copy's existing reference. */
++			newpair->value = value;
++			TAILQ_INSERT_TAIL(&copy->xo_dict, newpair, xo_link);
++			copy->xo_size++;
++		}
++		return copy;
++	}
++	if (source->xo_xpc_type == XPC_TYPE_ARRAY) {
++		copy = xpc_array_create(NULL, 0);
++		if (copy == NULL)
++			return NULL;
++		TAILQ_FOREACH(entry, &source->xo_array, link) {
++			value = xpc_copy_level(entry->value, depth + 1);
++			if (value == NULL)
++				goto fail;
++			if (!_xpc_array_append_checked(copy, value)) {
++				xpc_release(value);
++				goto fail;
++			}
++			xpc_release(value);
++		}
++		return copy;
++	}
++	if (source->xo_xpc_type == XPC_TYPE_BOOL ||
++	    source->xo_xpc_type == XPC_TYPE_INT64 ||
++	    source->xo_xpc_type == XPC_TYPE_UINT64 ||
++	    source->xo_xpc_type == XPC_TYPE_DOUBLE ||
++	    source->xo_xpc_type == XPC_TYPE_DATE ||
++	    source->xo_xpc_type == XPC_TYPE_UUID ||
++	    source->xo_xpc_type == XPC_TYPE_NULL)
++		return _xpc_prim_create(source->xo_xpc_type, source->xo_u,
++		    source->xo_size);
++	if (source->xo_xpc_type == XPC_TYPE_STRING) {
++		payload.str = strdup(source->xo_str);
++		if (payload.str == NULL)
++			return NULL;
++		copy = _xpc_prim_create(XPC_TYPE_STRING, payload, source->xo_size);
++		if (copy == NULL)
++			free((void *)payload.str);
++		return copy;
++	}
++	if (source->xo_xpc_type == XPC_TYPE_DATA) {
++		if (source->xo_size != 0) {
++			payload.ptr = (uintptr_t)malloc(source->xo_size);
++			if (payload.ptr == 0)
++				return NULL;
++			memcpy((void *)payload.ptr, (void *)source->xo_ptr, source->xo_size);
++		}
++		copy = _xpc_prim_create(XPC_TYPE_DATA, payload, source->xo_size);
++		if (copy == NULL)
++			free((void *)payload.ptr);
++		return copy;
++	}
++	if (source->xo_xpc_type == XPC_TYPE_ENDPOINT) {
++		/* Some endpoint objects borrow their connection's port, so retaining
++		 * the endpoint alone is insufficient. Send-once rights cannot be
++		 * duplicated: fail instead of returning a dangling handle. */
++		if (mach_port_mod_refs(mach_task_self(), source->xo_port,
++		    MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS)
++			return NULL;
++		copy = _xpc_prim_create(XPC_TYPE_ENDPOINT, source->xo_u, source->xo_size);
++		if (copy == NULL) {
++			mach_port_deallocate(mach_task_self(), source->xo_port);
++			return NULL;
++		}
++		copy->xo_copy_owns_port = true;
++		return copy;
++	}
++	if (source->xo_xpc_type == XPC_TYPE_FD ||
++	    source->xo_xpc_type == XPC_TYPE_SHMEM) {
++		copy = _xpc_prim_create(source->xo_xpc_type, source->xo_u,
++		    source->xo_size);
++		if (copy == NULL)
++			return NULL;
++		/* Flatten repeated copies; releasing them must not recurse forever. */
++		copy->xo_copy_owner = xpc_retain(source->xo_copy_owner != NULL ?
++		    source->xo_copy_owner : object);
++		return copy;
++	}
++	/* Connections and unknown types have no defined value-copy operation. */
++	return NULL;
++fail:
++	xpc_release(copy);
++	return NULL;
++}
++
++xpc_object_t
++xpc_copy(xpc_object_t object)
++{
++	return xpc_copy_level(object, 0);
++}
++
+ static const char *xpc_errors[] = {
+ 	"No Error Found",
+ 	"No Memory",
+--- a/src/Libraries/XPC/libxpc/xpc_type.c
++++ b/src/Libraries/XPC/libxpc/xpc_type.c
+@@ -419,8 +419,14 @@
+ xpc_fd_create(int fd)
+ {
+ 	xpc_u val;
+-	fileport_makeport(fd, &val.port);
+-	return _xpc_prim_create(XPC_TYPE_FD, val, sizeof(val.port));
++	struct xpc_object *object;
++
++	if (fileport_makeport(fd, &val.port) != 0)
++		return NULL;
++	object = _xpc_prim_create(XPC_TYPE_FD, val, sizeof(val.port));
++	if (object == NULL)
++		mach_port_deallocate(mach_task_self(), val.port);
++	return object;
+ }
+ 
+ int
+--- a/src/Libraries/XPC/libxpc/xpc_shmem.c
++++ b/src/Libraries/XPC/libxpc/xpc_shmem.c
+@@ -18,6 +18,7 @@
+ 	mach_port_t entry = MACH_PORT_NULL;
+ 	xpc_u val = {0};
+ 	kern_return_t kr;
++	struct xpc_object *object;
+ 
+ 	if (region == NULL || length == 0)
+ 		return (NULL);
+@@ -29,7 +30,10 @@
+ 		return (NULL);
+ 
+ 	val.port = entry;
+-	return (_xpc_prim_create(XPC_TYPE_SHMEM, val, (size_t)size));
++	object = _xpc_prim_create(XPC_TYPE_SHMEM, val, (size_t)size);
++	if (object == NULL)
++		mach_port_deallocate(mach_task_self(), entry);
++	return object;
+ }
+ 
+ size_t
+--- a/src/Libraries/libSystem/stub/libSystem.exports
++++ b/src/Libraries/libSystem/stub/libSystem.exports
+@@ -656,6 +656,7 @@
+ _xpc_get_type
+ _xpc_equal
+ _xpc_hash
++_xpc_copy
+ _xpc_copy_description
+ _xpc_null_create
+ _xpc_bool_create

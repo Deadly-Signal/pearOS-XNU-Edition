@@ -38,9 +38,14 @@ NSString * const NSToolbarFlexibleSpaceItemIdentifier =
 NSString * const NSToolbarSpaceItemIdentifier = @"NSToolbarSpaceItem";
 NSString * const NSAccessibilityGroupRole = @"NSAccessibilityGroupRole";
 NSString * const NSAccessibilityImageRole = @"NSAccessibilityImageRole";
+NSString * const NSAccessibilitySystemDialogSubrole =
+    @"NSAccessibilitySystemDialogSubrole";
 NSString * const NSPasteboardTypeFileURL = @"public.file-url";
 NSString * const NSPasteboardURLReadingFileURLsOnlyKey =
     @"NSPasteboardURLReadingFileURLsOnlyKey";
+NSString * const NSPasteboardTypePNG = @"public.png";
+NSString * const NSPasteboardTypeRTF = @"public.rtf";
+NSString * const NSPasteboardTypeRTFD = @"com.apple.flat-rtfd";
 
 /*
  * The BSD responder implementation preserves the private owner object used
@@ -165,6 +170,60 @@ NSWindowPointToView(NSView *view, CGPoint point)
 @end
 
 NSString *const NSStrikethroughStyleAttributeName = @"NSStrikethrough";
+
+/*
+ * The selected BSD AppKit source set omits several small public constant
+ * translation units present in PureDarwin. Keep their documented ABI strings
+ * available to clients instead of leaving flat-namespace imports unresolved.
+ */
+NSString * const NSDocumentTypeDocumentAttribute = @"DocumentType";
+NSString * const NSPlainTextDocumentType = @"NSPlainText";
+NSString * const NSHTMLTextDocumentType = @"NSHTML";
+NSString * const NSRTFTextDocumentType = @"NSRTF";
+NSString * const NSRTFDTextDocumentType = @"NSRTFD";
+NSString * const NSCharacterEncodingDocumentAttribute = @"CharacterEncoding";
+NSString * const NSStrokeWidthAttributeName = @"NSStrokeWidthAttributeName";
+NSString * const NSFontTraitsAttribute = @"NSFontTraitsAttribute";
+NSString * const NSFontWeightTrait = @"NSFontWeightTrait";
+NSString * const NSObservedObjectKey = @"NSObservedObject";
+NSString * const NSObservedKeyPathKey = @"NSObservedKeyPath";
+NSString * const NSOptionsKey = @"NSOptions";
+NSString * const NSImageNameApplicationIcon = @"NSApplicationIcon";
+NSString * const NSImageNameCaution = @"NSCaution";
+NSString * const NSImageNameNetwork = @"NSNetwork";
+NSString * const NSCollectionElementKindSectionHeader =
+    @"UICollectionElementKindSectionHeader";
+NSString * const NSSharingServiceNameComposeEmail =
+    @"com.apple.share.Mail.compose";
+NSString * const NSTableViewSelectionDidChangeNotification =
+    @"NSTableViewSelectionDidChangeNotification";
+NSString * const NSViewFrameDidChangeNotification =
+    @"NSViewFrameDidChangeNotification";
+NSString * const NSWindowDidBecomeKeyNotification =
+    @"NSWindowDidBecomeKeyNotification";
+NSString * const NSWindowDidResignKeyNotification =
+    @"NSWindowDidResignKeyNotification";
+
+/*
+ * PureDarwin's service registry is not implemented yet; preserve its explicit
+ * no-op contract until a real per-user services registry is available.
+ */
+void
+NSUpdateDynamicServices(void)
+{
+}
+
+/*
+ * NSGraphics.m's public clipping helper is not in the selected BSD sources.
+ * Use the active graphics context just as the upstream implementation does.
+ */
+void
+NSRectClip(CGRect rect)
+{
+	CGContextRef context = [[NSGraphicsContext currentContext] CGContext];
+	if (context)
+		CGContextClipToRect(context, rect);
+}
 
 /*
  * Terminal's renderer uses the legacy public NSGraphicsContext accessor;

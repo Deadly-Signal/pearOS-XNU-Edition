@@ -1,6 +1,48 @@
 --- a/DockIcons.m
 +++ b/DockIcons.m
-@@ -44,0 +45,15 @@
+@@ -42,25 +42,77 @@
+ 	if (image) CGImageRelease(image);
+ }
+ 
++/* The upstream app bundles ship their artwork as AppIcon.icns (ICNS entries
++ * that hold complete PNG files). Decode it through ImageIO as well so a Dock
++ * icon does not depend on the unavailable IconServices framework, and select a
++ * representation near the 128 px local PNG size. */
++static CGImageRef copyIcns(NSString *path)
++{
++	if (!path.length) return NULL;
++	NSURL *url = [NSURL fileURLWithPath: path];
++	CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
++	if (!src) return NULL;
++	CGImageRef best = NULL;
++	size_t bestSide = (size_t)-1;
++	for (size_t i = 0, n = CGImageSourceGetCount(src); i < n; i++) {
++		CGImageRef candidate = CGImageSourceCreateImageAtIndex(src, i, NULL);
++		if (!candidate) continue;
++		size_t w = CGImageGetWidth(candidate), h = CGImageGetHeight(candidate);
++		size_t side = w > h ? w : h;
++		BOOL better = !best
++			|| (side && side <= 128 && (bestSide > 128 || side > bestSide))
++			|| (side > 128 && bestSide > 128 && side < bestSide);
++		if (better) { if (best) CGImageRelease(best); best = candidate; bestSide = side; }
++		else CGImageRelease(candidate);
++	}
++	CFRelease(src);
++	return best;
++}
++
++static CGImageRef copyBundleArtwork(NSString *bundle)
++{
++	if (!bundle.length) return NULL;
++	CGImageRef png = copyPNG([bundle stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
++	if (png) return png;
++	NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile: [bundle stringByAppendingPathComponent: @"Contents/Info.plist"]];
++	NSString *name = info[@"CFBundleIconFile"];
++	if (!name.length) return NULL;
++	if (!name.pathExtension.length) name = [name stringByAppendingPathExtension: @"icns"];
++	return copyIcns([bundle stringByAppendingPathComponent: [@"Contents/Resources" stringByAppendingPathComponent: name]]);
++}
++
 +/* Prefer the artwork shipped with these apps to an unavailable agent's
 + * generated placeholder. */
 +static NSString *localTypeIconName(NSString *uti)
@@ -16,15 +58,18 @@
 +	return name ? copyPNG([[NSBundle mainBundle] pathForResource: name ofType: @"png"]) : NULL;
 +}
 +
-@@ -46,5 +61,7 @@ CGImageRef DockCopyBundleIcon(NSString *path, CGFloat points, CGFloat scale)
+ CGImageRef DockCopyBundleIcon(NSString *path, CGFloat points, CGFloat scale)
  {
  	if (!path.length) return NULL;
-+	CGImageRef local = copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
++	CGImageRef local = copyBundleArtwork(path);
 +	if (local) return local;
  	load(); Class B = NSClassFromString(@"ISBundleIcon");
- 	if (!B) return copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
+-	if (!B) return copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
++	if (!B) return NULL;
  	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path]));
-@@ -54,13 +71,9 @@ CGImageRef DockCopyTypeIcon(NSString *uti, CGFloat points, CGFloat scale)
+ 	return render(icon, points, scale);
+ }
+ CGImageRef DockCopyTypeIcon(NSString *uti, CGFloat points, CGFloat scale)
  {
  	if (!uti) return NULL;
 +	CGImageRef local = copyLocalTypeIcon(uti);
@@ -41,10 +86,12 @@
  	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti));       /* ISTypeIcon initWithType: gives the folder icon for public.folder (checked on 26.7.2) */
  	return render(icon, points, scale);
  }
-@@ -96,11 +109,17 @@ void DockLoadBundleIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
+@@ -94,14 +146,20 @@
+ }
+ void DockLoadBundleIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
  {
 +	if (!path) { done(NULL); return; }
-+	CGImageRef local = copyPNG([path stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"]);
++	CGImageRef local = copyBundleArtwork(path);
 +	if (local) { completeLocal(done, local); return; }
  	load(); Class B = NSClassFromString(@"ISBundleIcon");
 -	if (!B || !path) { completeLocal(done, DockCopyBundleIcon(path, points, scale)); return; }
@@ -61,3 +108,4 @@
 +	if (!T) { done(NULL); return; }
  	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti)), points, scale, done);
  }
+ void DockLoadIcnsIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)

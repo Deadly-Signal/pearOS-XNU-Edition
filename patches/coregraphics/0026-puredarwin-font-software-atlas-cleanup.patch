@@ -1,0 +1,19 @@
+--- a/O2Font_freetype.m
++++ b/O2Font_freetype.m
+@@ -110,8 +110,7 @@
+ 
+    // a face without any character map can't map text, so it is no font here
+    if(numberOfCharMaps<=0){
+-    O2GLESAtlasForgetFace(_face);
+     FT_Done_Face(_face);
+     _face=NULL;
+     [self dealloc];
+     return nil;
+@@ -162,7 +161,6 @@
+ 
+ -(void)dealloc {
+    O2FreeTypeGuard();
+-   O2GLESAtlasForgetFace(_face);
+    FT_Done_Face(_face);
+    [_macRomanEncoding release];
+    [_macExpertEncoding release];

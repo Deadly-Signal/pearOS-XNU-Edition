@@ -84,18 +84,160 @@ def desktop_wallpaper_colors(width, height, pixels):
     return len(colors)
 
 
-def terminal_text(width, height, pixels, dx=0, dy=0):
-    # The second line of `echo hhhhhhhh` starts at column zero. In the
-    # default 6x12 mono cells each h has a single ascender above two stems.
-    # Look near the top left of the 1024x768 fixture's Terminal content.
-    for y in range(330 + dy, min(height - 8, 345 + dy)):
-        for x in range(78 + dx, min(width - 48, 88 + dx)):
-            def ink(row):
-                return sum(min(pixel(pixels, width, col, y + row)) > 85
-                           for col in range(x, x + 48))
-            if 6 <= ink(0) <= 11 and ink(6) >= 14 and ink(5) >= 14 and ink(-1) < 4:
-                return True
-    return False
+def find_terminal_text(width, height, pixels, search=None):
+    """Locate the second line (`hhhhhhhh`) of `echo hhhhhhhh` in Terminal.
+
+    In the default 6x12 mono cells each h has a single ascender above two
+    stems. The window can be placed anywhere by the compositor, so scan the
+    upper content region (above the Dock) for the 48-pixel-wide run on the
+    dark Terminal background and return its (x, y). Fixed screen coordinates
+    made the check depend on the window placement policy.
+
+    search optionally restricts the scan to an (x0, y0, x1, y1) rectangle.
+    """
+    if search is not None:
+        x0, y0, x1, y1 = search
+        left, right = max(0, x0), min(width - 48, x1)
+        top, bottom = max(0, y0), min(height - 8, y1)
+    else:
+        left, right = 48, max(49, min(width - 48, width))
+        top, bottom = 80, min(height - 8, 660)
+    span = right - left
+    # Prefix sums of bright pixels per row make the window ink test O(1);
+    # the check runs on every queued screendump while the window is drawn.
+    prefixes = {}
+    for y in range(max(0, top - 2), min(height, bottom + 8)):
+        row_prefix = [0] * (span + 1)
+        for i in range(span):
+            row_prefix[i + 1] = row_prefix[i] + (
+                1 if min(pixel(pixels, width, left + i, y)) > 85 else 0)
+        prefixes[y] = row_prefix
+
+    def ink(y, x):
+        base = x - left
+        return prefixes[y][base + 48] - prefixes[y][base]
+
+    def canvas(x, y):
+        # Terminal's dark canvas has a blue tint; the title bar is neutral
+        # grey and carries the window title, which would otherwise match the
+        # stem pattern and let the check pass before shell output exists.
+        r, g, b = pixel(pixels, width, x, y)
+        return max(r, g, b) < 60 and b >= r + 5
+
+    for y in range(top, bottom):
+        for x in range(left, right - 47):
+            if not (canvas(x - 2, y + 3) and canvas(x + 47, y + 3)):
+                continue
+            if (6 <= ink(y, x) <= 11 and ink(y + 6, x) >= 14 and
+                    ink(y + 5, x) >= 14 and ink(y - 1, x) < 4):
+                return x, y
+    return None
+
+
+def terminal_text(width, height, pixels, dx=0, dy=0, exact=None):
+    search = None
+    if exact is not None:
+        # Search only near the expected new position so the drag assertion
+        # proves the text moved with the window rather than staying put.
+        search = (exact[0] - 12, exact[1] - 12,
+                  exact[0] + 60, exact[1] + 24)
+    found = find_terminal_text(width, height, pixels, search=search)
+    if found is None:
+        return False
+    if exact is not None:
+        return abs(found[0] - exact[0]) <= 6 and abs(found[1] - exact[1]) <= 6
+    return dx == 0 and dy == 0
+
+
+def find_titlebar_anchor(width, height, pixels, text_pos):
+    """Find a draggable point on Terminal's neutral-grey title bar.
+
+    Scans upward from the prompt line for a long horizontal run of neutral
+    grey (the title bar) and returns a point near its centre.
+    """
+    text_x, text_y = text_pos
+
+    def neutral_grey(x, y):
+        r, g, b = pixel(pixels, width, x, y)
+        return 25 <= r <= 70 and abs(r - g) <= 4 and abs(g - b) <= 4
+
+    for y in range(max(30, text_y - 140), text_y - 8):
+        run = 0
+        for x in range(max(0, text_x), min(width, text_x + 400)):
+            run = run + 1 if neutral_grey(x, y) else 0
+            if run >= 240:
+                # y is the first grey row of the run; aim a few pixels down
+                # so the press lands well inside the title bar.
+                return text_x + 140, y + 8
+    return None
+
+
+def icon_spec_present(width, height, pixels, spec):
+    """Return True if the Dock tile at (cx, cy) shows the expected artwork.
+
+    Every pinned app must render its bundled icon (not a flat placeholder or
+    the grey tile fallback). KIND selects a colour signature observed on the
+    real bundle artwork:
+      blue     Finder's blue/light face
+      green    Terminal's green prompt glyph
+      orange   Calculator / TextEdit / Script Editor's amber page/digit art
+      light    TextEdit / Script Editor's white page
+      activity Activity Monitor's green pulse trace
+      console  Console's blue-grey terminal chrome
+      trash    Trash's blue/white artwork
+    """
+    _, cx, cy, size, kind = spec
+    half = max(4, size // 2)
+    counts = {"blue": 0, "green": 0, "orange": 0, "light": 0}
+    for y in range(max(0, cy - half), min(height, cy + half)):
+        for x in range(max(0, cx - half), min(width, cx + half)):
+            r, g, b = pixel(pixels, width, x, y)
+            if b > 130 and g > 55 and b > r * 1.25:
+                counts["blue"] += 1
+            if g > 145 and r < 110 and b < 170:
+                counts["green"] += 1
+            if r > 170 and 70 < g < 195 and b < 120 and r > b + 70:
+                counts["orange"] += 1
+            if r > 190 and g > 190 and b > 190:
+                counts["light"] += 1
+    return {
+        "blue": counts["blue"] >= 64,
+        "green": counts["green"] >= 8,
+        "orange": counts["orange"] >= 30,
+        "light": counts["light"] >= 64,
+        "activity": counts["green"] >= 60,
+        "console": counts["blue"] >= 40 and counts["light"] >= 40,
+        "trash": counts["blue"] >= 80 and counts["light"] >= 80,
+    }.get(kind, False)
+
+
+def find_traffic_lights(width, height, pixels, text_pos):
+    """Locate the coloured close/minimize/zoom buttons of the focused window.
+
+    Returns (x, y) centres for red, yellow and green when each disc has
+    enough strongly coloured pixels in the title-bar region above the prompt.
+    """
+    text_x, text_y = text_pos
+    x0, x1 = max(0, text_x - 150), min(width, text_x + 20)
+    y0, y1 = max(0, text_y - 90), min(height, text_y - 8)
+    buckets = {"red": [], "yellow": [], "green": []}
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = pixel(pixels, width, x, y)
+            if r > 170 and g < 125 and b < 130 and r > g + 60:
+                buckets["red"].append((x, y))
+            elif r > 180 and g > 130 and b < 110 and r > b + 80:
+                buckets["yellow"].append((x, y))
+            elif g > 130 and r < 140 and b < 140 and g > r + 40 and g > b + 30:
+                buckets["green"].append((x, y))
+    result = {}
+    for name, points in buckets.items():
+        if len(points) < 20:
+            return None
+        result[name] = (
+            round(sum(x for x, _ in points) / len(points)),
+            round(sum(y for _, y in points) / len(points)))
+    return result
 
 
 def main():
@@ -107,7 +249,27 @@ def main():
     desktop_wallpaper = False
     desktop_icons = None
     args = sys.argv[1:]
+    calculator = "--calculator" in args
+    if calculator:
+        args.remove("--calculator")
+    desktop_icon_specs = []
+    while "--desktop-icon" in args:
+        index = args.index("--desktop-icon")
+        if len(args) < index + 5:
+            sys.exit("--desktop-icon requires NAME X Y SIZE KIND")
+        desktop_icon_specs.append((
+            args[index + 1], int(args[index + 2]), int(args[index + 3]),
+            int(args[index + 4]), args[index + 5]))
+        del args[index:index + 6]
     terminal = "--terminal-text" in args
+    terminal_at = None
+    print_terminal_position = "--print-terminal-position" in args
+    if print_terminal_position:
+        args.remove("--print-terminal-position")
+    if "--terminal-at" in args:
+        index = args.index("--terminal-at")
+        terminal_at = tuple(map(int, args[index + 1:index + 3]))
+        del args[index:index + 3]
     offset = (0, 0)
     if "--terminal-offset" in args:
         index = args.index("--terminal-offset")
@@ -158,8 +320,20 @@ def main():
                           if desktop_wallpaper else 0)
         # Icon callbacks precede the queued backing redraw and GPU present.
         ready = not desktop_wallpaper or sampled_colors >= 256
+        if calculator:
+            # Basic mode draws five orange operators on a 54-point grid.
+            # Exclude the Dock icon and require ink in each separate row.
+            orange = set()
+            for y in range(32, height - 85, 3):
+                for x in range(0, width, 3):
+                    r, g, b = pixel(pixels, width, x, y)
+                    if r > 225 and 105 < g < 180 and b < 45:
+                        orange.add((x, y))
+            ready = ready and sum(all((x, y + i * 54) in orange for i in range(5))
+                                  for x, y in orange) >= 20
         if terminal:
-            ready = ready and terminal_text(width, height, pixels, *offset)
+            ready = ready and terminal_text(
+                width, height, pixels, *offset, exact=terminal_at)
         if appkit_state:
             # Window ordering and compositor scanout complete asynchronously.
             expected = (31, 184, 61) if appkit_state == "green" else (31, 82, 219)
@@ -180,15 +354,32 @@ def main():
             terminal_green = sum(g > 145 and r < 110 and b < 170
                                  for r, g, b in samples(tx, ty))
             ready = ready and finder_blue >= 64 and terminal_green >= 8
+        if desktop_icon_specs:
+            ready = ready and all(icon_spec_present(
+                width, height, pixels, spec) for spec in desktop_icon_specs)
         if ready:
             break
         if time.monotonic() >= deadline:
             break
         time.sleep(0.1)
 
+    if calculator and not ready:
+        sys.exit(f"FAIL: Calculator operator column did not render in {path}")
     if terminal:
         if not ready:
             sys.exit(f"FAIL: missing upright Terminal output in {path}")
+        found = find_terminal_text(width, height, pixels)
+        if print_terminal_position and found:
+            print(f"terminal: {found[0]} {found[1]}")
+            anchor = find_titlebar_anchor(width, height, pixels, found)
+            if anchor:
+                print(f"titlebar: {anchor[0]} {anchor[1]}")
+            lights = find_traffic_lights(width, height, pixels, found)
+            if lights:
+                print("traffic: %d %d %d %d %d %d" % (
+                    lights["red"][0], lights["red"][1],
+                    lights["yellow"][0], lights["yellow"][1],
+                    lights["green"][0], lights["green"][1]))
         print("PASS: upright Terminal shell output visible below the command")
     lit = 0
     for y in range(0, min(height, 256)):

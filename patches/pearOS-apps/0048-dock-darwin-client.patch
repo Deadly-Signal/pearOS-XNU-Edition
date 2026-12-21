@@ -1,0 +1,26 @@
+--- a/dock-cocoa/DockMinimize.m
++++ b/dock-cocoa/DockMinimize.m
+@@ -23,0 +24,5 @@
++	/* The open Darwin client uses a tagged PID in lieu of a Carbon PSN. */
++	if ((psn >> 32) == 'pear') {
++		for (NSDictionary *a in DockRunningApplications()) if ([a[@"pid"] unsignedIntValue] == (uint32_t)psn) return a[@"path"];
++		return nil;
++	}
+--- a/dock-cocoa/DockActions.m
++++ b/dock-cocoa/DockActions.m
+@@ -12,0 +13,6 @@
++	/* A pinned app with a minimized window already has a live CoreDock
++	 * client. Select its most recently minimized window instead of spawning. */
++	if (t.kind == DOCK_APP) for (DockMinimized *m in [DockMinimizedWindows() reverseObjectEnumerator]) {
++		if (![m.appPath.stringByStandardizingPath isEqualToString:path.stringByStandardizingPath]) continue;
++		DockRestoreMinimized(m); return;
++	}
+--- a/dock-cocoa/DockController.m
++++ b/dock-cocoa/DockController.m
+@@ -64,1 +64,5 @@
+-	[hover modelChanged]; [magnify modelChanged];
++	[hover modelChanged]; [magnify modelChanged];
++	/* Adding a window tile recenters every pinned icon. Report the new
++	 * hit targets separately from the matching minimized window. */
++	if (getenv("DOCK_LOG")) for (DockTile *t in _model.tiles) if (t.kind == DOCK_APP)
++		NSLog(@"dock: tile path=%@ center=%.0f,%.0f running=%d", t.path, CGRectGetMidX(t.frame), CGRectGetMidY(t.frame), t.running);

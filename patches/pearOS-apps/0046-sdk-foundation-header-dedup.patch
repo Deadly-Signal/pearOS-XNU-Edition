@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000046 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] sdk: prefer foundation constants from the public header
+
+FoundationAdds supplies compatibility declarations for Apple Foundation builds.
+When compiling against PureDarwin's Foundation, these declarations duplicate
+NSString enumeration and calendar-unit definitions already present upstream.
+---
+diff --git a/include-macho/pearos/FoundationAdds.h b/include-macho/pearos/FoundationAdds.h
+--- a/include-macho/pearos/FoundationAdds.h
++++ b/include-macho/pearos/FoundationAdds.h
+@@ -8,6 +8,0 @@
+-typedef NS_ENUM(NSUInteger, NSRoundingMode) { NSRoundPlain, NSRoundDown, NSRoundUp, NSRoundBankers };
+-@interface NSDecimalNumberHandler : NSObject <NSDecimalNumberBehaviors, NSSecureCoding>
+-+ (NSDecimalNumberHandler *)defaultDecimalNumberHandler;
+-+ (NSDecimalNumberHandler *)decimalNumberHandlerWithRoundingMode:(NSRoundingMode)roundingMode scale:(short)scale raiseOnExactness:(BOOL)exact raiseOnOverflow:(BOOL)overflow raiseOnUnderflow:(BOOL)underflow raiseOnDivideByZero:(BOOL)divideByZero;
+-- (instancetype)initWithRoundingMode:(NSRoundingMode)roundingMode scale:(short)scale raiseOnExactness:(BOOL)exact raiseOnOverflow:(BOOL)overflow raiseOnUnderflow:(BOOL)underflow raiseOnDivideByZero:(BOOL)divideByZero;
+-@end
+@@ -17,2 +17,0 @@
+-typedef NS_OPTIONS(NSUInteger, NSStringEnumerationOptions) { NSStringEnumerationByLines = 0, NSStringEnumerationByParagraphs = 1, NSStringEnumerationByComposedCharacterSequences = 2,
+-	NSStringEnumerationByWords = 3, NSStringEnumerationBySentences = 4, NSStringEnumerationReverse = 1UL << 8, NSStringEnumerationSubstringNotRequired = 1UL << 9, NSStringEnumerationLocalized = 1UL << 10 };
+@@ -48,3 +46,0 @@
+-enum { NSCalendarUnitEra = 2, NSCalendarUnitYear = 4, NSCalendarUnitMonth = 8, NSCalendarUnitDay = 16, NSCalendarUnitHour = 32, NSCalendarUnitMinute = 64, NSCalendarUnitSecond = 128,
+-	NSCalendarUnitWeekday = 512, NSCalendarUnitWeekdayOrdinal = 1024, NSCalendarUnitQuarter = 2048, NSCalendarUnitWeekOfMonth = 4096, NSCalendarUnitWeekOfYear = 8192,
+-	NSCalendarUnitYearForWeekOfYear = 16384, NSCalendarUnitNanosecond = 32768, NSCalendarUnitCalendar = 1 << 20, NSCalendarUnitTimeZone = 1 << 21 };
+@@ -66,3 +61,0 @@
+-typedef NS_OPTIONS(NSUInteger, NSDataBase64EncodingOptions) { NSDataBase64Encoding64CharacterLineLength = 1UL << 0, NSDataBase64Encoding76CharacterLineLength = 1UL << 1,
+-	NSDataBase64EncodingEndLineWithCarriageReturn = 1UL << 4, NSDataBase64EncodingEndLineWithLineFeed = 1UL << 5 };
+-typedef NS_OPTIONS(NSUInteger, NSDataBase64DecodingOptions) { NSDataBase64DecodingIgnoreUnknownCharacters = 1UL << 0 };
+@@ -87,8 +79,0 @@
+-@interface NSUUID : NSObject <NSCopying, NSSecureCoding>
+-+ (instancetype)UUID;
+-- (instancetype)init;
+-- (instancetype)initWithUUIDString:(NSString *)string;
+-- (instancetype)initWithUUIDBytes:(const unsigned char[16])bytes;
+-- (void)getUUIDBytes:(unsigned char[16])uuid;
+-@property (readonly, copy) NSString *UUIDString;
+-@end
+@@ -95 +87,0 @@
+-typedef struct { NSInteger majorVersion; NSInteger minorVersion; NSInteger patchVersion; } NSOperatingSystemVersion;
+@@ -108,2 +99,0 @@
+-enum { NSDesktopDirectory = 12 };
+-typedef NS_OPTIONS(NSUInteger, NSDirectoryEnumerationOptions) { NSDirectoryEnumerationSkipsSubdirectoryDescendants = 1UL << 0, NSDirectoryEnumerationSkipsPackageDescendants = 1UL << 1, NSDirectoryEnumerationSkipsHiddenFiles = 1UL << 2 };
+@@ -120,5 +95,2 @@
+-typedef NS_OPTIONS(NSUInteger, NSRegularExpressionOptions) { NSRegularExpressionCaseInsensitive = 1UL << 0, NSRegularExpressionAllowCommentsAndWhitespace = 1UL << 1, NSRegularExpressionIgnoreMetacharacters = 1UL << 2,
+-	NSRegularExpressionDotMatchesLineSeparators = 1UL << 3, NSRegularExpressionAnchorsMatchLines = 1UL << 4, NSRegularExpressionUseUnixLineSeparators = 1UL << 5, NSRegularExpressionUseUnicodeWordBoundaries = 1UL << 6 };
+-typedef NS_OPTIONS(NSUInteger, NSMatchingOptions) { NSMatchingReportProgress = 1UL << 0, NSMatchingReportCompletion = 1UL << 1, NSMatchingAnchored = 1UL << 2, NSMatchingWithTransparentBounds = 1UL << 3, NSMatchingWithoutAnchoringBounds = 1UL << 4 };
+ typedef NS_OPTIONS(NSUInteger, NSMatchingFlags) { NSMatchingProgress = 1UL << 0, NSMatchingCompleted = 1UL << 1, NSMatchingHitEnd = 1UL << 2, NSMatchingRequiredEnd = 1UL << 3, NSMatchingInternalError = 1UL << 4 };
+-@interface NSRegularExpression : NSObject <NSCopying, NSSecureCoding>
++@interface NSRegularExpression (PearFoundationAdds)
+@@ -141,2 +133,1 @@
+-typedef NS_ENUM(NSInteger, NSByteCountFormatterCountStyle) { NSByteCountFormatterCountStyleFile = 0, NSByteCountFormatterCountStyleMemory = 1, NSByteCountFormatterCountStyleDecimal = 2, NSByteCountFormatterCountStyleBinary = 3 };
+-@interface NSByteCountFormatter : NSFormatter
++@interface NSByteCountFormatter (PearFoundationAdds)
+@@ -153,31 +144,0 @@
+-@interface NSOrderedSet<__covariant ObjectType> : NSObject <NSCopying, NSMutableCopying, NSSecureCoding, NSFastEnumeration>
+-+ (instancetype)orderedSetWithArray:(NSArray<ObjectType> *)array;
+-+ (instancetype)orderedSetWithObject:(ObjectType)object;
+-+ (instancetype)orderedSet;
+-- (instancetype)initWithArray:(NSArray<ObjectType> *)array;
+-@property (readonly) NSUInteger count;
+-@property (readonly, copy) NSArray<ObjectType> *array;
+-@property (readonly, copy) NSSet<ObjectType> *set;
+-@property (readonly) ObjectType firstObject;
+-@property (readonly) ObjectType lastObject;
+-- (ObjectType)objectAtIndex:(NSUInteger)idx;
+-- (ObjectType)objectAtIndexedSubscript:(NSUInteger)idx;
+-- (NSUInteger)indexOfObject:(ObjectType)object;
+-- (BOOL)containsObject:(ObjectType)object;
+-- (BOOL)isEqualToOrderedSet:(NSOrderedSet<ObjectType> *)other;
+-- (NSEnumerator<ObjectType> *)objectEnumerator;
+-@end
+-@interface NSMutableOrderedSet<ObjectType> : NSOrderedSet<ObjectType>
+-+ (instancetype)orderedSet;
+-+ (instancetype)orderedSetWithArray:(NSArray<ObjectType> *)array;
+-- (void)addObject:(ObjectType)object;
+-- (void)addObjectsFromArray:(NSArray<ObjectType> *)array;
+-- (void)insertObject:(ObjectType)object atIndex:(NSUInteger)idx;
+-- (void)removeObject:(ObjectType)object;
+-- (void)removeObjectAtIndex:(NSUInteger)idx;
+-- (void)removeAllObjects;
+-- (void)replaceObjectAtIndex:(NSUInteger)idx withObject:(ObjectType)object;
+-- (void)exchangeObjectAtIndex:(NSUInteger)idx1 withObjectAtIndex:(NSUInteger)idx2;
+-- (void)moveObjectsAtIndexes:(NSIndexSet *)indexes toIndex:(NSUInteger)idx;
+-- (void)setObject:(ObjectType)obj atIndexedSubscript:(NSUInteger)idx;
+-@end
+@@ -198,21 +190,0 @@
+-@class NSAppleEventDescriptor;
+-extern NSString *const NSAppleScriptErrorMessage, *const NSAppleScriptErrorNumber, *const NSAppleScriptErrorBriefMessage;
+-@interface NSAppleScript : NSObject <NSCopying>
+-- (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSDictionary<NSString *, id> **)errorInfo;
+-- (instancetype)initWithSource:(NSString *)source;
+-@property (readonly, copy) NSString *source;
+-@property (readonly, getter=isCompiled) BOOL compiled;
+-- (BOOL)compileAndReturnError:(NSDictionary<NSString *, id> **)errorInfo;
+-- (NSAppleEventDescriptor *)executeAndReturnError:(NSDictionary<NSString *, id> **)errorInfo;
+-@end
+-@interface NSAppleEventDescriptor : NSObject <NSCopying, NSSecureCoding>
+-+ (NSAppleEventDescriptor *)nullDescriptor;
+-+ (NSAppleEventDescriptor *)descriptorWithString:(NSString *)string;
+-+ (NSAppleEventDescriptor *)descriptorWithBoolean:(Boolean)boolean;
+-+ (NSAppleEventDescriptor *)descriptorWithInt32:(SInt32)signedInt;
+-@property (readonly) NSInteger numberOfItems;
+-@property (readonly) Boolean booleanValue;
+-@property (readonly) SInt32 int32Value;
+-@property (readonly, copy) NSString *stringValue;
+-- (NSAppleEventDescriptor *)descriptorAtIndex:(NSInteger)index;
+-@end
+@@ -228,22 +199,0 @@
+-@interface NSURLQueryItem : NSObject <NSCopying, NSSecureCoding>
+-+ (instancetype)queryItemWithName:(NSString *)name value:(NSString *)value;
+-- (instancetype)initWithName:(NSString *)name value:(NSString *)value;
+-@property (readonly, copy) NSString *name;
+-@property (readonly, copy) NSString *value;
+-@end
+-@interface NSURLComponents : NSObject <NSCopying>
+-+ (instancetype)componentsWithString:(NSString *)URLString;
+-+ (instancetype)componentsWithURL:(NSURL *)url resolvingAgainstBaseURL:(BOOL)resolve;
+-- (instancetype)init;
+-@property (copy) NSString *scheme;
+-@property (copy) NSString *user;
+-@property (copy) NSString *password;
+-@property (copy) NSString *host;
+-@property (copy) NSNumber *port;
+-@property (copy) NSString *path;
+-@property (copy) NSString *query;
+-@property (copy) NSString *fragment;
+-@property (copy) NSArray<NSURLQueryItem *> *queryItems;
+-@property (readonly, copy) NSURL *URL;
+-@property (readonly, copy) NSString *string;
+-@end
+@@ -292 +202,0 @@
+-enum { NSURLRequestReloadIgnoringLocalCacheData = 1 };
+@@ -295,19 +244,0 @@
+-@class NSURLSessionConfiguration, NSURLSessionTask, NSURLSessionDataTask;
+-@interface NSURLSessionTask : NSObject <NSCopying>
+-@property (readonly) NSUInteger taskIdentifier;
+-@property (readonly, copy) NSURLRequest *originalRequest;
+-@property (readonly, copy) NSURLResponse *response;
+-@property (readonly, copy) NSError *error;
+-- (void)resume;
+-- (void)suspend;
+-- (void)cancel;
+-@end
+-@interface NSURLSessionDataTask : NSURLSessionTask
+-@end
+-@interface NSURLSession : NSObject
+-@property (class, readonly, strong) NSURLSession *sharedSession;
+-+ (NSURLSession *)sessionWithConfiguration:(NSURLSessionConfiguration *)configuration;
+-- (NSURLSessionDataTask *)dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *data, NSURLResponse *response, NSError *error))completionHandler;
+-- (NSURLSessionDataTask *)dataTaskWithURL:(NSURL *)url completionHandler:(void (^)(NSData *data, NSURLResponse *response, NSError *error))completionHandler;
+-- (void)invalidateAndCancel;
+-@end
+@@ -357,4 +287,0 @@
+-/* NSRect, NSPoint and NSSize are the CoreGraphics structs: Apple's conversions are the identity */
+-static inline NSRect NSRectFromCGRect(CGRect cgrect) { return cgrect; }
+-static inline NSPoint NSPointFromCGPoint(CGPoint cgpoint) { return cgpoint; }
+-static inline NSSize NSSizeFromCGSize(CGSize cgsize) { return cgsize; }
+@@ -362,2 +288,0 @@
+-typedef NSString *NSErrorDomain;
+-typedef NSString *NSNotificationName;
+@@ -365 +289,0 @@
+-typedef NS_ENUM(NSInteger, NSURLSessionAuthChallengeDisposition) { NSURLSessionAuthChallengeUseCredential = 0, NSURLSessionAuthChallengePerformDefaultHandling = 1, NSURLSessionAuthChallengeCancelAuthenticationChallenge = 2, NSURLSessionAuthChallengeRejectProtectionSpace = 3 };
+@@ -374,3 +297,0 @@
+-enum { NSURLErrorUnknown = -1, NSURLErrorCancelled = -999, NSURLErrorBadURL = -1000, NSURLErrorTimedOut = -1001, NSURLErrorUnsupportedURL = -1002, NSURLErrorCannotFindHost = -1003,
+-	NSURLErrorCannotConnectToHost = -1004, NSURLErrorNetworkConnectionLost = -1005, NSURLErrorNotConnectedToInternet = -1009 };
+-extern NSString *const NSURLErrorFailingURLErrorKey, *const NSURLErrorFailingURLStringErrorKey, *const NSURLErrorDomain;
+@@ -384,6 +304,0 @@
+-@interface NSAppleEventManager : NSObject
+-+ (NSAppleEventManager *)sharedAppleEventManager;
+-- (void)setEventHandler:(id)handler andSelector:(SEL)handleEventSelector forEventClass:(uint32_t)eventClass andEventID:(uint32_t)eventID;
+-- (void)removeEventHandlerForEventClass:(uint32_t)eventClass andEventID:(uint32_t)eventID;
+-@property (readonly, retain) NSAppleEventDescriptor *currentAppleEvent;
+-@end
+@@ -396 +309,0 @@
+-NSDictionary *_NSDictionaryOfVariableBindings(NSString *commaSeparatedKeysString, id firstValue, ...);
+@@ -406 +318,0 @@
+-typedef NS_OPTIONS(NSUInteger, NSVolumeEnumerationOptions) { NSVolumeEnumerationSkipHiddenVolumes = 1UL << 1, NSVolumeEnumerationProduceFileReferenceURLs = 1UL << 2 };
+@@ -414 +325,0 @@
+-enum { NSNotificationSuspensionBehaviorDrop = 1, NSNotificationSuspensionBehaviorCoalesce = 2, NSNotificationSuspensionBehaviorHold = 3, NSNotificationSuspensionBehaviorDeliverImmediately = 4 };
+diff --git a/include-macho/pearos/CoreGraphicsAdds.h b/include-macho/pearos/CoreGraphicsAdds.h
+--- a/include-macho/pearos/CoreGraphicsAdds.h
++++ b/include-macho/pearos/CoreGraphicsAdds.h
+@@ -4,5 +4,0 @@
+-typedef uint32_t CGWindowID;
+-typedef uint32_t CGWindowListOption;
+-enum { kCGWindowListOptionAll = 0, kCGWindowListOptionOnScreenOnly = 1 << 0, kCGWindowListOptionOnScreenAboveWindow = 1 << 1, kCGWindowListOptionOnScreenBelowWindow = 1 << 2,
+-	kCGWindowListOptionIncludingWindow = 1 << 3, kCGWindowListExcludeDesktopElements = 1 << 4 };
+-enum { kCGNullWindowID = 0 };
+@@ -17,2 +12,0 @@
+-typedef uint32_t CGWindowImageOption;
+-enum { kCGWindowImageDefault = 0, kCGWindowImageBoundsIgnoreFraming = 1 << 0, kCGWindowImageShouldBeOpaque = 1 << 1, kCGWindowImageOnlyShadows = 1 << 2, kCGWindowImageBestResolution = 1 << 3, kCGWindowImageNominalResolution = 1 << 4 };
+diff --git a/include-macho/AppKit/AppKitBase.h b/include-macho/AppKit/AppKitBase.h
+--- a/include-macho/AppKit/AppKitBase.h
++++ b/include-macho/AppKit/AppKitBase.h
+@@ -12,0 +13 @@
++typedef struct { CGFloat top, left, bottom, right; } NSEdgeInsets;
+@@ -58 +59,3 @@
+-typedef NSUInteger NSEventMask;
++typedef NSUInteger NSEventType;
++typedef NSUInteger NSEventModifierFlags;
++typedef unsigned long long NSEventMask;
+@@ -113,18 +114,0 @@
+-typedef NS_OPTIONS(NSUInteger, NSEventModifierFlags) {
+-	NSEventModifierFlagCapsLock = 1 << 16, NSEventModifierFlagShift = 1 << 17, NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19, NSEventModifierFlagCommand = 1 << 20,
+-	NSEventModifierFlagNumericPad = 1 << 21, NSEventModifierFlagHelp = 1 << 22, NSEventModifierFlagFunction = 1 << 23, NSEventModifierFlagDeviceIndependentFlagsMask = 0xffff0000UL
+-};
+-enum { NSAlphaShiftKeyMask = 1 << 16, NSShiftKeyMask = 1 << 17, NSControlKeyMask = 1 << 18, NSAlternateKeyMask = 1 << 19, NSCommandKeyMask = 1 << 20, NSNumericPadKeyMask = 1 << 21, NSFunctionKeyMask = 1 << 23, NSDeviceIndependentModifierFlagsMask = 0xffff0000UL };
+-typedef NS_ENUM(NSUInteger, NSEventType) {
+-	NSEventTypeLeftMouseDown = 1, NSEventTypeLeftMouseUp = 2, NSEventTypeRightMouseDown = 3, NSEventTypeRightMouseUp = 4, NSEventTypeMouseMoved = 5, NSEventTypeLeftMouseDragged = 6,
+-	NSEventTypeRightMouseDragged = 7, NSEventTypeMouseEntered = 8, NSEventTypeMouseExited = 9, NSEventTypeKeyDown = 10, NSEventTypeKeyUp = 11, NSEventTypeFlagsChanged = 12,
+-	NSEventTypeAppKitDefined = 13, NSEventTypeSystemDefined = 14, NSEventTypeApplicationDefined = 15, NSEventTypePeriodic = 16, NSEventTypeCursorUpdate = 17, NSEventTypeScrollWheel = 22,
+-	NSEventTypeTabletPoint = 23, NSEventTypeTabletProximity = 24, NSEventTypeOtherMouseDown = 25, NSEventTypeOtherMouseUp = 26, NSEventTypeOtherMouseDragged = 27, NSEventTypeGesture = 29,
+-	NSEventTypeMagnify = 30, NSEventTypeSwipe = 31, NSEventTypeRotate = 18, NSEventTypeBeginGesture = 19, NSEventTypeEndGesture = 20, NSEventTypeSmartMagnify = 32, NSEventTypeQuickLook = 33, NSEventTypePressure = 34
+-};
+-enum { NSKeyDown = 10, NSKeyUp = 11, NSLeftMouseDown = 1, NSLeftMouseUp = 2, NSRightMouseDown = 3, NSMouseMoved = 5, NSLeftMouseDragged = 6, NSFlagsChanged = 12, NSScrollWheel = 22, NSApplicationDefined = 15 };
+-enum : NSEventMask { NSEventMaskLeftMouseDown = 1 << 1, NSEventMaskLeftMouseUp = 1 << 2, NSEventMaskRightMouseDown = 1 << 3, NSEventMaskRightMouseUp = 1 << 4, NSEventMaskMouseMoved = 1 << 5,
+-	NSEventMaskLeftMouseDragged = 1 << 6, NSEventMaskRightMouseDragged = 1 << 7, NSEventMaskKeyDown = 1 << 10, NSEventMaskKeyUp = 1 << 11, NSEventMaskFlagsChanged = 1 << 12,
+-	NSEventMaskScrollWheel = 1 << 22, NSEventMaskOtherMouseDown = 1 << 25, NSEventMaskAny = NSUIntegerMax };
+-#define NSEventMaskAny NSUIntegerMax
+-#define NSAnyEventMask NSUIntegerMax
+@@ -131,21 +114,0 @@
+-#define NSUpArrowFunctionKey 0xF700
+-#define NSDownArrowFunctionKey 0xF701
+-#define NSLeftArrowFunctionKey 0xF702
+-#define NSRightArrowFunctionKey 0xF703
+-#define NSF1FunctionKey 0xF704
+-#define NSF2FunctionKey 0xF705
+-#define NSF3FunctionKey 0xF706
+-#define NSF4FunctionKey 0xF707
+-#define NSF5FunctionKey 0xF708
+-#define NSF6FunctionKey 0xF709
+-#define NSF7FunctionKey 0xF70A
+-#define NSF8FunctionKey 0xF70B
+-#define NSF9FunctionKey 0xF70C
+-#define NSF10FunctionKey 0xF70D
+-#define NSF11FunctionKey 0xF70E
+-#define NSF12FunctionKey 0xF70F
+-#define NSDeleteFunctionKey 0xF728
+-#define NSHomeFunctionKey 0xF729
+-#define NSEndFunctionKey 0xF72B
+-#define NSPageUpFunctionKey 0xF72C
+-#define NSPageDownFunctionKey 0xF72D
+diff --git a/include-macho/AppKit/AppKitCore.h b/include-macho/AppKit/AppKitCore.h
+--- a/include-macho/AppKit/AppKitCore.h
++++ b/include-macho/AppKit/AppKitCore.h
+@@ -194,41 +194,0 @@
+-@interface NSEvent : NSObject <NSCopying>
+-@property (readonly) NSEventType type;
+-@property (readonly) NSEventModifierFlags modifierFlags;
+-@property (readonly) NSTimeInterval timestamp;
+-@property (readonly, assign) NSWindow *window;
+-@property (readonly) NSInteger windowNumber;
+-@property (readonly) NSInteger clickCount;
+-@property (readonly) NSInteger buttonNumber;
+-@property (readonly) NSInteger eventNumber;
+-@property (readonly) NSPoint locationInWindow;
+-@property (readonly, copy) NSString *characters;
+-@property (readonly, copy) NSString *charactersIgnoringModifiers;
+-@property (readonly, getter=isARepeat) BOOL ARepeat;
+-@property (readonly) unsigned short keyCode;
+-@property (readonly) CGFloat deltaX;
+-@property (readonly) CGFloat deltaY;
+-@property (readonly) CGFloat deltaZ;
+-@property (readonly) CGFloat scrollingDeltaX;
+-@property (readonly) CGFloat scrollingDeltaY;
+-@property (readonly) BOOL hasPreciseScrollingDeltas;
+-@property (readonly) CGFloat magnification;
+-@property (readonly) float pressure;
+-@property (readonly) short subtype;
+-@property (readonly) NSInteger data1;
+-@property (readonly) NSInteger data2;
+-@property (readonly) NSInteger trackingNumber;
+-@property (readonly) void *userData;
+-@property (readonly) CGEventRef CGEvent;
+-@property (readonly, getter=isDirectionInvertedFromDevice) BOOL directionInvertedFromDevice;
+-+ (NSPoint)mouseLocation;
+-+ (NSEventModifierFlags)modifierFlags;
+-+ (NSUInteger)pressedMouseButtons;
+-+ (NSTimeInterval)doubleClickInterval;
+-+ (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *event))block;
+-+ (id)addGlobalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(void (^)(NSEvent *event))block;
+-+ (void)removeMonitor:(id)eventMonitor;
+-+ (NSEvent *)keyEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(NSEventModifierFlags)flags timestamp:(NSTimeInterval)time windowNumber:(NSInteger)wNum context:(id)unusedPassNil characters:(NSString *)keys charactersIgnoringModifiers:(NSString *)ukeys isARepeat:(BOOL)flag keyCode:(unsigned short)code;
+-+ (NSEvent *)mouseEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(NSEventModifierFlags)flags timestamp:(NSTimeInterval)time windowNumber:(NSInteger)wNum context:(id)unusedPassNil eventNumber:(NSInteger)eNum clickCount:(NSInteger)cNum pressure:(float)pressure;
+-+ (NSEvent *)otherEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(NSEventModifierFlags)flags timestamp:(NSTimeInterval)time windowNumber:(NSInteger)wNum context:(id)unusedPassNil subtype:(short)subtype data1:(NSInteger)d1 data2:(NSInteger)d2;
+-+ (NSEvent *)eventWithCGEvent:(CGEventRef)cgEvent;
+-@end
+@@ -676 +675,0 @@
+-enum { NSRectEdgeMinX = 0, NSRectEdgeMinY = 1, NSRectEdgeMaxX = 2, NSRectEdgeMaxY = 3 };
+diff --git a/include/wsbsd/CGEvent.h b/include/wsbsd/CGEvent.h
+--- a/include/wsbsd/CGEvent.h
++++ b/include/wsbsd/CGEvent.h
+@@ -7,33 +7,0 @@
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-typedef uint16_t CGKeyCode;
+-typedef uint64_t CGEventFlags;
+-typedef uint32_t CGEventType;
+-typedef int CGEventField;                         /* as Opal declares it */
+-typedef struct __CGEvent *CGEventRef;
+-typedef struct __CGEventSource *CGEventSourceRef;
+-typedef int32_t CGEventSourceStateID;
+-typedef uint32_t CGEventTapLocation;
+-enum { kCGEventNull = 0, kCGEventLeftMouseDown = 1, kCGEventLeftMouseUp = 2, kCGEventRightMouseDown = 3, kCGEventRightMouseUp = 4, kCGEventMouseMoved = 5, kCGEventKeyDown = 10, kCGEventKeyUp = 11, kCGEventFlagsChanged = 12 };
+-enum { kCGEventFlagMaskAlphaShift = 0x10000, kCGEventFlagMaskShift = 0x20000, kCGEventFlagMaskControl = 0x40000, kCGEventFlagMaskAlternate = 0x80000, kCGEventFlagMaskCommand = 0x100000,
+-       kCGEventFlagMaskHelp = 0x400000, kCGEventFlagMaskSecondaryFn = 0x800000, kCGEventFlagMaskNumericPad = 0x200000 };
+-enum { kCGKeyboardEventKeycode = 9, kCGKeyboardEventAutorepeat = 8 };
+-enum { kCGEventSourceStateCombinedSessionState = 0, kCGEventSourceStateHIDSystemState = 1, kCGEventSourceStatePrivate = -1 };
+-enum { kCGHIDEventTap = 0, kCGSessionEventTap = 1, kCGAnnotatedSessionEventTap = 2 };
+-CGEventSourceRef CGEventSourceCreate(CGEventSourceStateID stateID);
+-CGEventRef CGEventCreate(CGEventSourceRef source);
+-CGEventRef CGEventCreateKeyboardEvent(CGEventSourceRef source, CGKeyCode virtualKey, bool keyDown);
+-CGEventRef CGEventCreateMouseEvent(CGEventSourceRef source, CGEventType mouseType, CGPoint mouseCursorPosition, uint32_t mouseButton);
+-CGEventType CGEventGetType(CGEventRef event);
+-void CGEventSetFlags(CGEventRef event, CGEventFlags flags);
+-CGEventFlags CGEventGetFlags(CGEventRef event);
+-int64_t CGEventGetIntegerValueField(CGEventRef event, CGEventField field);
+-void CGEventSetIntegerValueField(CGEventRef event, CGEventField field, int64_t value);
+-CGPoint CGEventGetLocation(CGEventRef event);
+-void CGEventKeyboardSetUnicodeString(CGEventRef event, size_t stringLength, const UniChar *unicodeString);
+-void CGEventPost(CGEventTapLocation tap, CGEventRef event);
+-CGEventFlags CGEventSourceFlagsState(CGEventSourceStateID stateID);
+-#ifdef __cplusplus
+-}
+-#endif
