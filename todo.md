@@ -245,8 +245,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
        previous full-ISO CI run timed out waiting for a post-order log marker,
        although its uploaded failure screenshot showed Console rendered; the
        regression now checks the actual window pixels instead. A local
-       fresh-ISO rerun passes with that assertion; CI rerun is pending. The
-       initial screenshot visibly contains all seven pinned app icons.
+       fresh-ISO rerun passes with that assertion, and the bootable-ISO CI rerun
+       passed. The initial screenshot visibly contains all seven pinned app
+       icons.
        WindowServer/AppKit pixel and input smoke checks passed before opening
        the extra foreground apps. AppKit TextKit runtime smoke and Automator/
        MapKit framework tests also passed. The managed stage and root image
@@ -493,9 +494,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       regression passes all six behaviors, including Console's two-pane scanout.
       The previous CI failure screenshot showed Console visible despite its
       missing post-order log marker; the regression now checks the actual
-      scanout. CI rerun is pending. WindowServer/AppKit pixel checks run before
-      opening foreground test apps so their scanout assertions remain
-      unobstructed.
+      scanout. The bootable-ISO CI rerun passed. WindowServer/AppKit pixel
+      checks run before opening foreground test apps so their scanout
+      assertions remain unobstructed.
 - [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
       session. The fresh-ISO local desktop regression separately verifies Dock
       startup/crash assertions and pinned launches for TextEdit, Activity
