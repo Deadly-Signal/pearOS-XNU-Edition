@@ -47,6 +47,10 @@ the matching source-built compatibility library so desktop clients receive its
 additional CoreGraphics APIs. The LaunchServices build also supplies the
 bounded `xpc_copy` implementation needed for independent record snapshots,
 because the pinned open `libxpc` declares but does not export that API.
+The `NSWindow.contentViewController` compatibility setter loads a controller's
+view when it is installed and preserves the window's existing content size;
+otherwise a newly created, lazy controller can leave the window's placeholder
+view on screen. This path is covered by the Finder and Console startup checks.
 When building CoreGraphics from source, `build-onyx2d.sh` pairs it with
 PureDarwin's current `O2Font` interface and FreeType implementation in a
 private generated source tree; the software-renderer overlay removes only the
@@ -146,13 +150,17 @@ control colors and dragging, then minimizes Terminal into a Dock tile and
 restores that same window from the tile. It launches Calculator and reactivates
 Finder, then starts TextEdit, Activity Monitor, Console and Script Editor from
 their pinned Dock tiles. Each app must check in with LaunchServices, appear as
-running in the Dock, and remain free of selector errors or crashes; a scanout
-capture is saved for each. Finder navigation also captures populated
+running in the Dock, and remain free of selector errors or crashes; Console
+must additionally report its window visible after ordering it. A scanout capture
+is saved for each. Finder navigation also captures populated
 `/Applications` and `/Applications/pearOS` folders. The initial screenshot
 checks the artwork of every default pinned app.
 It checks the application menus and clock, then waits for upright shell output
 in the `-terminal.ppm` capture. Nested AppKit views reflect their coordinates
 only when the parent and child have different orientations.
+WindowServer and AppKit pixel/input smoke clients run before the regression
+opens the additional foreground apps, so their fixed scanout sample regions
+remain unobstructed.
 The desktop framebuffer-client check requests the active mode without resizing
 the live GUI; the separate non-desktop QEMU test still exercises alternate-mode
 switching, which can otherwise race clients handling display-reconfiguration

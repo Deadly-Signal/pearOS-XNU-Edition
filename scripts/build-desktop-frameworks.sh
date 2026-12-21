@@ -180,6 +180,8 @@ patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0024-toolbar-items.patch"
 GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0025-open-string-bounding-rect.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0030-nssplitview-controller-layout.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the

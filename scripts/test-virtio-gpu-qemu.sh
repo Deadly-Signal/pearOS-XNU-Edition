@@ -204,6 +204,141 @@ wait_for_dock_running() {
     tail -100 "$LOG" >&2
     return 1
 }
+run_display_client_smokes() {
+    # Run the direct and AppKit client pixel checks before opening multiple
+    # application windows; a later foreground app can cover the fixed
+    # WindowServer smoke-test sample point.
+    for _ in $(seq 1 $((TIMEOUT * 10))); do
+        if grep -q "backend kms, listening on /tmp/wsd-0.sock" "$LOG" &&
+            grep -q "WindowServer: connected to PearHID" "$LOG"; then
+            break
+        fi
+        if grep -q "WindowServer:.*FAIL\\|WindowServer: cannot open KMS" "$LOG"; then
+            echo "FAIL: the PearFramebuffer-backed WindowServer did not start" >&2
+            tail -60 "$LOG" >&2
+            exit 1
+        fi
+        if grep -q "panic(cpu" "$LOG"; then
+            echo "FAIL: XNU panicked while starting WindowServer" >&2
+            tail -60 "$LOG" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    if ! grep -q "backend kms, listening on /tmp/wsd-0.sock" "$LOG" ||
+        ! grep -q "WindowServer: connected to PearHID" "$LOG"; then
+        echo "FAIL: the launchd WindowServer/PearHID clients never became ready" >&2
+        tail -60 "$LOG" >&2
+        exit 1
+    fi
+    serial_command "/usr/libexec/pearos/windowserver-smoke &"
+    for _ in $(seq 1 $((TIMEOUT * 10))); do
+        check_desktop_failure "WindowServer presentation"
+        if grep -q "WindowServerSmokeTest: PASS SkyLight client API" "$LOG" &&
+            grep -q "WindowServerSmokeTest: PASS visible swatch" "$LOG"; then
+            break
+        fi
+        if grep -q "WindowServerSmokeTest: FAIL" "$LOG"; then
+            echo "FAIL: the Darwin client could not create/present a WindowServer window" >&2
+            tail -60 "$LOG" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    if ! grep -q "WindowServerSmokeTest: PASS SkyLight client API" "$LOG" ||
+        ! grep -q "WindowServerSmokeTest: PASS visible swatch" "$LOG"; then
+        echo "FAIL: the WindowServer client never reported a presented window" >&2
+        tail -60 "$LOG" >&2
+        exit 1
+    fi
+    sleep 1
+    python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --window-swatch \
+        "$GPU_QMP_PORT" "$WORK/windowserver.ppm"
+    echo "PASS: WindowServer composed a Darwin client window onto PearFramebuffer"
+    python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" x
+    for _ in $(seq 1 $((TIMEOUT * 10))); do
+        check_desktop_failure "WindowServer input"
+        if grep -q "WindowServerSmokeTest: PASS HID key input" "$LOG"; then
+            break
+        fi
+        if grep -q "WindowServerSmokeTest: FAIL" "$LOG"; then
+            echo "FAIL: the real QEMU key event did not reach the WindowServer client" >&2
+            tail -60 "$LOG" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    if ! grep -q "WindowServerSmokeTest: PASS HID key input" "$LOG"; then
+        echo "FAIL: the real QEMU key event did not reach the WindowServer client" >&2
+        tail -60 "$LOG" >&2
+        exit 1
+    fi
+    echo "PASS: QEMU keyboard input reached WindowServer through PearHID"
+
+    if [ "${PEAROS_APPKIT_QEMU_TEST:-0}" = 1 ]; then
+        serial_command "OPEN_DEBUG=1 /usr/libexec/pearos/appkit-smoke &"
+        for _ in $(seq 1 $((TIMEOUT * 10))); do
+            check_desktop_failure "AppKit startup"
+            if grep -q "AppKitSmokeTest: READY visible=1" "$LOG"; then
+                break
+            fi
+            if grep -q "AppKitSmokeTest: FAIL" "$LOG" ||
+                grep -Eq 'dyld:.*(Symbol not found|AppKit|CoreGraphics|QuartzCore)' "$LOG"; then
+                echo "FAIL: the AppKit GUI application failed during startup" >&2
+                tail -80 "$LOG" >&2
+                exit 1
+            fi
+            sleep 0.1
+        done
+        if ! grep -q "AppKitSmokeTest: READY visible=1" "$LOG"; then
+            echo "FAIL: AppKit did not create and show its WindowServer window" >&2
+            tail -80 "$LOG" >&2
+            exit 1
+        fi
+        for marker in \
+            "AppKitSmokeTest: PASS TextKit" \
+            "AppKitSmokeTest: PASS CoreGraphics display-mode="; do
+            for _ in $(seq 1 $((TIMEOUT * 10))); do
+                check_desktop_failure "AppKit framework behavior"
+                if grep -Fq "$marker" "$LOG"; then
+                    break
+                fi
+                sleep 0.1
+            done
+            if ! grep -Fq "$marker" "$LOG"; then
+                echo "FAIL: AppKit framework behavior was not verified: $marker" >&2
+                tail -100 "$LOG" >&2
+                exit 1
+            fi
+        done
+        sleep 1
+        python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --appkit-green --appkit-layer \
+            "$GPU_QMP_PORT" "$WORK/appkit-before-key.ppm"
+
+        # The focused view changes its fill after a real QMP keyboard event.
+        python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" x
+        for _ in $(seq 1 $((TIMEOUT * 10))); do
+            if grep -q "AppKitSmokeTest: PASS key-code=" "$LOG"; then
+                break
+            fi
+            if grep -q "AppKitSmokeTest: FAIL" "$LOG"; then
+                echo "FAIL: AppKit did not deliver the QEMU key event" >&2
+                tail -80 "$LOG" >&2
+                exit 1
+            fi
+            sleep 0.1
+        done
+        if ! grep -q "AppKitSmokeTest: PASS key-code=" "$LOG"; then
+            echo "FAIL: AppKit did not receive a key event before its deadline" >&2
+            tail -80 "$LOG" >&2
+            exit 1
+        fi
+        sleep 1
+        python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --appkit-blue --appkit-layer \
+            "$GPU_QMP_PORT" "$WORK/appkit-after-key.ppm"
+        echo "PASS: AppKit drew a visible window and handled keyboard input"
+    fi
+}
 if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" = 1 ]; then
     for _ in $(seq 1 $((TIMEOUT * 10))); do
         check_desktop_failure startup
@@ -454,6 +589,8 @@ if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" = 1 ]; then
         exit 1
     fi
     echo "PASS: staged Automator and MapKit framework runtime tests"
+
+    run_display_client_smokes
 
     # Menu-bar regression: only one dropdown may be open at a time, and
     # clicking another title switches to it instead of stacking popups.
@@ -837,6 +974,8 @@ PY
     # Launch the other four bundled applications from their pinned Dock tiles.
     # Their LaunchServices check-in, Dock running state, and crash-free window
     # setup cover application startup rather than just the build inventory.
+    # Console also has a ready marker after its window is ordered because its
+    # LaunchServices check-in can precede visible-window setup by several seconds.
     for app_spec in \
         "TextEdit|/Applications/pearOS/textedit/TextEdit.app" \
         "Activity Monitor|/Applications/pearOS/activitymonitor/Activity Monitor.app" \
@@ -886,143 +1025,32 @@ PY
             exit 1
         fi
         wait_for_dock_running "$app_name" "$app_path"
+        if [ "$app_name" = Console ]; then
+            for _ in $(seq 1 $((TIMEOUT * 10))); do
+                check_desktop_failure "waiting for the Console window"
+                if grep -aFq "console: window ready visible=1" "$LOG"; then
+                    break
+                fi
+                sleep 0.1
+            done
+            if ! grep -aFq "console: window ready visible=1" "$LOG"; then
+                echo "FAIL: Console did not order a visible window after LaunchServices check-in" >&2
+                tail -100 "$LOG" >&2
+                exit 1
+            fi
+        fi
         python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --desktop-wallpaper \
             "$GPU_QMP_PORT" \
             "$(realpath -m "${DESKTOP_SCREENSHOT%.*}-${app_key}.ppm")"
         check_desktop_failure "capturing $app_name"
-        echo "PASS: $app_name launched from Dock, checked in, and is marked running"
+        if [ "$app_name" = Console ]; then
+            echo "PASS: Console launched from Dock, checked in, marked running, and ordered a visible window"
+        else
+            echo "PASS: $app_name launched from Dock, checked in, and is marked running"
+        fi
     done
 fi
 
-# WindowServer is a launchd job in Darwin userland images. Its client creates an
-# opaque, known-color window and leaves it open for the scanout assertion below.
-for _ in $(seq 1 $((TIMEOUT * 10))); do
-    if grep -q "backend kms, listening on /tmp/wsd-0.sock" "$LOG" &&
-        grep -q "WindowServer: connected to PearHID" "$LOG"; then
-        break
-    fi
-    if grep -q "WindowServer:.*FAIL\\|WindowServer: cannot open KMS" "$LOG"; then
-        echo "FAIL: the PearFramebuffer-backed WindowServer did not start" >&2
-        tail -60 "$LOG" >&2
-        exit 1
-    fi
-    if grep -q "panic(cpu" "$LOG"; then
-        echo "FAIL: XNU panicked while starting WindowServer" >&2
-        tail -60 "$LOG" >&2
-        exit 1
-    fi
-    sleep 0.1
-done
-if ! grep -q "backend kms, listening on /tmp/wsd-0.sock" "$LOG" ||
-    ! grep -q "WindowServer: connected to PearHID" "$LOG"; then
-    echo "FAIL: the launchd WindowServer/PearHID clients never became ready" >&2
-    tail -60 "$LOG" >&2
-    exit 1
-fi
-serial_command "/usr/libexec/pearos/windowserver-smoke &"
-for _ in $(seq 1 $((TIMEOUT * 10))); do
-    check_desktop_failure "WindowServer presentation"
-    if grep -q "WindowServerSmokeTest: PASS SkyLight client API" "$LOG" &&
-        grep -q "WindowServerSmokeTest: PASS visible swatch" "$LOG"; then
-        break
-    fi
-    if grep -q "WindowServerSmokeTest: FAIL" "$LOG"; then
-        echo "FAIL: the Darwin client could not create/present a WindowServer window" >&2
-        tail -60 "$LOG" >&2
-        exit 1
-    fi
-    sleep 0.1
-done
-if ! grep -q "WindowServerSmokeTest: PASS SkyLight client API" "$LOG" ||
-    ! grep -q "WindowServerSmokeTest: PASS visible swatch" "$LOG"; then
-    echo "FAIL: the WindowServer client never reported a presented window" >&2
-    tail -60 "$LOG" >&2
-    exit 1
-fi
-sleep 1
-python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --window-swatch \
-    "$GPU_QMP_PORT" "$WORK/windowserver.ppm"
-echo "PASS: WindowServer composed a Darwin client window onto PearFramebuffer"
-python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" x
-for _ in $(seq 1 $((TIMEOUT * 10))); do
-    check_desktop_failure "WindowServer input"
-    if grep -q "WindowServerSmokeTest: PASS HID key input" "$LOG"; then
-        break
-    fi
-    if grep -q "WindowServerSmokeTest: FAIL" "$LOG"; then
-        echo "FAIL: the real QEMU key event did not reach the WindowServer client" >&2
-        tail -60 "$LOG" >&2
-        exit 1
-    fi
-    sleep 0.1
-done
-if ! grep -q "WindowServerSmokeTest: PASS HID key input" "$LOG"; then
-    echo "FAIL: the real QEMU key event did not reach the WindowServer client" >&2
-    tail -60 "$LOG" >&2
-    exit 1
-fi
-echo "PASS: QEMU keyboard input reached WindowServer through PearHID"
-
-if [ "${PEAROS_APPKIT_QEMU_TEST:-0}" = 1 ]; then
-    serial_command "OPEN_DEBUG=1 /usr/libexec/pearos/appkit-smoke &"
-    for _ in $(seq 1 $((TIMEOUT * 10))); do
-        check_desktop_failure "AppKit startup"
-        if grep -q "AppKitSmokeTest: READY visible=1" "$LOG"; then
-            break
-        fi
-        if grep -q "AppKitSmokeTest: FAIL" "$LOG" ||
-            grep -Eq 'dyld:.*(Symbol not found|AppKit|CoreGraphics|QuartzCore)' "$LOG"; then
-            echo "FAIL: the AppKit GUI application failed during startup" >&2
-            tail -80 "$LOG" >&2
-            exit 1
-        fi
-        sleep 0.1
-    done
-    if ! grep -q "AppKitSmokeTest: READY visible=1" "$LOG"; then
-        echo "FAIL: AppKit did not create and show its WindowServer window" >&2
-        tail -80 "$LOG" >&2
-        exit 1
-    fi
-    for marker in \
-        "AppKitSmokeTest: PASS TextKit" \
-        "AppKitSmokeTest: PASS CoreGraphics display-mode="; do
-        for _ in $(seq 1 $((TIMEOUT * 10))); do
-            check_desktop_failure "AppKit framework behavior"
-            if grep -Fq "$marker" "$LOG"; then
-                break
-            fi
-            sleep 0.1
-        done
-        if ! grep -Fq "$marker" "$LOG"; then
-            echo "FAIL: AppKit framework behavior was not verified: $marker" >&2
-            tail -100 "$LOG" >&2
-            exit 1
-        fi
-    done
-    sleep 1
-    python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --appkit-green --appkit-layer \
-        "$GPU_QMP_PORT" "$WORK/appkit-before-key.ppm"
-
-    # The focused view changes its fill after a real QMP keyboard event.
-    python3 "$ROOT/scripts/qmp-send-command.py" "$GPU_QMP_PORT" x
-    for _ in $(seq 1 $((TIMEOUT * 10))); do
-        if grep -q "AppKitSmokeTest: PASS key-code=" "$LOG"; then
-            break
-        fi
-        if grep -q "AppKitSmokeTest: FAIL" "$LOG"; then
-            echo "FAIL: AppKit did not deliver the QEMU key event" >&2
-            tail -80 "$LOG" >&2
-            exit 1
-        fi
-        sleep 0.1
-    done
-    if ! grep -q "AppKitSmokeTest: PASS key-code=" "$LOG"; then
-        echo "FAIL: AppKit did not receive a key event before its deadline" >&2
-        tail -80 "$LOG" >&2
-        exit 1
-    fi
-    sleep 1
-    python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --appkit-blue --appkit-layer \
-        "$GPU_QMP_PORT" "$WORK/appkit-after-key.ppm"
-    echo "PASS: AppKit drew a visible window and handled keyboard input"
+if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" != 1 ]; then
+    run_display_client_smokes
 fi

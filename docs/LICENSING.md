@@ -17,7 +17,7 @@ components under their own terms.
 | `third_party/puredarwin-ext4/` | **BSD-2-Clause** | PureDarwin's ext4 kext, built as a booter kext. See its `LICENSE.txt`. |
 | `third_party/pearOS-d/` | **BSD-2-Clause** | pearOS's daemons (launchd and friends), vendored without history. See its `LICENSE` and `README.pearos.md`. |
 | `third_party/xnu-sdk-shims/` | **MIT** | Small compatibility headers for KDK-private interfaces (and `TargetConditionals.h`) with no open-source release. |
-| `src/pearboot/` Rust crate `r-efi` 5.3.0 | **MIT OR Apache-2.0 OR LGPL-2.1-or-later** | UEFI protocol/table definitions only; pinned in `Cargo.lock`. pearBoot is MIT. |
+| `src/pearboot/` Rust crate `r-efi` 5.3.0 | **MIT OR Apache-2.0 OR LGPL-2.1-or-later** | UEFI protocol/table definitions only; pinned in `Cargo.lock`. See `LICENSES/r-efi-5.3.0.txt`. pearBoot is MIT. |
 | `src/pearboot/` Rust crate `acpi` 6.1.1 and its transitive dependencies | **MIT option** | [rust-osdev/acpi](https://github.com/rust-osdev/acpi), pre-boot interpreter; vendored release 6.1.1 in `third_party/rust-acpi/` with local bounds and operation-region changes; other registry dependencies are pinned in `Cargo.lock`. MIT license texts in `LICENSES/pearboot-aml.txt`. Not linked into XNU. |
 
 The rule from the project brief is: **dual license, with APSL 2.0 for XNU
@@ -58,6 +58,9 @@ cache into the root image at build time. What is committed is the script and the
 store-path record, so the image is reproducible without shipping Apple binaries.
 
 ## Third-party components
+
+`NOTICE` at the repository root indexes external source trees and the license
+texts retained beside them.
 
 Before importing a component, record:
 

@@ -235,17 +235,19 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       three reported window selectors (`makeKeyWindow`, `setSubtitle:`, and
       `setTitlebarAppearsTransparent:`) were exercised by Finder, Activity
       Monitor, and Calculator startup without unrecognized-selector failures.
-      The current fresh-ISO QEMU
-      desktop run passed: File-to-Edit replacement and menu toggle with one
-      popup, focused colored traffic lights, Terminal running/minimize/restore
-      without a second launch, Finder readiness and populated-folder navigation,
-      Calculator launch without selector errors or crashes, and TextEdit,
-      Activity Monitor, Console and Script Editor launch/check-in. The initial
-      screenshot visibly contains all seven pinned app icons. AppKit TextKit
-      runtime smoke and Automator/MapKit framework tests also passed. The managed
-      stage and root image passed all 315 dependency closures; the patched XPC
-      guest test passed with status 0. A fresh UEFI ISO embeds that root image.
-      GitHub CI remains pending.
+       The latest fresh-ISO QEMU desktop run passed: File-to-Edit replacement
+       and menu toggle with one popup, focused colored traffic lights, Terminal
+       running/minimize/restore without a second launch, Finder readiness and
+       populated-folder navigation, Calculator launch without selector errors
+       or crashes, and TextEdit, Activity Monitor, Console and Script Editor
+       launch/check-in. Console also reported its window visible after ordering.
+       The initial screenshot visibly contains all seven pinned app icons.
+       WindowServer/AppKit pixel and input smoke checks passed before opening
+       the extra foreground apps. AppKit TextKit runtime smoke and Automator/
+       MapKit framework tests also passed. The managed stage and root image
+       passed all 315 dependency closures; the patched XPC guest test passed
+       with status 0. A fresh UEFI ISO embeds that root image. GitHub CI remains
+       pending.
       The full userland checks for Clang 19's generic bit-count builtins before
       building against PureDarwin libc++.
 - [x] Define the `macdeps` policy: no Apple binaries in the repository; users
@@ -483,11 +485,15 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       menu-bar text and clock, WindowServer drawing, AppKit and QuartzCore.
       The desktop regression asserts exclusive File/Edit switching and
       dismissal, focused traffic lights, minimized-window restoration, Calculator
-      startup, and artwork for all seven pinned icons; the fresh-ISO rerun passed.
+      startup, and artwork for all seven pinned icons. The latest fresh-ISO
+      regression passes all six behaviors, including a visible Console window
+      after ordering; WindowServer/AppKit pixel checks run before opening
+      foreground test apps so their scanout assertions remain unobstructed.
 - [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
-      session. The fresh-ISO local desktop run passed Dock startup/crash
-      assertions and screenshot checks for TextEdit, Activity Monitor, Console
-      and Script Editor; keep the item open until the bootable-ISO CI run passes.
+      session. The fresh-ISO local desktop regression separately verifies Dock
+      startup/crash assertions and pinned launches for TextEdit, Activity
+      Monitor, Console and Script Editor; this item remains open because Control
+      Center and Spotlight themselves are not integrated.
 - [ ] Connect InputMethodKit's in-process controllers to desktop text clients
       across processes and verify AinuIM marked text, editing and commit in QEMU.
 - [ ] Validate the staged PureDarwin Carbon/HIToolbox keyboard-layout subset

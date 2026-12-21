@@ -124,4 +124,5 @@ and [docs/BUILDING.md](docs/BUILDING.md) for the build and test procedures.
 Original code is **MIT** (see [LICENSE](LICENSE)). XNU and kernel patches are
 Apple's **APSL 2.0** code; see [LICENSES/APSL-2.0.txt](LICENSES/APSL-2.0.txt)
 and [docs/LICENSING.md](docs/LICENSING.md). Imported components keep their own
-licenses. Commits are signed off (`git commit -s`).
+licenses; see [NOTICE](NOTICE) for the source and license index. Commits are
+signed off (`git commit -s`).

@@ -1,0 +1,210 @@
+--- a/decompiled/src/NSSplitViewItem.h
++++ b/decompiled/src/NSSplitViewItem.h
+@@ -37,6 +37,7 @@
+ @interface NSSplitViewItem : NSObject
+ 
+ + (instancetype)splitViewItemWithViewController:(NSViewController *)viewController;
+++ (instancetype)sidebarWithViewController:(NSViewController *)viewController;
+ 
+ @property (strong) NSViewController *viewController;
+ @property (getter=isCollapsed) BOOL collapsed;
+--- a/decompiled/src/NSSplitViewItem.m
++++ b/decompiled/src/NSSplitViewItem.m
+@@ -39,6 +39,15 @@
+     return item;
+ }
+ 
++/* Sidebar items share the normal controller ownership and advertise their
++ * pane behavior so NSSplitViewController can size and collapse them. */
+++ (instancetype)sidebarWithViewController:(NSViewController *)viewController
++{
++    NSSplitViewItem *item = [self splitViewItemWithViewController:viewController];
++    item->_behavior = NSSplitViewItemBehaviorSidebar;
++    return item;
++}
++
+ - (NSViewController *)viewController { return _viewController; }
+ - (void)setViewController:(NSViewController *)v { _viewController = v; }
+ - (BOOL)isCollapsed { return _collapsed; }
+--- a/decompiled/src/NSSplitViewController.h
++++ b/decompiled/src/NSSplitViewController.h
+@@ -22,6 +22,7 @@
+ NS_ASSUME_NONNULL_BEGIN
+ 
+ @class NSSplitViewItem;
++@class NSSplitView;
+ 
+ @interface NSSplitViewController : NSViewController
+ 
+@@ -29,6 +30,8 @@
+ @property CGFloat minimumThicknessForInlineSidebars;
+ 
+ - (void)addSplitViewItem:(NSSplitViewItem *)splitViewItem;
++@property (strong, readonly) NSSplitView *splitView;
++- (void)toggleSidebar:(nullable id)sender;
+ - (void)insertSplitViewItem:(NSSplitViewItem *)splitViewItem atIndex:(NSInteger)index;
+ - (void)removeSplitViewItem:(NSSplitViewItem *)splitViewItem;
+ - (nullable NSSplitViewItem *)splitViewItemForViewController:(NSViewController *)viewController;
+--- a/decompiled/src/NSSplitViewController.m
++++ b/decompiled/src/NSSplitViewController.m
+@@ -9,10 +9,33 @@
+  */
+ #import "NSSplitViewController.h"
+ #import "NSSplitViewItem.h"
++#import "NSSplitView.h"
++
++@interface NSSplitViewController ()
++- (void)layoutSplitViewItems;
++@end
++
++/* Resizing the controller's root view must also resize its child panes. The
++ * underlying open NSSplitView currently stores orientation and divider style
++ * but does not yet provide AppKit's full autoresizing/layout engine. */
++@interface NSSplitViewControllerContentView : NSSplitView
++@property (nonatomic, weak) NSSplitViewController *owner;
++@end
++
++@implementation NSSplitViewControllerContentView
++- (void)setFrame:(CGRect)frameRect
++{
++    CGRect oldFrame = self.frame;
++    [super setFrame:frameRect];
++    if (!CGRectEqualToRect(oldFrame, frameRect))
++        [self.owner layoutSplitViewItems];
++}
++@end
+ 
+ @implementation NSSplitViewController {
+     NSMutableArray<NSSplitViewItem *> *_items;
+     CGFloat _minimumThicknessForInlineSidebars;
++    NSSplitView *_splitView;
+ }
+ 
+ - (instancetype)initWithNibName:(NSString *)nib bundle:(NSBundle *)bundle
+@@ -25,6 +48,24 @@
+     return self;
+ }
+ 
++- (void)loadView
++{
++    NSSplitViewControllerContentView *view =
++        [[NSSplitViewControllerContentView alloc] initWithFrame:CGRectZero];
++    view.vertical = YES;
++    view.dividerStyle = NSSplitViewDividerStyleThin;
++    view.owner = self;
++    _splitView = view;
++    self.view = view;
++    [self layoutSplitViewItems];
++}
++
++- (NSSplitView *)splitView
++{
++    (void)self.view;
++    return _splitView;
++}
++
+ - (CGFloat)minimumThicknessForInlineSidebars { return _minimumThicknessForInlineSidebars; }
+ - (void)setMinimumThicknessForInlineSidebars:(CGFloat)v { _minimumThicknessForInlineSidebars = v; }
+ 
+@@ -45,15 +86,28 @@
+     if (!item) return;
+     if (index < 0 || index > (NSInteger)_items.count) index = _items.count;
+     [_items insertObject:item atIndex:index];
+-    if (item.viewController) [self addChildViewController:item.viewController];
++    if (item.viewController) {
++        [self insertChildViewController:item.viewController atIndex:index];
++        if (self.isViewLoaded) {
++            NSView *pane = item.viewController.view;
++            if (pane.superview != _splitView) {
++                [pane removeFromSuperview];
++                [_splitView addSubview:pane];
++            }
++        }
++    }
++    [self layoutSplitViewItems];
+ }
+ 
+ - (void)removeSplitViewItem:(NSSplitViewItem *)item
+ {
+     NSUInteger idx = [_items indexOfObjectIdenticalTo:item];
+     if (idx == NSNotFound) return;
++    if (self.isViewLoaded && item.viewController.isViewLoaded)
++        [item.viewController.view removeFromSuperview];
+     if (item.viewController) [item.viewController removeFromParentViewController];
+     [_items removeObjectAtIndex:idx];
++    [self layoutSplitViewItems];
+ }
+ 
+ - (NSSplitViewItem *)splitViewItemForViewController:(NSViewController *)viewController
+@@ -63,4 +117,71 @@
+     return nil;
+ }
+ 
++- (void)toggleSidebar:(id)sender
++{
++    (void)sender;
++    for (NSSplitViewItem *item in _items) {
++        if (item.behavior != NSSplitViewItemBehaviorSidebar || !item.canCollapse)
++            continue;
++        item.collapsed = !item.isCollapsed;
++        [self layoutSplitViewItems];
++        return;
++    }
++}
++
++- (void)layoutSplitViewItems
++{
++    if (!_splitView) return;
++
++    NSMutableArray<NSSplitViewItem *> *visible = [NSMutableArray array];
++    for (NSSplitViewItem *item in _items) {
++        if (item.viewController && !item.isCollapsed)
++            [visible addObject:item];
++        else if (item.viewController.isViewLoaded)
++            item.viewController.view.frame = CGRectMake(0, 0, 0, 0);
++    }
++    if (!visible.count) return;
++
++    CGFloat width = CGRectGetWidth(_splitView.bounds);
++    CGFloat height = CGRectGetHeight(_splitView.bounds);
++    CGFloat divider = visible.count > 1 ? _splitView.dividerThickness : 0;
++    CGFloat available = MAX(0, width - divider * (visible.count - 1));
++    CGFloat sidebarWidth = 0;
++    NSUInteger flexibleCount = 0;
++    for (NSSplitViewItem *item in visible) {
++        if (item.behavior != NSSplitViewItemBehaviorSidebar) {
++            flexibleCount++;
++            continue;
++        }
++        CGFloat preferred = available * 0.2;
++        if (item.minimumThickness >= 0)
++            preferred = MAX(preferred, item.minimumThickness);
++        if (item.maximumThickness >= 0)
++            preferred = MIN(preferred, item.maximumThickness);
++        sidebarWidth += preferred;
++    }
++    CGFloat flexibleWidth = flexibleCount
++        ? MAX(0, available - sidebarWidth) / flexibleCount
++        : available / visible.count;
++    CGFloat x = 0;
++    for (NSSplitViewItem *item in visible) {
++        NSView *pane = item.viewController.view;
++        if (pane.superview != _splitView) {
++            [pane removeFromSuperview];
++            [_splitView addSubview:pane];
++        }
++        CGFloat paneWidth = item.behavior == NSSplitViewItemBehaviorSidebar
++            ? MIN(available, MAX(0, available * 0.2)) : flexibleWidth;
++        if (item.behavior == NSSplitViewItemBehaviorSidebar) {
++            if (item.minimumThickness >= 0)
++                paneWidth = MAX(paneWidth, item.minimumThickness);
++            if (item.maximumThickness >= 0)
++                paneWidth = MIN(paneWidth, item.maximumThickness);
++            paneWidth = MIN(paneWidth, available);
++        }
++        pane.frame = CGRectMake(x, 0, paneWidth, height);
++        x += paneWidth + divider;
++    }
++}
++
+ @end

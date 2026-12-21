@@ -249,8 +249,15 @@ static NSMutableDictionary *PearViewDict(id v)
 }
 - (void)setContentViewController:(NSViewController *)vc
 {
+    /* Installing a controller makes its lazily-created view the window's
+     * content. Preserve the placeholder content size before replacing it;
+     * checking isViewLoaded here leaves the placeholder installed. */
     objc_setAssociatedObject(self, @selector(contentViewController), vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (vc && [vc isViewLoaded]) [self setContentView:[vc view]];
+    NSView *controllerView = vc ? [vc view] : nil;
+    NSView *currentContentView = [self contentView];
+    if (controllerView && currentContentView)
+        controllerView.frame = currentContentView.frame;
+    [self setContentView:controllerView];
 }
 - (NSView *)contentViewIfLoaded { return [self contentView]; }
 - (NSToolbar *)toolbar { return PearWindowDict(self)[@"toolbar"]; }

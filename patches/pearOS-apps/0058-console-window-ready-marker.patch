@@ -1,0 +1,9 @@
+--- a/console/src/main.m
++++ b/console/src/main.m
+@@ -71,3 +71,4 @@
+ 	[self.side selectRowIndexes: [NSIndexSet indexSetWithIndex: 1] byExtendingSelection: NO]; self.sideSel = 1; [self refreshView];
+ 	self.flush = [NSTimer scheduledTimerWithTimeInterval: 0.25 target: self selector: @selector(flushPending) userInfo: nil repeats: YES];
+ 	[w makeKeyAndOrderFront: nil];
++	/* Keep launch diagnostics explicit after AppKit has ordered the real window. */
++	NSLog(@"console: window ready visible=%d frame=%@", w.isVisible, NSStringFromRect(w.frame));
+ }

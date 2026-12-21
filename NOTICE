@@ -1,0 +1,53 @@
+# Third-party notices
+
+This file indexes external source and its complete license texts. The
+referenced license files remain with their source trees; preserve those files
+and all per-file upstream copyright notices when updating or patching them.
+
+## Apple open-source components
+
+| Component | License text |
+| --- | --- |
+| XNU (`xnu/`) | `xnu/APPLE_LICENSE`; copy: `LICENSES/APSL-2.0.txt` |
+| IOStorageFamily (`third_party/IOStorageFamily/`) | `third_party/IOStorageFamily/APPLE_LICENSE` |
+| XNU TrustCache headers (`third_party/trustcache/`) | APSL 2.0; `LICENSES/APSL-2.0.txt` |
+
+## pearOS-bsd projects
+
+These repositories are BSD 2-Clause licensed. Each source checkout includes
+its complete `LICENSE`; preserve the file-level upstream copyright notices.
+
+| Project | License text |
+| --- | --- |
+| AppKit | `third_party/pearOS-AppKit/LICENSE` |
+| apps | `third_party/pearOS-apps/LICENSE` |
+| CoreGraphics | `third_party/pearOS-CoreGraphics/LICENSE` |
+| CoreText | `third_party/pearOS-CoreText/LICENSE` |
+| CoreUI | `third_party/pearOS-CoreUI/LICENSE` |
+| darwinator | `third_party/pearOS-darwinator/LICENSE` |
+| d | `third_party/pearOS-d/LICENSE` |
+| dyld | `third_party/pearOS-dyld/LICENSE` |
+| IconServices | `third_party/pearOS-IconServices/LICENSE` |
+| IOKit | `third_party/pearOS-IOKit/LICENSE` |
+| LaunchServices | `third_party/pearOS-LaunchServices/LICENSE` |
+| open | `third_party/pearOS-open/LICENSE` |
+| QuartzCore | `third_party/pearOS-QuartzCore/LICENSE` |
+| SDK | `third_party/pearOS-SDK/LICENSE` |
+| SkyLight | `third_party/pearOS-SkyLight/LICENSE` |
+| WindowServer | `third_party/pearOS-WindowServer/LICENSE` |
+
+## Other external source
+
+| Component | License and notice files |
+| --- | --- |
+| PureDarwin | `third_party/PureDarwin/NOTICE` and its `third_party/PureDarwin/LICENSES/`; licensing is file-specific |
+| PureDarwin ext4 | `third_party/puredarwin-ext4/LICENSE.txt` |
+| libdispatch | `third_party/libdispatch/LICENSE` |
+| Rust ACPI and pre-boot dependencies | `third_party/rust-acpi/LICENCE-MIT`, `third_party/rust-acpi/LICENCE-APACHE`, and `LICENSES/pearboot-aml.txt` |
+| r-efi 5.3.0 (`Cargo.lock`) | `LICENSES/r-efi-5.3.0.txt`; full standard license texts in `third_party/PureDarwin/LICENSES/` |
+| pearOS XNU SDK shims | MIT; covered by `LICENSE` |
+
+The Linux XNU toolchain bootstrap downloads pinned upstream source at build
+time; those sources are not vendored here. Their upstream licenses stay with
+the downloaded trees. PureDarwin binary-cache outputs are build products and
+are not committed or redistributed by this repository.
