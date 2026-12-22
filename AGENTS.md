@@ -13,6 +13,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - All risky implementations are accepted.
 - All QEMU-related tests should be off by default and instead use a variable(s)/preprocessor(s) to toggle them on.
 - All QEMU-related tests should use the .iso from now on.
+- Instead of creating more tests, use your QEMU MCP to interact with the VM directly if available.
 - Avoid hardcoding anything that is meant to change later; it also applies to the OS desktop shell (it should never own other apps in the same binary for instance); **You should use upstream pearOS-bsd implementations instead of inventing custom ones whenever possible.**
 - GitHub CLI is available.
 - There are no time constraints.
@@ -26,6 +27,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Check things out and at least attempt a quick test before concluding that a given task will take a long time or is too large.
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
+- Prefer editing the source file directly into a temp dir, and then create a patch file out of the edited file.
 - README should be short and concise.
 - Always commit both `xnu` (xnu must be pushed first) and this local repo and keep them in sync.
 - Prefer early return for failure/success on test scripts whenever possible.
@@ -71,6 +73,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Never commit closed source Apple's binaries/KDK/Sdk files.
 - Setup light QEMU tests and GitHub CI.
 - Fork and keep XNU version `xnu-12377` (with modifications).
+- **Mandatory, must always check: keep an up-to-date NOTICE file containing all external open source projects/code we use here, along with a copy of their respective licenses.**
 - Properly use the open source licenses, dual license here with MIT (APSL 2.0 for XNU alone).
 - Prefer .iso/.img format.
 - Always prefer Rust first for implementations, C/C++ as a fallback when Rust is not possible.
