@@ -91,6 +91,8 @@ fi
 cp -a "$SRC/darwin" "$UPSTREAM"
 git -C "$RUN_WORK" apply --unidiff-zero \
     "$ROOT/patches/pearOS-d/0001-linux-toolchain-overrides.patch"
+git -C "$RUN_WORK" apply \
+    "$ROOT/patches/pearOS-d/0002-carender-inline-image-receive.patch"
 
 # The upstream aggregate keeps successful output brief. Retain its source
 # recipes and output layout, but provide our selected host cross-toolchain.

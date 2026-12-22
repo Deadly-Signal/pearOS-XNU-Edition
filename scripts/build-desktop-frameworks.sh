@@ -125,13 +125,21 @@ mkdir -p "$OBJ/quartzcore" "$OBJ/appkit" "$OBJ/coreui" "$APPKIT_HEADERS" \
     "$APPKIT_FRAMEWORK/Versions/A/Headers" "$APPKIT_FRAMEWORK/Versions/A/Resources"
 QC_PATCHED=$OBJ/quartzcore-source
 APPKIT_PATCHED=$OBJ/appkit-source
-mkdir -p "$QC_PATCHED/src" "$APPKIT_PATCHED/decompiled/src"
+rm -rf "$QC_PATCHED/src"
+rm -rf "$QC_PATCHED/include"
+rm -rf "$APPKIT_PATCHED/decompiled/src"
+mkdir -p "$QC_PATCHED/src" "$QC_PATCHED/include" "$APPKIT_PATCHED/decompiled/src"
 # Compile against a complete generated source mirror so quoted private-header
 # includes resolve to the patched compatibility headers, not the pristine tree.
 cp -R "$QUARTZCORE_SRC/src/." "$QC_PATCHED/src/"
+cp -R "$QUARTZCORE_SRC/include/." "$QC_PATCHED/include/"
 cp -R "$APPKIT_SRC/." "$APPKIT_PATCHED/decompiled/src/"
 patch --silent --forward -p1 -d "$QC_PATCHED" \
     < "$ROOT/patches/quartzcore/0001-puredarwin-framework-compat.patch"
+patch --silent --forward -p1 -d "$QC_PATCHED" \
+    < "$ROOT/patches/quartzcore/0002-layer-commit-encoder.patch"
+patch --silent --forward -p1 -d "$QC_PATCHED" \
+    < "$ROOT/patches/quartzcore/0003-ca-context-publisher.patch"
 patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0002-puredarwin-coretext-objc.patch"
 patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
@@ -207,6 +215,10 @@ GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0041-hidden-view-subtrees.patch"
 GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0042-corner-resize.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0043-open-backend-glass-slots.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0045-open-glass-geometry-refresh.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the
@@ -261,6 +273,10 @@ cp "$PD_APPKIT_SRC/NSAttributedString.h" \
     "$TEXTKIT_INCLUDE/NSAttributedString.h"
 cp "$PD_APPKIT_SRC/NSAttributedString.h" \
     "$APPKIT_FRAMEWORK/Versions/A/Headers/NSAttributedString.h"
+cp "$PD_APPKIT_SRC/NSGlassEffectView.h" \
+    "$APPKIT_FRAMEWORK/Versions/A/Headers/NSGlassEffectView.h"
+cp "$PD_APPKIT_SRC/NSGlassEffectView.h" \
+    "$APPKIT_HEADERS/NSGlassEffectView.h"
 for header in AppKitExport.h NSStringDrawing.h NSMutableAttributedString.h \
     NSGraphicsContextFunctions.h NSGraphics.h NSRaise.h; do
     cp "$PD_APPKIT_SRC/$header" "$TEXTKIT_INCLUDE/$header"
@@ -340,13 +356,12 @@ LOG=$OBJ/build.log
 compile_quartzcore() {
     local source base object
     local -a objects=()
-    for source in "$QUARTZCORE_SRC"/src/*.m "$QUARTZCORE_SRC"/src/*.c; do
+    for source in "$QC_PATCHED"/src/*.m "$QC_PATCHED"/src/*.c; do
         [ -f "$source" ] || continue
         base=${source##*/}
-        source=$QC_PATCHED/src/$base
         object=$OBJ/quartzcore/${base%.*}.o
         echo "==> QuartzCore $base"
-        "${compiler[@]}" "${BASE_FLAGS[@]}" -I"$QUARTZCORE_SRC/include" \
+        "${compiler[@]}" "${BASE_FLAGS[@]}" -I"$QC_PATCHED/include" \
             -c "$source" -o "$object" >>"$LOG" 2>&1
         objects+=("$object")
     done
@@ -358,7 +373,7 @@ compile_quartzcore() {
         echo "build-desktop-frameworks.sh: QuartzCore retained CoreFoundation type-ID imports for Objective-C graphics objects" >&2
         exit 1
     fi
-    cp -R "$QUARTZCORE_SRC/include/." "$QC_FRAMEWORK/Versions/A/Headers/"
+    cp -R "$QC_PATCHED/include/." "$QC_FRAMEWORK/Versions/A/Headers/"
     ln -sfn A "$QC_FRAMEWORK/Versions/Current"
     ln -sfn Versions/Current/QuartzCore "$QC_FRAMEWORK/QuartzCore"
     ln -sfn Versions/Current/Headers "$QC_FRAMEWORK/Headers"
@@ -469,6 +484,21 @@ compile_appkit() {
             -o "$OBJ/appkit/pd-${textkit_name%.*}.o" >>"$LOG" 2>&1
         objects+=("$OBJ/appkit/pd-${textkit_name%.*}.o")
     done
+    # PureDarwin supplies the public glass view/container API. Keep it as a
+    # separate MRC translation unit. Patch the generated copy to publish real
+    # WindowServer glass slots rather than treating a translucent fill as glass.
+    local glass_source=$OBJ/appkit/glass-source
+    mkdir -p "$glass_source"
+    cp "$PD_APPKIT_SRC/NSGlassEffectView.m" "$glass_source/NSGlassEffectView.m"
+    patch --silent --forward --fuzz=0 -p1 -d "$glass_source" \
+        < "$ROOT/patches/appkit/0044-puredarwin-nsglass-windowserver-slots.patch"
+    echo "==> AppKit PureDarwin NSGlassEffectView.m"
+    "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
+        -fno-objc-arc -I"$APPKIT_HEADERS" \
+        -include "$ROOT/src/display/compat/puredarwin_glass_types.h" \
+        -c "$glass_source/NSGlassEffectView.m" \
+        -o "$OBJ/appkit/pd-NSGlassEffectView.o" >>"$LOG" 2>&1
+    objects+=("$OBJ/appkit/pd-NSGlassEffectView.o")
     # The BSD client is the transport adapter used by the AppKit open backend.
     local ws_source base
     for base in client ipc buffer evrec region compositor_sw; do

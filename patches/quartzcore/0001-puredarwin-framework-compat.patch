@@ -29,9 +29,10 @@
 +static inline BOOL CAIsColor(id v) { return CAIsKind(v, "O2Color"); }
 +static inline BOOL CAIsPath(id v) { return CAIsKind(v, "O2Path"); }
 +static inline BOOL CAIsImage(id v) { return CAIsKind(v, "O2Image"); }
---- a/src/CALayer.m
-+++ b/src/CALayer.m
-@@ -38,3 +38,17 @@
+--- a/src/CALayer.m	2026-12-23 03:57:47.565818717 +0800
++++ b/src/CALayer.m	2026-12-23 03:57:47.597820012 +0800
+@@ -37,6 +37,20 @@
+ static CGColorRef CALayerBlackColor(void) { static CGColorRef c; if (!c) { CGFloat v[4] = { 0, 0, 0, 1 }; CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); c = CGColorCreate(cs, v); CGColorSpaceRelease(cs); } return c; }
  static CGColorRef CALayerWhiteColor(void) { static CGColorRef c; if (!c) { CGFloat v[4] = { 1, 1, 1, 1 }; CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); c = CGColorCreate(cs, v); CGColorSpaceRelease(cs); } return c; }
  
 +/* Normalize rectangles locally when a CoreGraphics shim omits this helper. */
@@ -49,12 +50,26 @@
 +}
 +
  #include "CALayerProps.inc"
-@@ -219,1 +233,1 @@
+ 
+ static int CAPropIndex(NSString *key)
+@@ -216,7 +230,7 @@
+ - (void)_changeIndex:(int)i toBytes:(const void *)p isObject:(BOOL)isObj
+ {
+ 	CGRect std;
 -	if (i == CAP_bounds) { memcpy(&std, p, sizeof std); std = CGRectStandardize(std); p = &std; }          /* bounds are kept standardized, also in presentation layers */
 +	if (i == CAP_bounds) { memcpy(&std, p, sizeof std); std = CAStandardizeRect(std); p = &std; }          /* bounds are kept standardized, also in presentation layers */
-@@ -410,1 +424,1 @@
+ 	const CAPropDesc *pd = &kCAProps[i]; char *slot = (char *)&d + pd->off;
+ 	if (!_isPresentation && !CAEqualBytes(pd->type, slot, p) ) { /* fall through to change */ }
+ 	else if (!_isPresentation && CAEqualBytes(pd->type, slot, p)) return;
+@@ -407,7 +421,7 @@
+ {
+ 	CGRect b = d.bounds;
+ 	if (CATransform3DIsIdentity(d.transform)) {
 -		f = CGRectStandardize(f);
 +		f = CAStandardizeRect(f);
+ 		CGRect nb = CGRectMake(b.origin.x, b.origin.y, f.size.width, f.size.height);
+ 		[self setBounds:nb];
+ 		[self setPosition:CGPointMake(f.origin.x + d.anchorPoint.x * f.size.width, f.origin.y + d.anchorPoint.y * f.size.height)];
 --- a/src/CARender.m
 +++ b/src/CARender.m
 @@ -348,10 +348,22 @@

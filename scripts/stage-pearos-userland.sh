@@ -347,6 +347,10 @@ if [ -f "$ROOT/scripts/lib/pearos-windowserver.plist" ]; then
     install -D -m 0644 "$ROOT/scripts/lib/pearos-windowserver.plist" \
         "$DEST/usr/libexec/pearos/jobs/org.pearos.WindowServer.plist"
 fi
+if [ -f "$ROOT/scripts/lib/pearos-carender.plist" ]; then
+    install -D -m 0644 "$ROOT/scripts/lib/pearos-carender.plist" \
+        "$DEST/usr/libexec/pearos/jobs/org.pearos.carender.plist"
+fi
 # The upstream inventory builder keeps target outputs under apps/<source dir>.
 # Stage complete .app bundles and standalone Mach-O tools, never build objects,
 # temporary SDK headers, or host-side compiler artifacts.

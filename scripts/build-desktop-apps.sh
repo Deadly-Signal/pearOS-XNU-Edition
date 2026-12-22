@@ -179,6 +179,8 @@ compile_dock() {
         < "$ROOT/patches/pearOS-apps/0047-dock-alea-byte-search.patch"
     patch --batch --silent --forward --fuzz=0 -p2 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0048-dock-darwin-client.patch"
+    patch --batch --silent --forward --fuzz=0 -p2 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0063-dock-ca-context-binding.patch"
 
     local -a names=(
         main DockPrefs DockServices DockServer DockAlea DockNotify DockWindow

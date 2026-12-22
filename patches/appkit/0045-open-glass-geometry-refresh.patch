@@ -1,0 +1,20 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -28,6 +28,7 @@
+ @interface NSWindow (OpenPrivate) - (CGRect)_openFrame; - (NSInteger)level; - (BOOL)hasShadow; @end
+ extern NSMenuItem *PopupMenu(NSMenu *menu, CGFloat x, CGFloat y);
+ extern void OpenSendAction(SEL action, id target, id sender);
++extern void OpenWindowGlassRefresh(NSView *root);
+ 
+ static ws_conn *sConn;
+ static NSMapTable *sWindows;
+@@ -204,6 +205,8 @@
+     static int dumped; if (getenv("OPEN_DEBUG") && dumped++ < 2) OpenDump([w contentView], 0);
+     OpenWin *o = OpenWinOf(w, NO);
+     if (!o) return;
++    if (o->glassSlots)
++        OpenWindowGlassRefresh([w contentView]);
+     o->dirty = NO; /* A synchronous display also satisfies pending invalidations. */
+     static int renderStats = -1; /* Avoid getenv on every repaint when diagnostics are disabled. */
+     if (renderStats < 0)

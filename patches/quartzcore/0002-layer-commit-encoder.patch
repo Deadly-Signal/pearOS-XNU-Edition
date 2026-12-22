@@ -1,0 +1,581 @@
+diff --git a/src/CAInternal.h b/src/CAInternal.h
+index 62b4f10..e9c3602 100644
+--- a/src/CAInternal.h
++++ b/src/CAInternal.h
+@@ -36,6 +36,11 @@
+ /* ---- layers -------------------------------------------------------------------------------------------------------------------------------------------------------- */
+ CFTimeInterval CATransactionTime(void);                                /* the time of the current transaction (fixed until it is flushed) */
+ void CATransactionNoteChange(void);                                    /* a layer changed: an implicit transaction is made current and flushed by the run loop */
++
++/* Encode the supported layer and image subset of the WindowServer CA commit
++ * stream. Returns nil rather than silently omitting unsupported layer state. */
++NSData *CAEncodeLayerTreeCommit(CALayer *root, uint32_t contextID,
++    CFTimeInterval timestamp, NSDictionary *previous, NSMutableDictionary *images);
+ 
+ @interface CAAnimation ()
+ - (void)applyForTime:(CFTimeInterval)t presentationObject:(id)pres modelObject:(id)model;
+diff --git a/src/CAStreamEncoder.m b/src/CAStreamEncoder.m
+new file mode 100644
+index 0000000..99ec5b1
+--- /dev/null
++++ b/src/CAStreamEncoder.m
+@@ -0,0 +1,559 @@
++/* A strict encoder for CA layer trees with inline BGRA images.
++ * The wire stream is consumed by WindowServer/src/ca_scene.c. Context
++ * registration and Mach publication are provided by CAContext, not here. */
++#import "CAInternal.h"
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
++#include <float.h>
++
++/* A backdrop samples the window below it in the render server. Its layer
++ * geometry and filters use CALayer storage; the wire class selects sampling. */
++@interface CABackdropLayer : CALayer
++@end
++@implementation CABackdropLayer
++@end
++
++typedef struct {
++    uint8_t *bytes;
++    size_t length;
++    size_t capacity;
++    BOOL failed;
++    __unsafe_unretained NSDictionary *previous;
++    __unsafe_unretained NSMutableDictionary *images;
++} CAStreamBuffer;
++
++static BOOL CAStreamReserve(CAStreamBuffer *b, size_t count)
++{
++    if (b->failed || count > SIZE_MAX - b->length) {
++        b->failed = YES;
++        return NO;
++    }
++    size_t needed = b->length + count;
++    if (needed <= b->capacity) return YES;
++    size_t capacity = b->capacity ? b->capacity : 256;
++    while (capacity < needed) {
++        if (capacity > SIZE_MAX / 2) {
++            capacity = needed;
++            break;
++        }
++        capacity *= 2;
++    }
++    uint8_t *bytes = realloc(b->bytes, capacity);
++    if (!bytes) {
++        b->failed = YES;
++        return NO;
++    }
++    b->bytes = bytes;
++    b->capacity = capacity;
++    return YES;
++}
++
++static void CAStreamBytes(CAStreamBuffer *b, const void *p, size_t n)
++{
++    if (!CAStreamReserve(b, n)) return;
++    memcpy(b->bytes + b->length, p, n);
++    b->length += n;
++}
++
++static void CAStreamU8(CAStreamBuffer *b, uint8_t v)
++{
++    CAStreamBytes(b, &v, sizeof(v));
++}
++
++static void CAStreamU32(CAStreamBuffer *b, uint32_t v)
++{
++    uint8_t out[4] = { (uint8_t)v, (uint8_t)(v >> 8),
++        (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
++    CAStreamBytes(b, out, sizeof(out));
++}
++
++static void CAStreamU16(CAStreamBuffer *b, uint16_t v)
++{
++    uint8_t out[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
++    CAStreamBytes(b, out, sizeof(out));
++}
++
++static void CAStreamAtom(CAStreamBuffer *b, unsigned atom)
++{
++    if (atom < 0xfe) {
++        CAStreamU8(b, (uint8_t)atom);
++    } else if (atom <= UINT16_MAX) {
++        CAStreamU8(b, 0xfe);
++        CAStreamU16(b, (uint16_t)atom);
++    } else {
++        b->failed = YES;
++    }
++}
++
++static void CAStreamU64(CAStreamBuffer *b, uint64_t v)
++{
++    CAStreamU32(b, (uint32_t)v);
++    CAStreamU32(b, (uint32_t)(v >> 32));
++}
++
++static void CAStreamDouble(CAStreamBuffer *b, double v)
++{
++    uint64_t bits;
++    memcpy(&bits, &v, sizeof(bits));
++    CAStreamU64(b, bits);
++}
++
++static uint64_t CAStreamLayerID(CALayer *layer)
++{
++    /* The tree is retained by its context while these process-local IDs are
++     * live. They are opaque to the server and only need to be unique here. */
++    return (uint64_t)(uintptr_t)(__bridge void *)layer;
++}
++
++extern unsigned CAFilterGlassKeyAtom(NSString *key, float *defaultValue);
++
++static void CAStreamVector(CAStreamBuffer *b, const double *values,
++    uint32_t count)
++{
++    CAStreamU8(b, 0x3e);
++    CAStreamU32(b, count);
++    for (uint32_t i = 0; i < count; i++) CAStreamDouble(b, values[i]);
++}
++
++static BOOL CAStreamFloatValue(id value, uint32_t *bits)
++{
++    if (![value isKindOfClass:[NSNumber class]]) return NO;
++    double number = [value doubleValue];
++    if (!isfinite(number) || fabs(number) > FLT_MAX) return NO;
++    float f = (float)number;
++    memcpy(bits, &f, sizeof(f));
++    return YES;
++}
++
++static BOOL CAStreamEncodeImage(CAStreamBuffer *b, CGImageRef image)
++{
++    if (!image) {
++        CAStreamU8(b, 0);
++        return !b->failed;
++    }
++    /* Keep the immutable CGImage alive while its address names a retained
++     * server image. Geometry-only commits can then reference its pixels. */
++    NSNumber *key = @((uint64_t)(uintptr_t)image);
++    BOOL known = b->previous[key] || b->images[key];
++    b->images[key] = (__bridge id)image;
++    if (known) {
++        CAStreamU8(b, 0xff);
++        CAStreamU64(b, (uint64_t)(uintptr_t)image);
++        CAStreamU32(b, 1);
++        return !b->failed;
++    }
++    size_t width = CGImageGetWidth(image);
++    size_t height = CGImageGetHeight(image);
++    if (!width || !height || width > UINT32_MAX || height > UINT32_MAX ||
++        width > (SIZE_MAX - 15) / 4)
++        return NO;
++    size_t stride = (width * 4 + 15) & ~(size_t)15;
++    if (height > SIZE_MAX / stride) return NO;
++    size_t length = stride * height;
++    uint8_t *pixels = calloc(1, length);
++    if (!pixels) return NO;
++
++    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
++    if (!colorSpace) {
++        free(pixels);
++        return NO;
++    }
++    CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8,
++        stride, colorSpace, kCGImageAlphaPremultipliedFirst |
++        kCGBitmapByteOrder32Little);
++    CGColorSpaceRelease(colorSpace);
++    if (!context) {
++        free(pixels);
++        return NO;
++    }
++    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
++    CGContextRelease(context);
++
++    /* PureDarwin bitmap memory already runs top to bottom, like ca_scene.
++     * The layer coordinate conversion applies to placement, not image rows. */
++    CAStreamU8(b, 0xfe);                /* image object definition */
++    CAStreamU64(b, (uint64_t)(uintptr_t)image);
++    CAStreamU32(b, 1);                  /* image generation */
++    CAStreamU8(b, 0x17);                /* inline Image */
++    CAStreamU32(b, 0);                  /* image flags */
++    CAStreamU8(b, 1);                   /* BGRA8 */
++    CAStreamU8(b, 1);                   /* one plane */
++    CAStreamU32(b, (uint32_t)width);
++    CAStreamU32(b, (uint32_t)height);
++    CAStreamU64(b, stride);
++    CAStreamU8(b, 0);                   /* no nested backing object */
++    CAStreamU64(b, length);
++    CAStreamBytes(b, pixels, length);
++    free(pixels);
++
++    CAStreamU8(b, 0);                   /* default colorspace */
++    CAStreamU32(b, 0);                  /* image texture flags */
++    for (NSUInteger i = 0; i < 4; i++) CAStreamU16(b, 0);
++    CAStreamU32(b, 0);                  /* no shape bounds */
++    CAStreamU32(b, 0); CAStreamU32(b, 0);
++    return !b->failed;
++}
++
++static unsigned CAStreamFilterAtom(NSString *type)
++{
++    if ([type isEqualToString:@"glassBackground"]) return 283;
++    if ([type isEqualToString:@"gaussianBlur"]) return 280;
++    if ([type isEqualToString:@"variableBlur"]) return 737;
++    if ([type isEqualToString:@"vibrantColorMatrix"]) return 741;
++    return 0;
++}
++
++static unsigned CAStreamFilterKeyAtom(NSString *type, NSString *key)
++{
++    if ([type isEqualToString:@"glassBackground"])
++        return CAFilterGlassKeyAtom(key, NULL);
++    if (([type isEqualToString:@"gaussianBlur"] ||
++         [type isEqualToString:@"variableBlur"]) &&
++        [key isEqualToString:@"inputRadius"])
++        return 400;
++    if ([type isEqualToString:@"vibrantColorMatrix"] &&
++        [key isEqualToString:@"inputColorMatrix"])
++        return 364;
++    return 0;
++}
++
++static BOOL CAStreamFilterValue(CAStreamBuffer *b, id value)
++{
++    if ([value isKindOfClass:[NSNumber class]]) {
++        double number = [value doubleValue];
++        if (!isfinite(number)) return NO;
++        CAStreamVector(b, &number, 1);
++        return !b->failed;
++    }
++    if (CAIsColor(value)) {
++        double rgba[4] = { 0, 0, 0, 0 };
++        CAColorGetExtSRGB((__bridge CGColorRef)value, rgba);
++        double components[5] = { rgba[0], rgba[1], rgba[2], rgba[3], 0 };
++        CAStreamVector(b, components, 5);
++        return !b->failed;
++    }
++    if ([value isKindOfClass:[NSValue class]]) {
++        if (strcmp([(NSValue *)value objCType], @encode(CGSize)) != 0 &&
++            strcmp([(NSValue *)value objCType], @encode(NSSize)) != 0)
++            return NO;
++        CGSize size = CGSizeZero;
++        [(NSValue *)value getValue:&size];
++        if (!isfinite(size.width) || !isfinite(size.height)) return NO;
++        double components[2] = { size.width, size.height };
++        CAStreamVector(b, components, 2);
++        return !b->failed;
++    }
++    if ([value isKindOfClass:[NSArray class]]) {
++        NSArray *array = value;
++        if (array.count == 0 || array.count > UINT32_MAX) return NO;
++        double *components = calloc(array.count, sizeof(*components));
++        if (!components) return NO;
++        BOOL valid = YES;
++        for (NSUInteger i = 0; i < array.count; i++) {
++            id item = array[i];
++            if (![item isKindOfClass:[NSNumber class]]) {
++                valid = NO;
++                break;
++            }
++            components[i] = [item doubleValue];
++            if (!isfinite(components[i])) {
++                valid = NO;
++                break;
++            }
++        }
++        if (valid) CAStreamVector(b, components, (uint32_t)array.count);
++        free(components);
++        return valid && !b->failed;
++    }
++    return NO;
++}
++
++static BOOL CAStreamEncodeGlassFilter(CAStreamBuffer *b, id filter)
++{
++    NSString *type = [filter valueForKey:@"type"];
++    NSString *name = [filter valueForKey:@"name"];
++    unsigned typeAtom = CAStreamFilterAtom(type);
++    if (!typeAtom || ![name isEqualToString:type])
++        return NO;
++
++    NSArray *keys = [(CAFilter *)filter inputKeys];
++    NSMutableArray *values = [NSMutableArray array];
++    for (NSString *key in keys) {
++        id value = [filter valueForKey:key];
++        if (!value) continue;
++        if (CAStreamFilterKeyAtom(type, key) == 0) return NO;
++        [values addObject:@[key, value]];
++    }
++
++    CAStreamU8(b, 0x12);                 /* Filter */
++    CAStreamU32(b, 0);                   /* uncached filter */
++    CAStreamU8(b, 1);                   /* named filter with key/value array */
++    CAStreamAtom(b, typeAtom);          /* CAInternAtom(filter type) */
++    const char *filterName = [type UTF8String];
++    if (!filterName) return NO;
++    CAStreamU8(b, 0x36);                 /* String */
++    CAStreamU32(b, (uint32_t)strlen(filterName));
++    CAStreamBytes(b, filterName, strlen(filterName));
++    CAStreamU8(b, 1);                   /* object array */
++    CAStreamU32(b, 0);                  /* array flags: objects, not IDs */
++    CAStreamU32(b, (uint32_t)values.count);
++    for (NSArray *pair in values) {
++        NSString *key = pair[0];
++        id value = pair[1];
++        CAStreamU8(b, 0x1d);             /* KeyValue */
++        CAStreamAtom(b, CAStreamFilterKeyAtom(type, key));
++        if (!CAStreamFilterValue(b, value)) return NO;
++    }
++    return !b->failed;
++}
++
++static BOOL CAStreamEncodeFilterArray(CAStreamBuffer *b, NSArray *filters)
++{
++    if (filters.count > UINT32_MAX) return NO;
++    CAStreamU8(b, 1);                   /* array present */
++    CAStreamU32(b, 0);                  /* array of objects */
++    CAStreamU32(b, (uint32_t)filters.count);
++    for (id filter in filters)
++        if (!CAStreamEncodeGlassFilter(b, filter)) return NO;
++    return !b->failed;
++}
++
++static BOOL CAStreamEncodeCompositingFilter(CAStreamBuffer *b, id filter)
++{
++    NSString *name = [filter isKindOfClass:[NSString class]] ? filter :
++        [filter valueForKey:@"name"];
++    unsigned atom = [name isEqualToString:@"plusL"] ? 564 :
++        [name isEqualToString:@"plusD"] ? 562 :
++        [name isEqualToString:@"destOut"] ? 188 : 0;
++    if (!atom) return NO;
++    CAStreamU8(b, 0x12);
++    CAStreamU32(b, 0x100);              /* filter name only */
++    CAStreamAtom(b, atom);
++    return !b->failed;
++}
++
++static BOOL CAStreamEncodeClassObject(CAStreamBuffer *b, CALayer *layer)
++{
++    NSString *className = NSStringFromClass([layer class]);
++    if ([className isEqualToString:@"CALayer"]) {
++        CAStreamU8(b, 0);
++    } else if ([className isEqualToString:@"CABackdropLayer"]) {
++        /* The Dock uses no named backdrop source or luma tracking options. */
++        CAStreamU8(b, 3);
++        CAStreamU32(b, 0);
++        CAStreamU64(b, CAStreamLayerID(layer));
++        CAStreamU8(b, 0x36);             /* empty source-name String */
++        CAStreamU32(b, 0);
++        CAStreamU32(b, 0); CAStreamU32(b, 0);
++        CAStreamU32(b, 0); CAStreamU32(b, 0);
++        uint8_t zero[0x20] = { 0 };
++        CAStreamBytes(b, zero, sizeof(zero));
++        CAStreamU32(b, 0);
++        CAStreamBytes(b, zero, sizeof(zero));
++        CAStreamU8(b, 0);
++    } else if ([className isEqualToString:@"CASDFLayer"]) {
++        if ([layer valueForKey:@"effect"]) return NO;
++        uint32_t smoothness, gaussianRadius, effectOffset;
++        if (!CAStreamFloatValue([layer valueForKey:@"smoothness"], &smoothness) ||
++            !CAStreamFloatValue([layer valueForKey:@"gaussianRadius"],
++                &gaussianRadius) ||
++            !CAStreamFloatValue([layer valueForKey:@"effectOffset"],
++                &effectOffset))
++            return NO;
++        CAStreamU8(b, 0x30);
++        CAStreamU32(b, 0);
++        CAStreamU64(b, 0x70);
++        uint8_t effect[0x70] = { 0 };
++        CAStreamBytes(b, effect, sizeof(effect));
++        CAStreamU8(b, 0);                 /* no SDF effect */
++        CAStreamU32(b, smoothness);
++        CAStreamU32(b, gaussianRadius);
++        CAStreamU32(b, effectOffset);
++        CAStreamU8(b, 0);                 /* mergeElements */
++        CAStreamU64(b, CAStreamLayerID(layer));
++    } else if ([className isEqualToString:@"CASDFElementLayer"]) {
++        NSString *mode = [layer valueForKey:@"mode"];
++        NSString *operation = [layer valueForKey:@"operation"];
++        if (![mode isEqualToString:@"bounds"] ||
++            ![operation isEqualToString:@"union"])
++            return NO;
++        uint32_t zeroDistance, oneDistance, ovalization;
++        if (!CAStreamFloatValue([layer valueForKey:@"contentsZeroValueDistance"],
++                &zeroDistance) ||
++            !CAStreamFloatValue([layer valueForKey:@"contentsOneValueDistance"],
++                &oneDistance) ||
++            !CAStreamFloatValue([layer valueForKey:@"gradientOvalization"],
++                &ovalization))
++            return NO;
++        CAStreamU8(b, 0x2f);
++        CAStreamU32(b, 0);
++        CAStreamU8(b, 0);                 /* bounds */
++        CAStreamU8(b, 0);                 /* union */
++        CAStreamU32(b, zeroDistance);
++        CAStreamU32(b, oneDistance);
++        CAStreamU32(b, ovalization);
++        CAStreamU8(b, [[layer valueForKey:@"hitTestsAsFill"] boolValue]);
++    } else {
++        return NO;
++    }
++    return !b->failed;
++}
++
++static BOOL CAStreamEncodeExtension(CAStreamBuffer *b, CALayer *layer)
++{
++    NSString *className = NSStringFromClass([layer class]);
++    if (![className isEqualToString:@"CALayer"] &&
++        ![className isEqualToString:@"CABackdropLayer"] &&
++        ![className isEqualToString:@"CASDFLayer"] &&
++        ![className isEqualToString:@"CASDFElementLayer"])
++        return NO;
++
++    CAStreamU8(b, 1);                    /* layer extension present */
++    if (!CAStreamEncodeClassObject(b, layer)) return NO;
++    for (NSUInteger i = 1; i < 11; i++) CAStreamU8(b, 0);
++    if (layer.compositingFilter) {
++        if (!CAStreamEncodeCompositingFilter(b, layer.compositingFilter))
++            return NO;
++    } else {
++        CAStreamU8(b, 0);                /* no compositing filter (slot 12) */
++    }
++    if (!CAStreamEncodeFilterArray(b, layer.filters) ||
++        !CAStreamEncodeFilterArray(b, layer.backgroundFilters))
++        return NO;
++    for (NSUInteger i = 0; i < 3; i++) CAStreamU8(b, 0);
++    CAStreamU8(b, 0);                    /* empty additional object array */
++    CAStreamU8(b, 0); CAStreamU8(b, 0); /* optional objects */
++    CAStreamU8(b, 0);                    /* empty auxiliary object array */
++    uint8_t zero[32] = { 0 };
++    CAStreamBytes(b, zero, 16);
++    CAStreamDouble(b, layer.anchorPoint.x);
++    CAStreamDouble(b, layer.anchorPoint.y);
++    CAStreamU64(b, 0); CAStreamU64(b, 0);
++    CAStreamBytes(b, zero, 0x14);
++    CAStreamBytes(b, zero, 8); CAStreamU32(b, 0);
++    uint32_t cornerBits;
++    if (!CAStreamFloatValue(@(layer.cornerRadius), &cornerBits)) return NO;
++    CAStreamU32(b, cornerBits);
++    CAStreamU32(b, 0);                   /* reserved word before borderWidth */
++    CAStreamU32(b, 0);                   /* border width */
++    CAStreamBytes(b, zero, 0x14);        /* border colour */
++    for (NSUInteger i = 0; i < 5; i++) CAStreamU32(b, 0);
++    float multiply[5] = { 1, 1, 1, 1, 1 };
++    CAStreamBytes(b, multiply, sizeof(multiply));
++    for (NSUInteger i = 0; i < 5; i++) CAStreamU32(b, 0);
++    CAStreamBytes(b, zero, 0x14);
++    CAStreamU32(b, 0); CAStreamU64(b, 0);
++    CAStreamU8(b, 0); CAStreamU8(b, 0);
++    CAStreamU8(b, 0);                    /* contentsSwizzle */
++    return !b->failed;
++}
++
++static BOOL CAStreamEncodeLayer(CAStreamBuffer *b, CALayer *layer,
++    NSUInteger depth)
++{
++    if (!layer || depth > 128) return NO;
++    NSString *className = NSStringFromClass([layer class]);
++    if (![className isEqualToString:@"CALayer"] &&
++        ![className isEqualToString:@"CABackdropLayer"] &&
++        ![className isEqualToString:@"CASDFLayer"] &&
++        ![className isEqualToString:@"CASDFElementLayer"]) {
++        if (getenv("CA_RENDER_DEBUG"))
++            fprintf(stderr, "QuartzCore CAContext: unsupported layer class %s "
++                "at depth %lu\n", class_getName([layer class]),
++                (unsigned long)depth);
++        return NO;
++    }
++    if (layer.mask || (layer.contents && !CAIsImage(layer.contents)))
++    {
++        if (getenv("CA_RENDER_DEBUG"))
++            fprintf(stderr, "QuartzCore CAContext: unsupported state on %s "
++                "(contents=%d imageContents=%d mask=%d filters=%lu backgroundFilters=%lu "
++                "compositingFilter=%d)\n", class_getName([layer class]),
++                layer.contents != nil, layer.contents && CAIsImage(layer.contents),
++                layer.mask != nil,
++                (unsigned long)layer.filters.count,
++                (unsigned long)layer.backgroundFilters.count,
++                layer.compositingFilter != nil);
++        return NO;
++    }
++    if (layer.sublayers.count > UINT32_MAX) return NO;
++    for (CALayer *child in layer.sublayers) {
++        if (!CAStreamEncodeLayer(b, child, depth + 1)) return NO;
++    }
++
++    CGRect bounds = layer.bounds;
++    CGPoint position = layer.position;
++    CGFloat values[6] = {
++        position.x, position.y, bounds.origin.x, bounds.origin.y,
++        bounds.size.width, bounds.size.height
++    };
++    for (NSUInteger i = 0; i < 6; i++)
++        if (!isfinite(values[i])) return NO;
++
++    uint64_t id = CAStreamLayerID(layer);
++    CAStreamU8(b, 0x02);                 /* set_object */
++    CAStreamU64(b, id);
++    CAStreamU32(b, 1);                  /* generation */
++    CAStreamU8(b, 0x1e);                /* Layer */
++    CAStreamU32(b, 0);                  /* object flags */
++
++    /* Layer POD: five color floats, packed flags, then six doubles. */
++    float color[5] = { 0, 0, 0, 0, 0 };
++    CGColorRef background = layer.backgroundColor;
++    if (background) {
++        double rgba[4] = { 0, 0, 0, 0 };
++        CAColorGetExtSRGB(background, rgba);
++        for (NSUInteger i = 0; i < 3; i++) color[i] = (float)(rgba[i] * rgba[3]);
++        color[3] = (float)rgba[3];
++        color[4] = 1;
++    }
++    CAStreamBytes(b, color, sizeof(color));
++    uint8_t packed[20] = { 0 };
++    packed[0] = (uint8_t)lrintf(fmaxf(0, fminf(1, layer.opacity)) * 255);
++    uint32_t flags = layer.hidden ? 0x400 : 0;
++    if (layer.masksToBounds) flags |= 0x100;
++    if (layer.geometryFlipped) flags |= 0x800;
++    memcpy(packed + 8, &flags, sizeof(flags));
++    CAStreamBytes(b, packed, sizeof(packed));
++    for (NSUInteger i = 0; i < 6; i++) CAStreamDouble(b, values[i]);
++
++    if (!CAStreamEncodeImage(b, (__bridge CGImageRef)layer.contents))
++        return NO;
++    CAStreamU8(b, 1);                   /* sublayer array, IDs */
++    CAStreamU32(b, 1);
++    CAStreamU32(b, (uint32_t)layer.sublayers.count);
++    for (CALayer *child in layer.sublayers)
++        CAStreamU64(b, CAStreamLayerID(child));
++    CAStreamU64(b, 0);                  /* no mask */
++    CAStreamU8(b, 0);                   /* no mask object */
++    if (!CAStreamEncodeExtension(b, layer)) return NO;
++    CAStreamU32(b, 0xffffffffu);        /* all property groups are present */
++    return !b->failed;
++}
++
++NSData *CAEncodeLayerTreeCommit(CALayer *root, uint32_t contextID,
++    CFTimeInterval timestamp, NSDictionary *previous, NSMutableDictionary *images)
++{
++    if (!root || contextID == 0 || !isfinite(timestamp)) return nil;
++    CAStreamBuffer b = { 0 };
++    b.previous = previous; b.images = images;
++
++    /* Decoder header: seed/flags, context ID, timestamp. */
++    CAStreamU32(&b, 0);
++    CAStreamU32(&b, contextID);
++    CAStreamDouble(&b, timestamp);
++    if (!CAStreamEncodeLayer(&b, root, 0)) {
++        free(b.bytes);
++        return nil;
++    }
++    CAStreamU8(&b, 0x07);               /* set root layer */
++    CAStreamU64(&b, CAStreamLayerID(root));
++    CAStreamU8(&b, 0);                  /* end */
++
++    NSData *stream = b.failed ? nil :
++        [NSData dataWithBytes:b.bytes length:b.length];
++    free(b.bytes);
++    return stream;
++}

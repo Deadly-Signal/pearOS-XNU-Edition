@@ -21,6 +21,7 @@
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSWindowController.h>
 #import <AppKit/NSView.h>
+#import <AppKit/NSGlassEffectView.h>
 #import <AppKit/NSScrollView.h>
 #import <AppKit/NSSavePanel.h>
 #import <AppKit/NSOpenPanel.h>

@@ -1,0 +1,34 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -56,7 +56,7 @@
+ 
+ /* the wsd window of an NSWindow: kept with the object */
+ #define OPEN_TITLEBAR 32		/* measured on macOS (docs/UI-MAC.md) */
+-@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; BOOL dirty, pending, mini, zoomed; CGRect normal; } @end
++@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; uint16_t glassSlots; BOOL dirty, pending, mini, zoomed; CGRect normal; } @end
+ @implementation OpenWin @end
+ static const void *kOpenWinKey = &kOpenWinKey;
+ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+@@ -214,9 +214,10 @@
+     CGContextClearRect(o->cg, CGRectMake(0, 0, o->win.px->w, o->win.px->h));
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window clear complete\n");
+-    BOOL glass = !o->tb && [[w contentView] respondsToSelector:@selector(_openGlass)];
++    BOOL slotGlass = o->glassSlots != 0;
++    BOOL glass = !slotGlass && !o->tb && [[w contentView] respondsToSelector:@selector(_openGlass)];
+     if (glass) { if (!o->glassSet) { ws_win_glass(sConn, &o->win, (ws_rect){ 0, 0, o->win.px->w, o->win.px->h }, 12, 5); o->glassSet = YES; } }
+-    else { id wbg = [w performSelector:@selector(backgroundColor)]; if (getenv("OPEN_DEBUG")) { static int n; if (n++ < 3) { CGFloat cr = -1, cg2 = -1, cb = -1, ca = -1; if ([wbg respondsToSelector:@selector(getRed:green:blue:alpha:)]) [wbg getRed:&cr green:&cg2 blue:&cb alpha:&ca]; fprintf(stderr, "open: window bg %g %g %g %g content layer %p\n", cr, cg2, cb, ca, (__bridge void *)[[w contentView] performSelector:@selector(layer)]); } } if ([wbg respondsToSelector:@selector(CGColor)]) CGContextSetFillColorWithColor(o->cg, [wbg CGColor]); else CGContextSetRGBFillColor(o->cg, 30 / 255.0, 30 / 255.0, 30 / 255.0, 1); CGContextFillRect(o->cg, CGRectMake(0, 0, o->win.px->w, o->win.px->h - o->tb)); }		/* window background (dark); menus: the material of the window server under a transparent window */
++    else if (!slotGlass) { id wbg = [w performSelector:@selector(backgroundColor)]; if (getenv("OPEN_DEBUG")) { static int n; if (n++ < 3) { CGFloat cr = -1, cg2 = -1, cb = -1, ca = -1; if ([wbg respondsToSelector:@selector(getRed:green:blue:alpha:)]) [wbg getRed:&cr green:&cg2 blue:&cb alpha:&ca]; fprintf(stderr, "open: window bg %g %g %g %g content layer %p\n", cr, cg2, cb, ca, (__bridge void *)[[w contentView] performSelector:@selector(layer)]); } } if ([wbg respondsToSelector:@selector(CGColor)]) CGContextSetFillColorWithColor(o->cg, [wbg CGColor]); else CGContextSetRGBFillColor(o->cg, 30 / 255.0, 30 / 255.0, 30 / 255.0, 1); CGContextFillRect(o->cg, CGRectMake(0, 0, o->win.px->w, o->win.px->h - o->tb)); }		/* window background (dark); menus: the material of the window server under a transparent window */
+     NSView *cv = [w contentView];
+     if (cv) { @try { OpenDrawView(cv, o->cg); } @catch (NSException *ex) { fprintf(stderr, "open: exception while drawing: %s: %s\n", [[ex name] UTF8String], [[ex reason] UTF8String]); } }
+     if (o->tb) {
+@@ -1035,6 +1036,8 @@
+     if (!res) { snprintf(sPwBuf, sizeof sPwBuf, "user%c*%c%c%s%c/bin/sh", 0, 0, 0, getenv("HOME") ?: "/", 0); char *q = sPwBuf; sPw.pw_name = q; q += 5; sPw.pw_passwd = q; q += 2; sPw.pw_gecos = q; q += 1; sPw.pw_dir = q; q += strlen(q) + 1; sPw.pw_shell = q; sPw.pw_uid = uid; sPw.pw_gid = 0; sPw.pw_class = (char *)""; res = &sPw; }
+     return res;
+ }
++
++#include "appkit_glass_backend.inc"
+ static struct passwd *OpenGetpwuid(uid_t u) { return OpenPwLookup(NULL, u, NO); }
+ static struct passwd *OpenGetpwnam(const char *n) { return OpenPwLookup(n, 0, YES); }
+ __attribute__((used)) static struct { const void *r, *o; } sOpenInterpose[] __attribute__((section("__DATA,__interpose"))) = { { (const void *)OpenDlopen, (const void *)dlopen }, { (const void *)OpenGetpwuid, (const void *)getpwuid }, { (const void *)OpenGetpwnam, (const void *)getpwnam } };

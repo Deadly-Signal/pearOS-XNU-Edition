@@ -1,0 +1,382 @@
+diff --git a/include/QuartzCore/CAContext.h b/include/QuartzCore/CAContext.h
+new file mode 100644
+index 0000000..c75d2fa
+--- /dev/null
++++ b/include/QuartzCore/CAContext.h
+@@ -0,0 +1,19 @@
++/* CAContext: a layer tree registered with the pearOS carender service. */
++#ifndef WSBSD_CACONTEXT_H
++#define WSBSD_CACONTEXT_H
++#import <QuartzCore/CALayer.h>
++#include <stdint.h>
++
++typedef uint32_t CAContextID;
++
++@interface CAContext : NSObject
+++ (instancetype)remoteContextWithOptions:(NSDictionary *)options;
+++ (instancetype)remoteContext;
+++ (instancetype)contextWithCGSConnection:(int)connection
++    options:(NSDictionary *)options;
++@property(retain) CALayer *layer;
++@property(readonly) CAContextID contextId;
++- (void)invalidate;
++@end
++
++#endif
+diff --git a/include/QuartzCore/QuartzCore.h b/include/QuartzCore/QuartzCore.h
+index b7ba995..b7ba995 100644
+--- a/include/QuartzCore/QuartzCore.h
++++ b/include/QuartzCore/QuartzCore.h
+@@ -22,5 +22,6 @@
+ #import <QuartzCore/CADisplayLink.h>
+ #import <QuartzCore/CARenderer.h>
+ #import <QuartzCore/CAFilter.h>
++#import <QuartzCore/CAContext.h>
+ 
+ #endif
+diff --git a/src/CAInternal.h b/src/CAInternal.h
+index e9c3602..f96b6c3 100644
+--- a/src/CAInternal.h
++++ b/src/CAInternal.h
+@@ -42,5 +42,6 @@
+ NSData *CAEncodeLayerTreeCommit(CALayer *root, uint32_t contextID,
+     CFTimeInterval timestamp, NSDictionary *previous, NSMutableDictionary *images);
++void CAContextCommitLayerChanges(void);
+ 
+ @interface CAAnimation ()
+ - (void)applyForTime:(CFTimeInterval)t presentationObject:(id)pres modelObject:(id)model;
+diff --git a/src/CAContext.m b/src/CAContext.m
+new file mode 100644
+index 0000000..89f07d1
+--- /dev/null
++++ b/src/CAContext.m
+@@ -0,0 +1,271 @@
++/* CAContext registration and commit delivery for the pearOS carender stub.
++ * The stream encoder is intentionally strict; unsupported trees fail closed. */
++#import <QuartzCore/CAContext.h>
++#import "CAInternal.h"
++#import <mach/mach.h>
++#import <servers/bootstrap.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define CA_REGISTER_CLIENT 0x9d0a
++#define CA_DELETE_CLIENT   0x9d0b
++#define CA_COMMIT_STREAM   0x9c42
++
++static NSHashTable *CAContexts(void)
++{
++    static NSHashTable *contexts;
++    @synchronized([CAContext class]) {
++        if (!contexts) contexts = [NSHashTable weakObjectsHashTable];
++    }
++    return contexts;
++}
++
++static void CADebug(const char *operation, kern_return_t kr)
++{
++    if (getenv("CA_RENDER_DEBUG"))
++        fprintf(stderr, "QuartzCore CAContext: %s: %s (%d)\n", operation,
++            mach_error_string(kr), kr);
++}
++
++static BOOL CARegisterClient(mach_port_t *contextPort, CAContextID *contextID)
++{
++    mach_port_t service = MACH_PORT_NULL, reply = MACH_PORT_NULL;
++    mach_port_t descriptors[5] = { MACH_PORT_NULL, MACH_PORT_NULL,
++        MACH_PORT_NULL, MACH_PORT_NULL, MACH_PORT_NULL };
++    uint32_t request[27] = { 0 };
++    uint8_t response[4096] = { 0 };
++    kern_return_t kr = bootstrap_look_up(bootstrap_port,
++        "com.apple.CARenderServer", &service);
++    if (kr != KERN_SUCCESS) {
++        CADebug("bootstrap_look_up", kr);
++        return NO;
++    }
++    kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &reply);
++    if (kr != KERN_SUCCESS) {
++        CADebug("allocate registration reply port", kr);
++        mach_port_deallocate(mach_task_self(), service);
++        return NO;
++    }
++
++    for (NSUInteger i = 0; i < 5; i++) {
++        kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
++            &descriptors[i]);
++        if (kr == KERN_SUCCESS)
++            kr = mach_port_insert_right(mach_task_self(), descriptors[i],
++                descriptors[i], MACH_MSG_TYPE_MAKE_SEND);
++        if (kr != KERN_SUCCESS) {
++            CADebug("allocate registration descriptor", kr);
++            for (NSUInteger j = 0; j <= i; j++)
++                if (descriptors[j] != MACH_PORT_NULL)
++                    mach_port_destroy(mach_task_self(), descriptors[j]);
++            mach_port_destroy(mach_task_self(), reply);
++            mach_port_deallocate(mach_task_self(), service);
++            return NO;
++        }
++    }
++
++    /* 24-byte header + body + five 12-byte port descriptors + 20-byte tail.
++     * The service's captured CASRegisterClient request is exactly 108 bytes. */
++    request[0] = MACH_MSGH_BITS_COMPLEX |
++        MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
++    request[1] = sizeof(request);
++    request[2] = service;
++    request[3] = reply;
++    request[5] = CA_REGISTER_CLIENT;
++    request[6] = 5;
++    for (NSUInteger i = 0; i < 5; i++) {
++        request[7 + i * 3] = descriptors[i];
++        request[9 + i * 3] = (MACH_MSG_TYPE_COPY_SEND << 16);
++    }
++
++    kr = mach_msg((mach_msg_header_t *)request, MACH_SEND_MSG |
++        MACH_SEND_TIMEOUT, sizeof(request), 0, MACH_PORT_NULL, 5000,
++        MACH_PORT_NULL);
++    CADebug("send CASRegisterClient", kr);
++    for (NSUInteger i = 0; i < 5; i++)
++        mach_port_destroy(mach_task_self(), descriptors[i]);
++    mach_port_deallocate(mach_task_self(), service);
++    if (kr != KERN_SUCCESS) {
++        mach_port_destroy(mach_task_self(), reply);
++        return NO;
++    }
++
++    kr = mach_msg((mach_msg_header_t *)response, MACH_RCV_MSG |
++        MACH_RCV_TIMEOUT | MACH_RCV_LARGE, 0, sizeof(response), reply,
++        5000, MACH_PORT_NULL);
++    CADebug("receive CASRegisterClient reply", kr);
++    mach_port_destroy(mach_task_self(), reply);
++    if (kr != KERN_SUCCESS) return NO;
++
++    uint32_t *words = (uint32_t *)response;
++    if (words[5] != CA_REGISTER_CLIENT + 100 || words[6] != 2 ||
++        words[1] < 0x50 || words[15] == 0 || words[15] != words[16] ||
++        words[10] == MACH_PORT_NULL) {
++        if (getenv("CA_RENDER_DEBUG"))
++            fprintf(stderr, "QuartzCore CAContext: invalid register reply "
++                "id=%#x size=%u descriptors=%u context=%u/%u\n",
++                words[5], words[1], words[6], words[15], words[16]);
++        if (words[10] != MACH_PORT_NULL)
++            mach_port_deallocate(mach_task_self(), words[10]);
++        if (words[7] != MACH_PORT_NULL)
++            mach_port_deallocate(mach_task_self(), words[7]);
++        return NO;
++    }
++    *contextPort = words[10];
++    *contextID = words[15];
++    if (words[7] != MACH_PORT_NULL)
++        mach_port_deallocate(mach_task_self(), words[7]);
++    return YES;
++}
++
++@interface CALayer (CACommitGeneration)
++- (uint64_t)_commitGeneration;
++@end
++
++@interface CAContext ()
++- (BOOL)_publishLayer;
++ + (void)_commitLayerChanges;
++@end
++
++void CAContextCommitLayerChanges(void)
++{
++    [CAContext _commitLayerChanges];
++}
++
++@implementation CAContext {
++    CALayer *_layer;
++    mach_port_t _contextPort;
++    CAContextID _contextID;
++    uint64_t _sentGeneration;
++    BOOL _published;
++    NSDictionary *_images;
++    BOOL _invalid;
++}
++
+++ (instancetype)remoteContextWithOptions:(NSDictionary *)options
++{
++    (void)options;
++    return [[self alloc] init];
++}
++
+++ (instancetype)remoteContext
++{
++    return [self remoteContextWithOptions:nil];
++}
++
+++ (instancetype)contextWithCGSConnection:(int)connection
++    options:(NSDictionary *)options
++{
++    (void)connection;
++    return [self remoteContextWithOptions:options];
++}
++
++- (instancetype)init
++{
++    if (!(self = [super init])) return nil;
++    _contextPort = MACH_PORT_NULL;
++    if (!CARegisterClient(&_contextPort, &_contextID)) {
++        return nil;
++    }
++    @synchronized([CAContext class]) {
++        [CAContexts() addObject:self];
++    }
++    return self;
++}
++
++- (CALayer *)layer { return _layer; }
++
++- (void)setLayer:(CALayer *)layer
++{
++    if (_invalid || layer == _layer) return;
++    if (_layer) CALayerSetContextRoot(_layer, NO);
++    _layer = layer;
++    _published = NO;
++    if (_layer) CALayerSetContextRoot(_layer, YES);
++    if (![self _publishLayer] && getenv("CA_RENDER_DEBUG"))
++        fprintf(stderr, "QuartzCore CAContext: context %u rejected its "
++            "layer tree or failed to send its initial commit\n", _contextID);
++}
++
++- (CAContextID)contextId { return _contextID; }
++
++- (BOOL)_publishLayer
++{
++    if (_invalid || !_layer || _contextPort == MACH_PORT_NULL) return YES;
++    /* Icon transactions must not resend the unchanged full-screen wallpaper. */
++    uint64_t generation = [_layer _commitGeneration];
++    if (_published && generation == _sentGeneration) return YES;
++    NSMutableDictionary *images = [NSMutableDictionary dictionary];
++    NSData *stream = CAEncodeLayerTreeCommit(_layer, _contextID,
++        CACurrentMediaTime(), _images, images);
++    if (!stream || [stream length] > UINT32_MAX - 31) return NO;
++
++    /* Mach messages must be word aligned; the stream itself is a byte
++     * stream and is padded after its end command. */
++    size_t size = 28 + [stream length];
++    size_t send_size = (size + 3) & ~(size_t)3;
++    uint8_t *message = calloc(1, send_size);
++    if (!message) return NO;
++    uint32_t *words = (uint32_t *)message;
++    words[0] = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
++    words[1] = (uint32_t)send_size;
++    words[2] = _contextPort;
++    words[5] = CA_COMMIT_STREAM;
++    words[6] = 0;
++    memcpy(message + 28, [stream bytes], [stream length]);
++
++    kern_return_t kr = mach_msg((mach_msg_header_t *)message,
++        MACH_SEND_MSG | MACH_SEND_TIMEOUT, (mach_msg_size_t)send_size, 0,
++        MACH_PORT_NULL, 5000, MACH_PORT_NULL);
++    free(message);
++    CADebug("send CA commit stream", kr);
++    if (kr == KERN_SUCCESS) {
++        _sentGeneration = generation; _published = YES;
++        _images = images;
++        if (getenv("CA_RENDER_DEBUG"))
++            fprintf(stderr, "QuartzCore CAContext: context %u sent %zu bytes for %lu images\n",
++                _contextID, send_size, (unsigned long)images.count);
++    }
++    return kr == KERN_SUCCESS;
++}
++
++ + (void)_commitLayerChanges
++{
++    NSArray *snapshot;
++    @synchronized([CAContext class]) {
++        snapshot = [CAContexts() allObjects];
++    }
++    for (CAContext *context in snapshot)
++        [context _publishLayer];
++}
++
++- (void)invalidate
++{
++    if (_invalid) return;
++    _invalid = YES;
++    @synchronized([CAContext class]) {
++        [CAContexts() removeObject:self];
++    }
++    if (_layer) CALayerSetContextRoot(_layer, NO);
++    _layer = nil;
++    if (_contextPort != MACH_PORT_NULL) {
++        mach_msg_header_t message = { 0 };
++        message.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
++        message.msgh_size = sizeof(message);
++        message.msgh_remote_port = _contextPort;
++        message.msgh_id = CA_DELETE_CLIENT;
++        mach_msg(&message, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
++            sizeof(message), 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
++        mach_port_deallocate(mach_task_self(), _contextPort);
++        _contextPort = MACH_PORT_NULL;
++    }
++    _contextID = 0;
++}
++
++- (void)dealloc
++{
++    [self invalidate];
++}
++
++@end
+diff --git a/src/CATransaction.m b/src/CATransaction.m
+index 3af5be2..e3bd2bc 100644
+--- a/src/CATransaction.m
++++ b/src/CATransaction.m
+@@ -79,6 +79,7 @@
+ 	if (t && t->implicit) { [s removeObjectAtIndex:0]; [self _finish:t]; }
+ 	else CALayerCommitAnimations();
+ 	CALayerRefreshPresentations();
++	CAContextCommitLayerChanges();
+ }
+ + (void)lock {}
+ + (void)unlock {}
+diff --git a/src/CALayer.m b/src/CALayer.m
+--- a/src/CALayer.m
++++ b/src/CALayer.m
+@@ -130,7 +130,10 @@
+ static NSHashTable *gAnimatedLayers, *gSnapshotLayers, *gContextRoots;
+ static void (^gChangeObserver)(CALayer *);
+ void CALayerSetChangeObserver(void (^obs)(CALayer *)) { gChangeObserver = [obs copy]; }
+-static inline void CANotify(CALayer *l) { if (gChangeObserver) gChangeObserver(l); }
++@interface CALayer (CACommitTracking)
++- (void)_noteCommitChange;
++@end
++static inline void CANotify(CALayer *l) { [l _noteCommitChange]; if (gChangeObserver) gChangeObserver(l); }
+ static uint64_t gGeneration;
+ 
+ @implementation CALayer
+@@ -143,6 +146,7 @@
+ 	CALayer *_presentation;
+ 	CFTimeInterval _presentationTime; uint64_t _presentationGen, _version;
+ 	BOOL _isPresentation, _contextRoot, _needsLayout, _needsDisplay, _committed;
++	uint64_t _commitGeneration;
+ 	CFTimeInterval _beginTime, _duration, _timeOffset, _repeatDuration;
+ 	float _speed, _repeatCount;
+ 	BOOL _autoreverses;
+@@ -212,6 +216,13 @@
+ 	for (CALayer *l = self; l; l = l->_superlayer) if (l->_contextRoot || (l->_model && l->_model->_contextRoot)) return YES;
+ 	return NO;
+ }
++/* Invalidate enclosing contexts without replacing the client's observer. */
++- (void)_noteCommitChange
++{
++	for (CALayer *l = self; l; l = l->_superlayer)
++		if (l->_contextRoot) l->_commitGeneration++;
++}
++- (uint64_t)_commitGeneration { return _commitGeneration; }
+ - (void)_markCommitted { _committed = YES; for (CALayer *s in _sublayers) [s _markCommitted]; [_mask _markCommitted]; }
+ - (void)_setContext:(BOOL)c { _contextRoot = c; if (c) { if (!gContextRoots) gContextRoots = [NSHashTable weakObjectsHashTable]; [gContextRoots addObject:self]; } }
+ 
+@@ -324,7 +335,7 @@
+ 	id action = !_isPresentation && ![CATransaction disableActions] ? [self _actionForPropertyChange:@"mask" flags:CAF_T] : nil;
+ 	if (_mask) _mask->_maskedLayer = nil;
+ 	_mask = m; if (m) { [m removeFromSuperlayer]; m->_maskedLayer = self; }
+-	_version++; CATransactionNoteChange();
++	_version++; CATransactionNoteChange(); CANotify(self);
+ 	if (action) [self _runAction:action forKey:@"mask"];
+ }
+ 

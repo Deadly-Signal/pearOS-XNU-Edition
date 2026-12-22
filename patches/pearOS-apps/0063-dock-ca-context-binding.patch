@@ -1,0 +1,61 @@
+--- a/dock-cocoa/DockWindow.m
++++ b/dock-cocoa/DockWindow.m
+@@ -5,2 +5,10 @@
+ #import <dispatch/dispatch.h>
++/* CAContext is a private QuartzCore API; declare the Dock's small dependency
++ * here so the Dock can also build against SDKs that omit its public header. */
++@interface CAContext : NSObject
+++ (instancetype)contextWithCGSConnection:(int)connection options:(NSDictionary *)options;
++@property(readonly) uint32_t contextId;
++@property(retain) CALayer *layer;
++- (void)invalidate;
++@end
+ static NSHashTable *sDockWindows;
+@@ -4,1 +4,1 @@
+-{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; BOOL backingRenderScheduled, published; }
++{ const SkyLightAPI *sl; SLCid cid; int _level; CALayer *rootLayer; BOOL backingRenderScheduled, published; CAContext *context; }
+@@ -24,4 +24,16 @@
+ 	_windowID = wid;
+ 	_level = level;
++	if (sl->SetWindowLayerContext) {
++		context = [CAContext contextWithCGSConnection:cid options:@{}];
++		if (context) {
++			uint32_t contextID = context.contextId;
++			CGError bind = sl->SetWindowLayerContext(cid, wid, contextID);
++			if (bind) {
++				if (getenv("DOCK_LOG")) NSLog(@"dock: SetWindowLayerContext failed error=%d", bind);
++				[context invalidate];
++				context = nil;
++			}
++		}
++	}
+ 	return self;
+ }
+@@ -59,5 +79,10 @@
+ 	published = NO;
++	if (context) {
++		/* WindowServer owns this backing once the window has a CA tree. */
++		context.layer = layer;
++		return;
++	}
+ 	PearDockRegisterWindow(self);
+ 	CALayerSetContextRoot(layer, YES);
+ 	[self pearRenderBacking];
+ }
+@@ -115,4 +127,4 @@
+-- (id)caContext { return nil; }
++- (id)caContext { return context; }
+ - (void)close
+ {
+ 	if (rootLayer) CALayerSetContextRoot(rootLayer, NO);
+@@ -122,4 +134,10 @@
+ 	@synchronized ([DockWindow class]) { [sDockWindows removeObject:self]; }
+ 	rootLayer = nil;
++	if (context) {
++		context.layer = nil;
++		[CATransaction flush];
++		[context invalidate];
++		context = nil;
++	}
+ 	if (sl && sl->ReleaseWindow && _windowID) sl->ReleaseWindow(cid, _windowID);
+ 	_windowID = 0;

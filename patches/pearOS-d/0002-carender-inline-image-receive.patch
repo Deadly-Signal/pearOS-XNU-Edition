@@ -1,0 +1,93 @@
+diff --git a/darwin/carender-stub/carender-stub.c b/darwin/carender-stub/carender-stub.c
+index 886cd64..3ba479d 100644
+--- a/darwin/carender-stub/carender-stub.c
++++ b/darwin/carender-stub/carender-stub.c
+@@ -16,6 +16,8 @@ extern int mach_port_names(u32 task, u32 **names, u32 *ncnt, u32 **types, u32 *t
+ extern int mach_vm_map(u32 task, u64 *addr, u64 size, u64 mask, int flags, u32 object, u64 offset, int copy, int cur, int max, int inherit);
+ extern int mach_vm_deallocate(u32 task, u64 addr, u64 size);
+ extern long write(int fd, const void *buf, unsigned long n);
++extern void *malloc(unsigned long size);
++extern void *realloc(void *ptr, unsigned long size);
+ 
+ static void out(const char *s) { unsigned long n = 0; while (s[n]) n++; write(2, s, n); }
+ extern int open(const char *, int, ...);
+@@ -346,10 +348,16 @@ static u32 fences[NFENCE], nfence;		/* nfence counts every fence ever made; the
+ int
+ main(void)
+ {
+-	static u32 buf[4096];
++	/* Commits carry inline images and grow well past the old 16 KiB buffer;
++	 * start modest and grow when MACH_RCV_TOO_LARGE reports the needed size
++	 * in the overwritten message header (MACH_RCV_LARGE). */
++	u32 capwords = 4096;
++	u32 *buf = (u32 *)malloc(capwords * 4);
+ 	u32 port = 0, set = 0, p1 = 0, p2 = 0, i, n;
+ 	int kr = bootstrap_check_in(bootstrap_port, "com.apple.CARenderServer", &port);
+ 
++	if (!buf) return 1;
++
+ 	signal(13, (void *)1);			/* SIGPIPE ignored: WindowServer may go away */
+ 	out("carender-stub: check-in "); hex((u32)kr, 8); out(" port "); hex(port, 8); out("\n");
+ 	mach_port_allocate(mach_task_self_, 3 /* PORT_SET */, &set);
+@@ -360,7 +368,31 @@ main(void)
+ 	int trace = getenv("CARENDER_TRACE") != 0;
+ 	qdebug = getenv("CARENDER_QDEBUG") != 0;
+ 	for (;;) {
+-		kr = mach_msg(buf, 2 | (ndelay || nwatch || cafd >= 0 ? 0x100 : 0) | 0x100000 /* RCV_MSG | RCV_TIMEOUT (while a cfmr is waiting, image queues are watched, WindowServer may ask) | RCV_LARGE */ | 0x03000000 /* the audit trailer: who sent it */, 0, sizeof(buf), set, ndelay ? 200 : nwatch ? 8 : 50, 0);
++		/* MACH_RCV_LARGE (0x4) keeps a too-large message queued and
++		 * reports its required size in the overwritten msgh_size
++		 * (buf[1]). Without that flag the kernel dequeues and destroys
++		 * the message, which silently dropped every commit carrying an
++		 * inline image. */
++		u32 opts = 2 /* RCV_MSG */ | (ndelay || nwatch || cafd >= 0 ? 0x100 /* RCV_TIMEOUT */ : 0) | 0x4 /* RCV_LARGE */ | 0x03000000 /* audit trailer: who sent it */;
++		u32 timeout = ndelay ? 200 : nwatch ? 8 : 50;
++
++		kr = mach_msg(buf, opts, 0, capwords * 4, set, timeout, 0);
++		while (kr == 0x10004004 /* MACH_RCV_TOO_LARGE */) {
++			u32 need = (buf[1] + 3) / 4 + 64;	/* plus room for the audit trailer */
++
++			if (need > capwords) {
++				u32 newcap = capwords * 2;
++				u32 *nb;
++				static u32 ngrow;
++
++				if (newcap < need) newcap = need;
++				nb = (u32 *)realloc(buf, newcap * 4);
++				if (!nb) break;
++				buf = nb; capwords = newcap;
++				if (ngrow++ < 8) { out("carender-stub: receive buffer grew to "); hex(capwords * 4, 8); out(" bytes for message "); hex(buf[1], 8); out("\n"); }
++			}
++			kr = mach_msg(buf, opts, 0, capwords * 4, set, timeout, 0);
++		}
+ 		flush_delayed();
+ 		ca_requests();
+ 		scan_queues();
+@@ -446,7 +478,7 @@ main(void)
+ 			{	/* with the pid of the sender (word 10 of the audit trailer, after the message): WindowServer keeps a scene and a window for each client */
+ 				u32 tr = (buf[1] + 3) / 4, pid[1];
+ 
+-				pid[0] = tr + 10 < sizeof(buf) / 4 ? buf[tr + 10] : 0;
++				pid[0] = tr + 10 < capwords ? buf[tr + 10] : 0;
+ 				ca_send(3, pid, 4, buf, buf[1]);
+ 			}
+ 		}
+@@ -645,7 +677,7 @@ main(void)
+ 				if (ctxs[q].port != 0 && ctxs[q].port == buf[3]) {
+ 					u32 rec[2];
+ 
+-					rec[0] = tr + 10 < sizeof(buf) / 4 ? buf[tr + 10] : 0; rec[1] = ctxs[q].id;
++					rec[0] = tr + 10 < capwords ? buf[tr + 10] : 0; rec[1] = ctxs[q].id;
+ 					ca_send(4, rec, 8, 0, 0);
+ 					out("carender-stub: client "); hex(rec[1], 8); out(" deleted by pid "); hex(rec[0], 8); out("\n");
+ 					mach_port_destroy(mach_task_self_, ctxs[q].port);
+diff --git a/darwin/carender-stub/libSystem.tbd b/darwin/carender-stub/libSystem.tbd
+index d8525a6..d373089 100644
+--- a/darwin/carender-stub/libSystem.tbd
++++ b/darwin/carender-stub/libSystem.tbd
+@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
+ current-version: 1351
+ exports:
+   - targets:         [ x86_64-macos ]
+-    symbols:         [ _write, _getpid, _time, _getenv, _open, _close, _socket, _connect, _signal, dyld_stub_binder, _bootstrap_port, _bootstrap_check_in, _mach_msg, _mach_task_self_, _mach_port_allocate, _mach_port_destroy, _mach_port_insert_right, _mach_port_insert_member, _mach_port_names, _mach_vm_map, _mach_vm_deallocate, _recv ]
++    symbols:         [ _write, _getpid, _time, _getenv, _open, _close, _socket, _connect, _signal, _malloc, _realloc, dyld_stub_binder, _bootstrap_port, _bootstrap_check_in, _mach_msg, _mach_task_self_, _mach_port_allocate, _mach_port_destroy, _mach_port_insert_right, _mach_port_insert_member, _mach_port_names, _mach_vm_map, _mach_vm_deallocate, _recv ]
+ ...

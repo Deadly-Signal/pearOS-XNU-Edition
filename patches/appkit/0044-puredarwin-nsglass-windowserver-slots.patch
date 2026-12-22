@@ -1,0 +1,98 @@
+diff --git a/NSGlassEffectView.m b/NSGlassEffectView.m
+--- a/NSGlassEffectView.m
++++ b/NSGlassEffectView.m
+@@ -6,6 +6,9 @@
+ #import <AppKit/NSBezierPath.h>
+ #import <AppKit/NSAppearance.h>
+ 
++/* Publish the actual shape to the open AppKit WindowServer backend. */
++extern void OpenViewGlassPublish(NSView *view, CGFloat radius, NSInteger style, BOOL remove);
++
+ @implementation NSGlassEffectView
+ 
+ - (instancetype)initWithFrame:(NSRect)frame
+@@ -18,6 +21,7 @@
+ 
+ - (void)dealloc
+ {
++    OpenViewGlassPublish(self, _cornerRadius, _style, YES);
+     [_contentView release];
+     [_tintColor release];
+     [super dealloc];
+@@ -28,6 +32,11 @@
+     return NO;
+ }
+ 
++- (BOOL)isFlipped
++{
++    return YES;
++}
++
+ - (NSView *)contentView
+ {
+     return _contentView;
+@@ -56,6 +65,7 @@
+ - (void)setCornerRadius:(CGFloat)radius
+ {
+     _cornerRadius = radius;
++    OpenViewGlassPublish(self, _cornerRadius, _style, NO);
+     [self setNeedsDisplay:YES];
+ }
+ 
+@@ -80,26 +90,42 @@
+ - (void)setStyle:(NSGlassEffectViewStyle)style
+ {
+     _style = style;
++    OpenViewGlassPublish(self, _cornerRadius, _style, NO);
+     [self setNeedsDisplay:YES];
+ }
+ 
+-// no refraction here: a translucent fill in the appearance's tone, the tint on top, and a light rim
+ - (void)drawRect:(NSRect)rect
+ {
+-    BOOL dark = [[[self effectiveAppearance] name] isEqualToString:NSAppearanceNameDarkAqua];
+-    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect([self bounds], 0.5, 0.5)
+-                                                          xRadius:_cornerRadius yRadius:_cornerRadius];
+-    CGFloat alpha = _style == NSGlassEffectViewStyleClear ? 0.25 : 0.6;
+-
+-    [[NSColor colorWithCalibratedWhite:dark ? 0.15 : 0.97 alpha:alpha] set];
++    if (!_tintColor)
++        return;
++    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:[self bounds]
++        xRadius:_cornerRadius yRadius:_cornerRadius];
++    [[_tintColor colorWithAlphaComponent:[_tintColor alphaComponent] * 0.35] set];
+     [shape fill];
+-    if (_tintColor != nil) {
+-        [[_tintColor colorWithAlphaComponent:[_tintColor alphaComponent] * 0.35] set];
+-        [shape fill];
+-    }
+-    [[NSColor colorWithCalibratedWhite:1.0 alpha:dark ? 0.18 : 0.6] set];
+-    [shape setLineWidth:1];
+-    [shape stroke];
++}
++
++- (void)viewDidMoveToWindow
++{
++    [super viewDidMoveToWindow];
++    OpenViewGlassPublish(self, _cornerRadius, _style, NO);
++}
++
++- (void)setFrame:(NSRect)frame
++{
++    [super setFrame:frame];
++    OpenViewGlassPublish(self, _cornerRadius, _style, NO);
++}
++
++- (void)setFrameSize:(NSSize)size
++{
++    [super setFrameSize:size];
++    OpenViewGlassPublish(self, _cornerRadius, _style, NO);
++}
++
++- (void)setFrameOrigin:(NSPoint)point
++{
++    [super setFrameOrigin:point];
++    OpenViewGlassPublish(self, _cornerRadius, _style, NO);
+ }
+ 
+ @end

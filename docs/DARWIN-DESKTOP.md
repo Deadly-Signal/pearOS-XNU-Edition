@@ -37,10 +37,9 @@ The GUI stack uses the pinned
 open-source framework sources/runtime. `scripts/build-windowserver.sh` builds
 the software compositor with PearFramebuffer scanout and PearHID input
 adapters.
-`scripts/build-skylight-client.sh` builds the client framework. Since the
-current QuartzCore does not provide the upstream `CAContext` presenter path,
-the Dock compatibility patch renders its layer tree into the WindowServer
-backing buffer and redraws after QuartzCore layer changes. AppKit and
+`scripts/build-skylight-client.sh` builds the client framework. Dock binds
+separate QuartzCore contexts to the bar and wallpaper windows. The bitmap
+presenter is used only if context setup or binding fails. AppKit and
 CoreGraphics expose the tested open-backend subset; this is not full Apple API
 coverage. Staging replaces PureDarwin's cached `libCoreGraphicsObjC.dylib` with
 the matching source-built compatibility library so desktop clients receive its
@@ -88,6 +87,57 @@ Dock activation restores a retained primary window when no window is visible
 and the delegate permits default reopening. During live lower-right resizing,
 AppKit keeps the original WindowServer ID for pointer capture while replacing
 the displayed surface. Button-up releases the hidden capture surface.
+
+Dock Liquid Glass uses the upstream `DockView` tree. Build the desktop
+frameworks before Dock, then stage the daemons and launchd jobs together.
+`com.apple.CARenderServer` receives word-aligned `0x9c42` commits and grows
+its receive buffer for inline images. WindowServer decodes `CABackdropLayer`,
+`glassBackground` parameters and the `CASDFLayer` / `CASDFElementLayer` shape
+and composites the live backdrop below the icons. QuartzCore sends top-down
+BGRA pixels once, references retained images on subsequent commits and skips
+unchanged contexts at transaction flush. Unsupported filters, masks and SDF
+effect objects reject the commit.
+
+For diagnostics, enable `CA_RENDER_DEBUG` on Dock and `WSD_CA_DEBUG` and
+`WSD_GLASS_RECTS` on WindowServer in a staged image. A 1024×768 ISO boot
+verified two bound contexts, a 473×70 glass rectangle at (276,693) with
+radius 22, and one wallpaper-context paint during icon loading and Terminal
+launch. The Dock sent icon additions as commits and reused retained image IDs
+instead of retransmitting their pixels. Moving the pointer over the Dock caused
+no additional context commit or WindowServer paint.
+
+AppKit's PureDarwin `NSGlassEffectView` uses the open backend's native
+WindowServer glass slots rather than a translucent imitation. AppKit publishes
+each rounded rectangle in window coordinates, updates it after layout changes,
+and leaves ordinary child views painting above the effect. A fresh UEFI ISO
+boot launched the staged Screenshot UI directly: `OPEN_GLASS_DEBUG=1` reported
+slot 0 at 550×50 with radius 25, and a QMP PPM capture showed the rounded
+backdrop beneath its toolbar. This validates the AppKit bridge and Dock CA
+path; it does not imply that Control Center or every upstream surface is
+integrated.
+
+For an incremental Liquid Glass rebuild, keep this dependency order:
+
+```sh
+scripts/build-desktop-frameworks.sh
+scripts/build-desktop-apps.sh
+scripts/build-pearos-daemons.sh --force
+
+WINDOWSERVER_OUT="$PWD/build/darwin" PEAROS_PD_OUT="$PWD/build/darwin-pd" \
+  scripts/stage-pearos-userland.sh --output "$PWD/build/darwin/stage"
+USERLAND_BIN="$PWD/build/darwin/bootstrap/bin" ROOTFS_SIZE_MB=auto \
+  ROOTFS_STAGE_DIR="$PWD/build/darwin/stage" scripts/build-rootfs.sh --force
+scripts/stage-pearos-userland-image.sh \
+  --tree "$PWD/build/darwin/stage" --image "$PWD/build/kexts/ramdisk.ext4"
+scripts/build-pearboot.sh
+scripts/build-pearos-iso.py --output build/pearos-x86_64.iso
+```
+
+The framework step must precede the Dock build because Dock binds QuartzCore
+contexts. The daemon step rebuilds `carender-stub`, whose growable receive
+buffer is required for commits carrying inline layer images; staging installs
+its launchd job with the other desktop services.
+
 When building CoreGraphics from source, `build-onyx2d.sh` pairs it with
 PureDarwin's current `O2Font` interface and FreeType implementation in a
 private generated source tree; the software-renderer overlay removes only the

@@ -512,7 +512,20 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 - [ ] Add a real MapKit data provider and rendering/interaction; the current
       view retains validated coordinate state and remains transparent without
       map data.
-- [ ] pearOS theming and Liquid Glass (`Solarium`) on XNU.
+- [x] Dock Liquid Glass (`Solarium`) on XNU. QEMU verified the upstream
+       backdrop, SDF shape and glass filter inputs in WindowServer, with
+       independent Dock and wallpaper contexts. Wallpaper pixels are retained
+       and referenced by ID in later commits; unchanged trees are not sent at
+       every transaction flush. QEMU pointer movement over Dock did not add a
+       context commit or paint.
+- [x] Port PureDarwin `NSGlassEffectView` to WindowServer glass slots in the
+       open AppKit backend. A fresh-ISO QEMU launch of Screenshot UI verified
+       slot geometry (550×50, radius 25) and a PPM capture showed the live
+       rounded backdrop under the toolbar; child controls remain above it.
+- [ ] Extend Solarium to other desktop surfaces and support additional
+       QuartzCore layer types, masks and SDF effects. The AppKit bridge and
+       Dock are covered, but Control Center is not integrated and the strict
+       QuartzCore encoder intentionally rejects unsupported state.
 - [ ] Installer and first-boot experience (auto-login for the VM image).
 
 ## Phase 5 — Quality, CI and release
