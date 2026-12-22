@@ -85,8 +85,9 @@ digit entry update its display.
 Console uses XNU's `proc_kmsgbuf` history when the unified log tool is absent.
 Start polls for changed snapshots without consuming the legacy log device.
 Dock activation restores a retained primary window when no window is visible
-and the delegate permits default reopening. Lower-right resize drags commit
-on release so the original WindowServer ID receives the entire gesture.
+and the delegate permits default reopening. During live lower-right resizing,
+AppKit keeps the original WindowServer ID for pointer capture while replacing
+the displayed surface. Button-up releases the hidden capture surface.
 When building CoreGraphics from source, `build-onyx2d.sh` pairs it with
 PureDarwin's current `O2Font` interface and FreeType implementation in a
 private generated source tree; the software-renderer overlay removes only the

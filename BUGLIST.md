@@ -272,7 +272,7 @@
   window and move its lower-right corner with the pointer.
 - **Actual:** The pointer moved about 100 px left and 74 px up while the
   window remained approximately 922×469 px at the same position.
-- **Retest:** Repeated the same 100×74 inward QMP drag before and after the
-  AppKit fix on 1024×768 QEMU ISOs. On release, Recents shrank from about
-  922×469 to 822×395 with its upper-left corner fixed at (51,63) and toolbar
-  visible. The backing surface changes on release, not during mouse movement.
+- **Live retest:** On a fresh 1024×768 QEMU ISO, Recents started at about
+  922×469. With the left button held, two successive QMP moves shrank it to
+  872×432 and then 822×395. The upper-left corner stayed at (51,63).
+  After release and moving the pointer away, the frame remained 822×395.

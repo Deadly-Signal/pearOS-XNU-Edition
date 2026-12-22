@@ -49,6 +49,24 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
 - (void)pearReplaceFrame:(CGRect)next zoomed:(BOOL)zoomed;
 @end
 
+/* WindowServer targets the original id until the last button is up, even
+ * when its surface is ordered out. Keep only that surface and the latest
+ * visible one; intermediate frames can be retired immediately. */
+static OpenWin *resizeGrab;
+static void PearRetireSurface(OpenWin *surface)
+{
+    surface->shown = NO;
+    [sWindows removeObjectForKey:@(surface->win.id)];
+    if (surface->cg) CGContextRelease(surface->cg);
+    ws_win_release(sConn, &surface->win);
+}
+
+static void PearEndResize(void)
+{
+    if (resizeGrab && !resizeGrab->shown) PearRetireSurface(resizeGrab);
+    resizeGrab = nil;
+}
+
 @implementation NSWindow (PearControls)
 - (void)pearSyncOrigin
 {
@@ -132,35 +150,35 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
         if (!fresh) return;
         old = fresh;
     }
-    old->shown = NO;
-    [sWindows removeObjectForKey:@(old->win.id)];
-    if (old->cg) CGContextRelease(old->cg);
-    ws_win_release(sConn, &old->win);
+    if (old == resizeGrab) {
+        ws_win_order(sConn, &old->win, WS_OUT, 0);
+        old->shown = NO;
+    } else {
+        PearRetireSurface(old);
+    }
 }
 - (void)zoom:(id)sender { [self performZoom:sender]; }
 @end
 
-/* Keep the grabbed server id alive until button-up. Replacing its shared
- * surface during tracking would discard queued events addressed to that id. */
+/* All motion is relative to the initial grab, never the last redraw. */
 static BOOL PearTrackResize(NSWindow *w, OpenWin *o, const ws_event *e)
 {
-    static ws_wid grab;
+    static CGRect initial;
     static CGPoint start;
+    if (e->type == WS_EV_MOUSE_DOWN && resizeGrab) PearEndResize();
     if (!o || !o->tb || !([w styleMask] & 8)) return NO;
     if (e->type == WS_EV_MOUSE_DOWN) {
-        grab = 0;
         if (!(e->buttons & 1) || e->x < o->win.px->w - 12 || e->y < o->win.px->h - 12)
             return NO;
         [w pearSyncOrigin];
-        grab = e->wid;
+        resizeGrab = o;
+        initial = [w _openFrame];
         start = CGPointMake(e->x, e->y);
         return YES;
     }
-    if (!grab || grab != e->wid) return NO;
-    if (e->type == WS_EV_MOUSE_MOVE) return YES;
-    if (e->type != WS_EV_MOUSE_UP) return NO;
-    grab = 0;
-    CGRect f = [w _openFrame];
+    if (!resizeGrab || resizeGrab->win.id != e->wid) return NO;
+    if (e->type != WS_EV_MOUSE_UP && e->type != WS_EV_MOUSE_MOVE) return NO;
+    CGRect f = initial;
     CGSize lo = [w minSize], hi = [w maxSize];
     CGFloat top = CGRectGetMaxY(f);
     /* Constrain the moving corner, keeping the opposite corner fixed. */
@@ -168,7 +186,9 @@ static BOOL PearTrackResize(NSWindow *w, OpenWin *o, const ws_event *e)
         MAX(MAX(78, lo.width), f.size.width + e->x - start.x)));
     CGFloat height = MIN(top, MIN(hi.height - o->tb,
         MAX(MAX(1, lo.height - o->tb), f.size.height + e->y - start.y)));
-    if (width > 0 && height > 0 && (width != f.size.width || height != f.size.height))
+    CGSize current = [w _openFrame].size;
+    if (width > 0 && height > 0 && (width != current.width || height != current.height))
         [w pearReplaceFrame:CGRectMake(f.origin.x, top - height, width, height) zoomed:NO];
+    if (e->type == WS_EV_MOUSE_UP) PearEndResize();
     return YES;
 }
