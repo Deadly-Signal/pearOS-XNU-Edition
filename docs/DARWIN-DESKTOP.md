@@ -47,6 +47,9 @@ the matching source-built compatibility library so desktop clients receive its
 additional CoreGraphics APIs. The LaunchServices build also supplies the
 bounded `xpc_copy` implementation needed for independent record snapshots,
 because the pinned open `libxpc` declares but does not export that API.
+`NSScreen` queries the primary display bounds from the open WindowServer backend,
+so clients position windows against the active framebuffer rather than its
+synthetic off-server fallback.
 The `NSWindow.contentViewController` compatibility setter loads a controller's
 view when it is installed and preserves the window's existing content size;
 otherwise a newly created, lazy controller can leave the window's placeholder

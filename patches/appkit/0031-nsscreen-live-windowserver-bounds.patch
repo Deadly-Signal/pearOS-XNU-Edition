@@ -1,0 +1,117 @@
+diff --git a/decompiled/src/NSScreen.h b/decompiled/src/NSScreen.h
+index cb012ce..142a0d1 100644
+--- a/decompiled/src/NSScreen.h
++++ b/decompiled/src/NSScreen.h
+@@ -24,11 +24,10 @@
+  *
+  * The real NSScreen stores everything behind the single opaque `_state` ivar,
+  * a CoreGraphics display-state handle populated from the window server
+- * (CGSCopyDisplayList / CGDisplay*). Enumerating real displays is stage2
+- * (window-server dependent). This core models an in-process screen table that
+- * the window-server glue fills at stage2, with a synthesised fallback screen so
+- * that -backingScaleFactor / -frame and the backing-coordinate conversions —
+- * which are pure arithmetic — are exact and testable now.
++ * (CGSCopyDisplayList / CGDisplay*). The open backend currently queries the
++ * primary WindowServer display bounds; richer multi-display metadata is still
++ * unavailable. When WindowServer is absent, a synthesised fallback keeps
++ * -frame, -backingScaleFactor, and the backing-coordinate conversions usable.
+  */
+ #import <Foundation/Foundation.h>
+ #import <CoreGraphics/CoreGraphics.h>
+@@ -62,7 +61,7 @@ NS_ASSUME_NONNULL_BEGIN
+  * window-server list is empty. */
+ @property (class) CGFloat _fallbackBackingScaleFactor;
+ 
+-/* Window-server glue (stage2) installs the real screen table through this. */
++/* Optional display glue can replace the backend-discovered single-screen table. */
+ + (void)_setScreens:(nullable NSArray<NSScreen *> *)screens;
+ + (nullable NSScreen *)_screenForScreenNumber:(NSInteger)screenNumber;
+ 
+diff --git a/decompiled/src/NSScreen.m b/decompiled/src/NSScreen.m
+index 2c2f8b6..b2e929b 100644
+--- a/decompiled/src/NSScreen.m
++++ b/decompiled/src/NSScreen.m
+@@ -16,11 +16,13 @@
+  *
+  * The opaque `_state` ivar (CGS display-state handle) is modelled here by the
+  * concrete display fields; the colorSpace / safeAreaInsets / displayLink and
+- * the live server enumeration are stage2.
++ * additional display metadata are not yet available from the open backend.
+  */
+ #import "NSScreen.h"
++#import "OpenBackend.h"
+ 
+ static NSArray<NSScreen *> *sScreens = nil;
++static BOOL sScreensExplicitlySet = NO;
+ static CGFloat sFallbackBackingScaleFactor = 2.0; /* Retina default; set by glue */
+ 
+ @implementation NSScreen {
+@@ -64,15 +66,34 @@ static CGFloat sFallbackBackingScaleFactor = 2.0; /* Retina default; set by glue
+ 
+ + (NSArray<NSScreen *> *)screens
+ {
++    /* Query the open backend before using the off-server fallback. Keeping the
++     * live bounds here lets clients lay out windows against the actual scanout
++     * size rather than NSScreen's synthetic 1440x900 fallback. */
++    if (!sScreensExplicitlySet) {
++        CGRect frame = CGRectZero;
++        if (OpenScreenGetFrame(&frame)) {
++            NSScreen *current = sScreens.count == 1 ? sScreens.firstObject : nil;
++            if (!current || !CGRectEqualToRect(current.frame, frame)) {
++                sScreens = @[
++                    [[NSScreen alloc] _initWithScreenNumber:1
++                                                      frame:frame
++                                               visibleFrame:frame
++                                         backingScaleFactor:1.0
++                                                      depth:0]
++                ];
++            }
++            return sScreens;
++        }
++    }
+     if (sScreens.count > 0) return sScreens;
+-    /* Off-server fallback: a one-screen list. Stage2 replaces this with the
+-     * real CGSCopyDisplayList enumeration via +_setScreens:. */
++    /* Off-server fallback: a one-screen list. */
+     return @[ [self _fallbackScreen] ];
+ }
+ 
+ + (void)_setScreens:(NSArray<NSScreen *> *)screens
+ {
+     sScreens = [screens copy];
++    sScreensExplicitlySet = screens != nil;
+ }
+ 
+ + (NSScreen *)mainScreen
+--- a/decompiled/src/OpenBackend.h
++++ b/decompiled/src/OpenBackend.h
+@@ -18,3 +18,5 @@
+ BOOL OpenWindowIsOrdered(NSWindow *w);		/* YES when the window is currently ordered in on the server */
+ CGFloat OpenScreenWidth(void);
+ CGFloat OpenScreenHeight(void);
++/* Query the live primary display; returns NO when WindowServer is unavailable. */
++BOOL OpenScreenGetFrame(CGRect *frame);
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -277,6 +277,20 @@
+ }
+ CGFloat OpenScreenWidth(void) { OpenConn(); return sScreenW > 0 ? sScreenW : 1280; }
+ CGFloat OpenScreenHeight(void) { OpenConn(); return sScreenH > 0 ? sScreenH : 800; }
++BOOL OpenScreenGetFrame(CGRect *frame)
++{
++    if (!frame) return NO;
++    ws_conn *conn = OpenConn();
++    int width = 0;
++    int height = 0;
++    if (!conn || ws_conn_screen(conn, &width, &height) || width <= 0 ||
++        height <= 0)
++        return NO;
++    sScreenW = width;
++    sScreenH = height;
++    *frame = CGRectMake(0, 0, width, height);
++    return YES;
++}
+ void OpenWindowEnsure(NSWindow *w) { (void)OpenWinOf(w, YES); }
+ /* SetMenuBars (the transaction of SLSTransactionSetMenuBars, ws_tx_menu_bars): the window is the image of the bar for all four images; brk: where each cell ends */
+ int OpenMenuBarHandOver(NSWindow *w, const int32_t *brk, int n)
