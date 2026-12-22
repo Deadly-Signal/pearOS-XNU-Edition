@@ -135,25 +135,6 @@ jobs:
           ./scripts/build-kexts.sh --force >/tmp/pear-kexts.log 2>&1 || { tail -100 /tmp/pear-kexts.log; exit 1; }
           PEAROS_BUILD_LOG_DIR=/tmp/pearos-userland bash scripts/build-iso-userland.sh
 
-      - name: Upload kernel and graphics build diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xnu-build-logs
-          path: |
-            /tmp/pear-toolchain.log
-            /tmp/pear-fakeroot.log
-            /tmp/pear-xnu.log
-            /tmp/pear-kexts.log
-            /tmp/pearos-userland
-            build/darwin/onyx2d-source/build.log
-            build/darwin/coregraphics-source/build.log
-            build/darwin/.obj/desktop-frameworks/build.log
-            build/darwin/.obj/desktop-dependencies/build.log
-            build/darwin/.obj/desktop-apps/build.log
-          if-no-files-found: ignore
-          retention-days: 14
-
       - name: Build the real loader and package the ISO
         run: |
           set -euo pipefail
