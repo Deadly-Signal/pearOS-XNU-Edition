@@ -117,15 +117,52 @@ _NSAddKeyValueDependency(id object, NSString *key)
 		    triggerChangeNotificationsForDependentKey:dependentKey];
 }
 
+/*
+ * Map between a view and its superview, preserving the independent flipped
+ * coordinate systems AppKit permits at every level of the hierarchy. Frames
+ * are expressed in the parent; bounds are expressed in the child.
+ */
+static CGPoint
+NSViewPointToSuperview(NSView *view, CGPoint point)
+{
+	CGRect frame = view.frame;
+	CGRect bounds = view.bounds;
+	CGFloat xScale = bounds.size.width != 0
+		? frame.size.width / bounds.size.width : 1;
+	CGFloat yScale = bounds.size.height != 0
+		? frame.size.height / bounds.size.height : 1;
+	CGFloat x = point.x - bounds.origin.x;
+	CGFloat y = point.y - bounds.origin.y;
+	BOOL parentFlipped = view.superview ? view.superview.isFlipped : NO;
+	if (view.isFlipped != parentFlipped)
+		y = bounds.size.height - y;
+	return CGPointMake(frame.origin.x + x * xScale,
+	                   frame.origin.y + y * yScale);
+}
+
+static CGPoint
+NSSuperviewPointToView(NSView *view, CGPoint point)
+{
+	CGRect frame = view.frame;
+	CGRect bounds = view.bounds;
+	CGFloat xScale = frame.size.width != 0
+		? bounds.size.width / frame.size.width : 1;
+	CGFloat yScale = frame.size.height != 0
+		? bounds.size.height / frame.size.height : 1;
+	CGFloat x = point.x - frame.origin.x;
+	CGFloat y = point.y - frame.origin.y;
+	BOOL parentFlipped = view.superview ? view.superview.isFlipped : NO;
+	if (view.isFlipped != parentFlipped)
+		y = frame.size.height - y;
+	return CGPointMake(bounds.origin.x + x * xScale,
+	                   bounds.origin.y + y * yScale);
+}
+
 static CGPoint
 NSViewPointToWindow(NSView *view, CGPoint point)
 {
-	for (NSView *current = view; current; current = current.superview) {
-		CGRect frame = current.frame;
-		CGRect bounds = current.bounds;
-		point.x += frame.origin.x - bounds.origin.x;
-		point.y += frame.origin.y - bounds.origin.y;
-	}
+	for (NSView *current = view; current; current = current.superview)
+		point = NSViewPointToSuperview(current, point);
 	return point;
 }
 
@@ -135,12 +172,8 @@ NSWindowPointToView(NSView *view, CGPoint point)
 	NSMutableArray<NSView *> *chain = [NSMutableArray array];
 	for (NSView *current = view; current; current = current.superview)
 		[chain addObject:current];
-	for (NSView *current in [chain reverseObjectEnumerator]) {
-		CGRect frame = current.frame;
-		CGRect bounds = current.bounds;
-		point.x -= frame.origin.x - bounds.origin.x;
-		point.y -= frame.origin.y - bounds.origin.y;
-	}
+	for (NSView *current in [chain reverseObjectEnumerator])
+		point = NSSuperviewPointToView(current, point);
 	return point;
 }
 

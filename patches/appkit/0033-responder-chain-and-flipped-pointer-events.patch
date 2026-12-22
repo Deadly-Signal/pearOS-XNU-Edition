@@ -1,0 +1,63 @@
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -168,2 +168,3 @@
+     [view _setSuperview:self];
++    [view setNextResponder:self];
+     [view _setWindow:_window];
+@@ -182,2 +183,3 @@
+     _superview = nil;
++    [self setNextResponder:nil];
+     [self _setWindow:nil];
+@@ -216,8 +218,15 @@
+ - (CGPoint)_convertPointFromSuperview:(CGPoint)p
+ {
+-    CGPoint q = CGPointMake(p.x - _frame.origin.x, p.y - _frame.origin.y);
+-    q.x += _bounds.origin.x;
+-    q.y += _bounds.origin.y;
+-    return q;
++    CGFloat xScale = _frame.size.width != 0
++        ? _bounds.size.width / _frame.size.width : 1;
++    CGFloat yScale = _frame.size.height != 0
++        ? _bounds.size.height / _frame.size.height : 1;
++    CGFloat x = p.x - _frame.origin.x;
++    CGFloat y = p.y - _frame.origin.y;
++    BOOL parentFlipped = _superview ? [_superview isFlipped] : NO;
++    if ([self isFlipped] != parentFlipped)
++        y = _frame.size.height - y;
++    return CGPointMake(_bounds.origin.x + x * xScale,
++                       _bounds.origin.y + y * yScale);
+ }
+ 
+--- a/decompiled/src/NSWindow.m
++++ b/decompiled/src/NSWindow.m
+@@ -35,6 +35,7 @@
+         _contentView = [[NSView alloc] initWithFrame:CGRectMake(0, 0,
+                                         contentRect.size.width, contentRect.size.height)];
+         [_contentView performSelector:@selector(_setWindow:) withObject:self];
++        [_contentView setNextResponder:self];
+         /* the window is its own first responder until one is set (firstResponder 0x184f3676c) */
+         _firstResponder = self;
+     }
+@@ -60,7 +61,10 @@
+ - (void)setContentView:(NSView *)contentView
+ {
++    if (_contentView != contentView)
++        [_contentView setNextResponder:nil];
+     _contentView = contentView;
+     if ([contentView respondsToSelector:@selector(_setWindow:)]) [contentView performSelector:@selector(_setWindow:) withObject:self];
++    [contentView setNextResponder:self];
+     /* TODO(stage2): swap under the border view and wire the subtree's window
+      * link (NSView _setWindow:) so descendants report this window. */
+ }
+ 
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -450,3 +450,7 @@
+-- (void)mouseDown:(NSEvent *)e { if ([self isEditable]) { [[self window] makeFirstResponder:self]; [self display]; } }
++- (void)mouseDown:(NSEvent *)e
++{
++    if ([self isEditable]) { [[self window] makeFirstResponder:self]; [self display]; }
++    else [[self nextResponder] mouseDown:e];
++}
+ - (void)keyDown:(NSEvent *)e
+ {

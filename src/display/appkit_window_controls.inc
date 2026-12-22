@@ -44,6 +44,9 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
 
 @interface NSWindow (PearFrame)
 - (void)_openSetFrame:(CGRect)frame;
+- (CGSize)minSize;
+- (CGSize)maxSize;
+- (void)pearReplaceFrame:(CGRect)next zoomed:(BOOL)zoomed;
 @end
 
 @implementation NSWindow (PearControls)
@@ -96,22 +99,30 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
     OpenWin *old = OpenWinOf(self, NO);
     if (!old || !old->shown || !([self styleMask] & 8)) return;
     [self pearSyncOrigin];
-    CGRect before = [self _openFrame];
     CGRect next = old->zoomed ? old->normal :
         CGRectMake(0, 0, sScreenW, sScreenH - 30 - old->tb);
+    [self pearReplaceFrame:next zoomed:!old->zoomed];
+}
+- (void)pearReplaceFrame:(CGRect)next zoomed:(BOOL)zoomed
+{
+    OpenWin *old = OpenWinOf(self, NO);
+    CGRect before = [self _openFrame];
     /* ShapeWindow alone cannot resize a client's shared memory mapping.
      * Prepare a replacement backing before retiring the visible window. */
     [self _openSetFrame:next];
     objc_setAssociatedObject(self, kOpenWinKey, nil, OBJC_ASSOCIATION_RETAIN);
     OpenWin *fresh = OpenWinOf(self, YES);
     if (fresh && fresh->cg) {
-        fresh->zoomed = !old->zoomed;
+        fresh->zoomed = zoomed;
         fresh->normal = before;
-        [[self contentView] setFrame:(CGRect){CGPointZero, next.size}];
+        [[self contentView] setFrame:(CGRect){CGPointZero, [self _openFrame].size}];
         id delegate = [self delegate];
         if ([delegate respondsToSelector:@selector(windowDidResize:)])
             [delegate performSelector:@selector(windowDidResize:) withObject:
                 [NSNotification notificationWithName:@"NSWindowDidResizeNotification" object:self]];
+        /* Content bounds changed; anchor toolbar controls to the new top. */
+        extern void PearInstallWindowToolbar(NSWindow *);
+        PearInstallWindowToolbar(self);
         OpenWindowOrderFront(self);
     }
     if (!fresh || !fresh->shown) {
@@ -128,3 +139,36 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
 }
 - (void)zoom:(id)sender { [self performZoom:sender]; }
 @end
+
+/* Keep the grabbed server id alive until button-up. Replacing its shared
+ * surface during tracking would discard queued events addressed to that id. */
+static BOOL PearTrackResize(NSWindow *w, OpenWin *o, const ws_event *e)
+{
+    static ws_wid grab;
+    static CGPoint start;
+    if (!o || !o->tb || !([w styleMask] & 8)) return NO;
+    if (e->type == WS_EV_MOUSE_DOWN) {
+        grab = 0;
+        if (!(e->buttons & 1) || e->x < o->win.px->w - 12 || e->y < o->win.px->h - 12)
+            return NO;
+        [w pearSyncOrigin];
+        grab = e->wid;
+        start = CGPointMake(e->x, e->y);
+        return YES;
+    }
+    if (!grab || grab != e->wid) return NO;
+    if (e->type == WS_EV_MOUSE_MOVE) return YES;
+    if (e->type != WS_EV_MOUSE_UP) return NO;
+    grab = 0;
+    CGRect f = [w _openFrame];
+    CGSize lo = [w minSize], hi = [w maxSize];
+    CGFloat top = CGRectGetMaxY(f);
+    /* Constrain the moving corner, keeping the opposite corner fixed. */
+    CGFloat width = MIN(sScreenW - f.origin.x - 12, MIN(hi.width,
+        MAX(MAX(78, lo.width), f.size.width + e->x - start.x)));
+    CGFloat height = MIN(top, MIN(hi.height - o->tb,
+        MAX(MAX(1, lo.height - o->tb), f.size.height + e->y - start.y)));
+    if (width > 0 && height > 0 && (width != f.size.width || height != f.size.height))
+        [w pearReplaceFrame:CGRectMake(f.origin.x, top - height, width, height) zoomed:NO];
+    return YES;
+}

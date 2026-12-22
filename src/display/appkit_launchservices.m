@@ -216,12 +216,23 @@ static void PearLSHandleReopen(void)
         } @catch (NSException *e) { }
     }
     id delegate = [app delegate];
-    BOOL handled = NO;
+    /* Without a delegate override AppKit performs its default reopen. */
+    BOOL handled = YES;
     if ([delegate respondsToSelector:@selector(applicationShouldHandleReopen:hasVisibleWindows:)]) {
         handled = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(delegate,
             @selector(applicationShouldHandleReopen:hasVisibleWindows:), app, anyVisible);
     }
     if (!handled || anyVisible || anyMini) return;
+    /* Single-window delegates retain their primary window after closing.
+     * Prefer that window over an arbitrary hidden panel or a new document. */
+    if ([delegate respondsToSelector:@selector(window)]) {
+        NSWindow *primary = ((id (*)(id, SEL))objc_msgSend)(delegate, @selector(window));
+        if ([primary isKindOfClass:[NSWindow class]] && ([primary styleMask] & 1)) {
+            [primary makeKeyAndOrderFront:nil];
+            NSLog(@"appkit-ls: reopened primary window %@ visible=%d", [primary title], [primary isVisible]);
+            return;
+        }
+    }
     /* No visible/minimized window: send the usual new-window action. */
     for (NSString *name in @[ @"newDocument:", @"newWindow:", @"newTerminalWindow:", @"newBrowserWindow:" ]) {
         if ([app sendAction:NSSelectorFromString(name) to:nil from:nil]) break;

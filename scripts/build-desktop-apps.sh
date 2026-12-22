@@ -240,6 +240,8 @@ compile_finder() {
     # compatibility declarations without redefining SDK-provided option types.
     patch --silent --forward --fuzz=0 -p2 -d "$src" \
         < "$ROOT/patches/pearOS-apps/0052-finder-use-sdk-bookmark-options.patch"
+    patch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0059-finder-recents-empty-state.patch"
     cp "$src/main.m" "$patched_main"
     patch --silent --forward -p1 -d "$OBJ/finder" \
         < "$ROOT/patches/pearOS-apps/0010-finder-log-desktop-ready.patch"

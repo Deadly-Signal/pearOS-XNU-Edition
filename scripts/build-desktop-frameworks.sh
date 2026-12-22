@@ -100,6 +100,7 @@ for required in "$APPKIT_SRC/NSApplication.m" "$QUARTZCORE_SRC/src/CALayer.m" \
     "$PD_TEXTKIT_SRC/NSTypesetter.h" \
     "$PD_TEXTKIT_SRC/NSTextStorage.m" \
     "$PD_TEXTKIT_SRC/NSTextStorage_concrete.m" \
+    "$PD_APPKIT_SRC/NSMutableAttributedString.m" \
     "$PD_TEXTKIT_SRC/NSTypesetter.m" \
     "$PD_TEXTKIT_SRC/NSTypesetter_concrete.m" \
     "$PD_TEXTKIT_SRC/NSBidiHelper.m" \
@@ -184,6 +185,28 @@ patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0030-nssplitview-controller-layout.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0031-nsscreen-live-windowserver-bounds.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0032-open-window-display-serialization.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0033-responder-chain-and-flipped-pointer-events.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0034-modal-window-restores-key-window.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0035-right-click-context-menus.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0036-view-coordinate-conversion-and-application-key-events.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0037-textkit1-hit-testing.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0038-table-view-based-rows.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0039-clamp-window-frames-to-display.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0040-refresh-menubar-on-key-window.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0041-hidden-view-subtrees.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0042-corner-resize.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the
@@ -419,6 +442,9 @@ compile_appkit() {
     local textkit_source textkit_name
     local -a textkit_sources=(
         "$PD_APPKIT_SRC/NSGlyphGenerator.m"
+        # TextStorage calls this AppKit category during editing; keep the
+        # upstream font/paragraph attribute normalization available to TextEdit.
+        "$PD_APPKIT_SRC/NSMutableAttributedString.m"
         "$ROOT/src/display/appkit_textkit_attributes.m"
         "$ROOT/src/display/appkit_textkit_font.m"
         "$TEXTKIT_SOURCE/NSLayoutManager.m"
@@ -474,7 +500,8 @@ compile_appkit() {
         -c "$ROOT/src/display/appkit_terminal_compat.m" \
         -o "$OBJ/appkit/appkit-terminal-compat.o" >>"$LOG" 2>&1
     local appkit_extra=()
-    for extra in appkit_window_api appkit_launchservices; do
+    for extra in appkit_window_api appkit_launchservices \
+        appkit_outline_compat appkit_toolbar_compat appkit_filehandle_compat; do
         if [ -f "$ROOT/src/display/$extra.m" ]; then
             echo "==> AppKit compatibility $extra.m"
             "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \

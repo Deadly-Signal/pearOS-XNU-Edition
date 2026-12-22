@@ -1,0 +1,24 @@
+--- a/decompiled/src/OpenText.m
++++ b/decompiled/src/OpenText.m
+@@ -184,3 +184,7 @@
+-    NSUInteger gi = ((NSUInteger(*)(id, SEL, NSUInteger))objc_msgSend)(o->lm, SEL_("glyphIndexForCharacterAtIndex:"), ci < len ? ci : len - 1);
++    NSUInteger characterIndex = ci < len ? ci : len - 1;
++    NSRange glyphs = ((NSRange(*)(id, SEL, NSRange, NSRange *))objc_msgSend)(
++        o->lm, SEL_("glyphRangeForCharacterRange:actualCharacterRange:"),
++        NSMakeRange(characterIndex, 1), NULL);
++    NSUInteger gi = glyphs.location;
+     NSRange eff;
+     CGRect lf = ((RectFn)objc_msgSend_stret)(o->lm, SEL_("lineFragmentRectForGlyphAtIndex:effectiveRange:"), gi, &eff);
+@@ -196,7 +200,11 @@
+ - (NSUInteger)_openIndexAt:(CGPoint)p
+ {
+     OpenTV *o = TV(self); CGFloat frac = 0;
+     if (o->tlm) return TK2Index(o, CGPointMake(p.x, p.y));
+     CGPoint q = CGPointMake(p.x - kInsetX, p.y - kInsetY);
+-    return ((NSUInteger(*)(id, SEL, CGPoint, id, CGFloat *))objc_msgSend)(o->lm, SEL_("characterIndexForPoint:inTextContainer:fractionOfDistanceBetweenInsertionPoints:"), q, o->tc, &frac);
++    NSUInteger glyph = ((NSUInteger(*)(id, SEL, CGPoint, id, CGFloat *))objc_msgSend)(
++        o->lm, SEL_("glyphIndexForPoint:inTextContainer:fractionOfDistanceThroughGlyph:"),
++        q, o->tc, &frac);
++    return ((NSUInteger(*)(id, SEL, NSUInteger))objc_msgSend)(
++        o->lm, SEL_("characterIndexForGlyphAtIndex:"), glyph);
+ }

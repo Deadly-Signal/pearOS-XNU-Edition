@@ -1,0 +1,31 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -75,7 +75,24 @@ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+     CGRect f = [w _openFrame];
+     int tb = (([w styleMask] & 1) ? OPEN_TITLEBAR : 0);
+-    int top = sScreenH - (int)(f.origin.y + f.size.height) - tb;
+-    if (tb && (top < 28 || top > sScreenH - 60)) top = 60 + (int)([[sWindows keyEnumerator] allObjects].count % 8) * 24;		/* a window from a nib may carry a position of another screen: keep it visible */
+-    if (tb && (f.origin.x < 0 || f.origin.x > 1000)) f.origin.x = 120 + top;
++    int top = sScreenH - (int)(f.origin.y + f.size.height) - tb;
++    /*
++     * Clamp only titled app windows. Borderless menu and popup windows use
++     * intentional off-screen/source geometry for the WindowServer menu-bar
++     * protocol, so changing their coordinates would break menu placement.
++     */
++    if (tb) {
++        CGFloat screenW = OpenScreenWidth();
++        CGFloat screenH = OpenScreenHeight();
++        f.size.width = MIN(f.size.width, MAX(1, screenW - 24));
++        f.size.height = MIN(f.size.height, MAX(1, screenH - 54 - tb));
++        f.origin.x = MIN(MAX(f.origin.x, 12), MAX(12, screenW - f.size.width - 12));
++        top = (int)(screenH - (f.origin.y + f.size.height) - tb);
++        int maxTop = MAX(30, (int)screenH - (int)f.size.height - tb);
++        if (top < 30 || top > maxTop)
++            top = MIN(MAX(60 + (int)([[sWindows keyEnumerator] allObjects].count % 8) * 24, 30), maxTop);
++        f.origin.y = screenH - top - f.size.height - tb;
++        ((void (*)(id, SEL, CGRect))objc_msgSend)(w, sel_registerName("_openSetFrame:"), f);
++        [[w contentView] setFrame:CGRectMake(0, 0, f.size.width, f.size.height)];
++    }
+     o = [OpenWin new]; o->pressed = -1;
+     o->tb = tb;

@@ -1,0 +1,132 @@
+--- a/decompiled/src/NSView.h
++++ b/decompiled/src/NSView.h
+@@ -45,8 +45,11 @@
+ - (void)addSubview:(NSView *)view;
+ - (void)removeFromSuperview;
+ - (BOOL)isDescendantOf:(NSView *)view;
+ 
+ - (nullable NSView *)hitTest:(CGPoint)point;
++/* Convert between a view's coordinates and the window base coordinates. */
++- (CGPoint)convertPoint:(CGPoint)point fromView:(nullable NSView *)view;
++- (CGPoint)convertPoint:(CGPoint)point toView:(nullable NSView *)view;
+ 
+ - (void)viewWillMoveToWindow:(nullable NSWindow *)newWindow;
+ - (void)viewDidMoveToWindow;
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -187,6 +187,54 @@
+     if (CGRectContainsPoint(_bounds, local))
+         return self;
+     return nil;
+ }
+ 
++/* Convert local points through each view's frame/bounds mapping. This is
++ * shared by controls so flipped and scrolled views use the same geometry as
++ * hit testing instead of approximating conversion by subtracting origins. */
++static CGPoint NSViewPointToSuperview(NSView *view, CGPoint point)
++{
++    CGRect frame = [view frame];
++    CGRect bounds = [view bounds];
++    CGFloat xScale = bounds.size.width != 0
++        ? frame.size.width / bounds.size.width : 1;
++    CGFloat yScale = bounds.size.height != 0
++        ? frame.size.height / bounds.size.height : 1;
++    CGFloat x = (point.x - bounds.origin.x) * xScale;
++    CGFloat y = (point.y - bounds.origin.y) * yScale;
++    NSView *superview = [view superview];
++    BOOL parentFlipped = superview ? [superview isFlipped] : NO;
++    if ([view isFlipped] != parentFlipped)
++        y = frame.size.height - y;
++    return CGPointMake(frame.origin.x + x, frame.origin.y + y);
++}
++
++static CGPoint NSViewPointToWindow(NSView *view, CGPoint point)
++{
++    for (NSView *current = view; current; current = [current superview])
++        point = NSViewPointToSuperview(current, point);
++    return point;
++}
++
++- (CGPoint)convertPoint:(CGPoint)point fromView:(NSView *)view
++{
++    if (view == self)
++        return point;
++    if (view)
++        point = NSViewPointToWindow(view, point);
++
++    NSMutableArray<NSView *> *chain = [NSMutableArray array];
++    for (NSView *current = self; current; current = [current superview])
++        [chain addObject:current];
++    for (NSView *current in [chain reverseObjectEnumerator])
++        point = [current _convertPointFromSuperview:point];
++    return point;
++}
++
++- (CGPoint)convertPoint:(CGPoint)point toView:(NSView *)view
++{
++    CGPoint windowPoint = NSViewPointToWindow(self, point);
++    return view ? [view convertPoint:windowPoint fromView:nil] : windowPoint;
++}
++
+ #pragma mark - Window move hooks (evidence: viewDidMoveToWindow 0x184f117d4 empty)
+--- a/decompiled/src/NSApplication.h
++++ b/decompiled/src/NSApplication.h
+@@ -10,6 +10,6 @@
+  */
+ #import "NSResponder.h"
+ 
+-@class NSMenu, NSWindow;
++@class NSMenu, NSWindow, NSEvent;
+ 
+ NS_ASSUME_NONNULL_BEGIN
+@@ -23,6 +23,7 @@
+ @property (readonly, copy) NSArray<NSWindow *> *windows;
+ 
+ - (BOOL)sendAction:(SEL)action to:(nullable id)target from:(nullable id)sender;
+ - (nullable id)targetForAction:(SEL)action to:(nullable id)target from:(nullable id)sender;
++- (void)sendEvent:(NSEvent *)event;
+ 
+ - (void)run;
+ @end
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -490,6 +490,4 @@
+         NSEvent *ev = [NSEvent keyEventWithType:e->type == WS_EV_KEY_DOWN ? NSEventTypeKeyDown : NSEventTypeKeyUp location:CGPointZero modifierFlags:fl timestamp:t windowNumber:e->wid context:nil characters:OpenKeyChars((unsigned short)e->key, (fl & NSEventModifierFlagShift) != 0) charactersIgnoringModifiers:OpenKeyChars((unsigned short)e->key, NO) isARepeat:NO keyCode:(unsigned short)e->key];
+         if (e->type == WS_EV_KEY_DOWN && (fl & 0x100000) && OpenMenuKeyEquivalent(e->key, (fl & NSEventModifierFlagShift) != 0)) break;
+-        NSResponder *r = [w firstResponder];
+-        if (!r || r == (NSResponder *)w) r = cv;			/* no first responder set: the content view takes the keys */
+-        if (e->type == WS_EV_KEY_DOWN) [r keyDown:ev]; else [r keyUp:ev];
++        [NSApp sendEvent:ev];
+         break; }
+@@ -830,10 +828,8 @@
+ - (void)mouseUp:(NSEvent *)e
+ {
+     objc_setAssociatedObject(self, kOpenPressed, @NO, OBJC_ASSOCIATION_RETAIN);
+     if ([self respondsToSelector:@selector(_openKind)] && (NSInteger)[self performSelector:@selector(_openKind)]) [self setState:[self state] ? 0 : 1];
+-    CGPoint p = [e locationInWindow];
+-    for (NSView *v = self; v && v != [[self window] contentView]; v = [v superview]) { p.x -= [v frame].origin.x; p.y -= [v frame].origin.y; }
+-    if ([self window]) { CGRect cf = [[[self window] contentView] frame]; p.x -= cf.origin.x; p.y -= cf.origin.y; }
++    CGPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
+     [self display];
+     if (CGRectContainsPoint([self bounds], p) && [self action]) [[self target] performSelector:[self action] withObject:self];
+ }
+@@ -973,3 +971,19 @@
+ @implementation NSApplication (OpenEvent)
+ - (NSEvent *)currentEvent { return nil; }
++/* Deliver backend key events through NSApplication just like other AppKit
++ * event sources. Subclasses can handle keys before falling back here. */
++- (void)sendEvent:(NSEvent *)event
++{
++    NSWindow *window = [sWindows objectForKey:@([event windowNumber])];
++    if (!window)
++        return;
++    NSResponder *responder = [window firstResponder];
++    NSView *contentView = [window contentView];
++    if (!responder || responder == (NSResponder *)window)
++        responder = contentView;
++    if ([event type] == NSEventTypeKeyDown)
++        [responder keyDown:event];
++    else if ([event type] == NSEventTypeKeyUp)
++        [responder keyUp:event];
++}
+ @end

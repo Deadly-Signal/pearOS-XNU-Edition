@@ -1,0 +1,97 @@
+--- a/console/src/main.m
++++ b/console/src/main.m
+@@ -8,2 +8,5 @@
+ #import "MenuSpecData.h"
++#include <libproc.h>
++#include <errno.h>
++#include <sys/sysctl.h>
+ 
+@@ -18,2 +21,3 @@
+ @property (strong) NSWindow *window; @property (strong) NSSplitViewController *split; @property (strong) NSTableView *side, *table; @property (strong) NSSearchField *search;
++@property (strong) NSData *kernelSnapshot;
+ @property (strong) NSMutableArray<CMessage *> *all; @property (strong) NSArray<CMessage *> *shown; @property (strong) NSTask *task; @property (strong) NSMutableData *buf; @property (strong) NSMutableArray<CMessage *> *pendingMsgs;
+@@ -60,2 +64,5 @@
+ 	self.infoMeta = [self label: @"Subsystem: --   Category: --" size: 11 weight: NSFontWeightRegular color: NSColor.secondaryLabelColor]; self.infoMeta.frame = NSMakeRect(20, 56, 780, 16); self.infoMeta.autoresizingMask = NSViewWidthSizable; [ip addSubview: self.infoMeta];
++	/* Give both panes a non-overlapping initial frame before split layout. */
++	tableWrap.frame = NSMakeRect(0, 120, 820, 292);
++	tableWrap.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+ 	[vs addSubview: tableWrap]; [vs addSubview: ip]; self.infoPane.frame = NSMakeRect(0, 0, 820, 120); vs.delegate = self;
+@@ -71,3 +78,4 @@
+ 	[self.side selectRowIndexes: [NSIndexSet indexSetWithIndex: 1] byExtendingSelection: NO]; self.sideSel = 1; [self refreshView];
+-	self.flush = [NSTimer scheduledTimerWithTimeInterval: 0.25 target: self selector: @selector(flushPending) userInfo: nil repeats: YES];
++	if (![self hasLogTool]) [self refreshKernelLog];
++	self.flush = [NSTimer scheduledTimerWithTimeInterval: 0.25 target: self selector: @selector(pollStream:) userInfo: nil repeats: YES];
+ 	[w makeKeyAndOrderFront: nil];
+@@ -95,2 +103,28 @@
+ #pragma mark source
++/* Read the same circular history as dmesg without consuming /dev/klog.
++ * Replace the snapshot on wrap, and avoid rebuilding rows on idle ticks. */
++- (void)refreshKernelLog {
++	int size = 0;
++	size_t len = sizeof(size);
++	if (sysctlbyname("kern.msgbuf", &size, &len, NULL, 0) || size <= 0) {
++		NSLog(@"console: kern.msgbuf unavailable errno=%d", errno);
++		return;
++	}
++	NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)size + 2];
++	int count = proc_kmsgbuf(data.mutableBytes, (uint32_t)data.length);
++	if (count <= 0) { NSLog(@"console: proc_kmsgbuf failed errno=%d", errno); return; }
++	[data setLength:count - 1]; // XNU includes its terminating NUL.
++	if ([data isEqualToData:self.kernelSnapshot]) return;
++	self.kernelSnapshot = data;
++	[self.all removeAllObjects];
++	[self.pendingMsgs removeAllObjects];
++	[self.buf setLength:0];
++	[self consume:data ndjson:NO];
++	[self flushPending];
++	NSLog(@"console: kernel bytes=%d rows=%lu shown=%lu table=%@", count, (unsigned long)self.all.count, (unsigned long)self.shown.count, NSStringFromRect(self.table.frame));
++}
++- (void)pollStream:(NSTimer *)timer {
++	if (self.streaming && !self.task) [self refreshKernelLog];
++	else [self flushPending];
++}
+ - (BOOL)hasLogTool { return [NSFileManager.defaultManager isExecutableFileAtPath: @"/usr/bin/log"]; }
+@@ -99,3 +133,3 @@
+ 	if ([self hasLogTool]) { t.executableURL = [NSURL fileURLWithPath: @"/usr/bin/log"]; NSMutableArray *a = [@[ @"stream", @"--style", @"ndjson" ] mutableCopy]; if (self.includeInfo) [a addObject: @"--info"]; if (self.includeDebug) [a addObject: @"--debug"]; t.arguments = a; }
+-	else { t.executableURL = [NSURL fileURLWithPath: @"/usr/bin/tail"]; t.arguments = @[ @"-n", @"200", @"-F", @"/var/log/messages" ]; }
++	else { self.streaming = YES; [self refreshKernelLog]; [self updatePlay]; [self refreshView]; return; }
+ 	NSPipe *p = [NSPipe pipe]; t.standardOutput = p; t.standardError = NSFileHandle.fileHandleWithNullDevice; __weak CAppDelegate *ws = self; BOOL nd = [self hasLogTool];
+@@ -106,4 +140,12 @@
+ - (void)consume: (NSData *)d ndjson: (BOOL)nd {
+-	[self.buf appendData: d]; for (;;) { NSRange r = [self.buf rangeOfData: [NSData dataWithBytes: "\n" length: 1] options: 0 range: NSMakeRange(0, self.buf.length)]; if (r.location == NSNotFound) break;
+-		NSString *line = [[NSString alloc] initWithData: [self.buf subdataWithRange: NSMakeRange(0, r.location)] encoding: NSUTF8StringEncoding]; [self.buf replaceBytesInRange: NSMakeRange(0, r.location + 1) withBytes: NULL length: 0];
++	/* Keep only the unfinished line between pipe reads. */
++	const char *bytes = d.bytes;
++	for (NSUInteger pos = 0; pos < d.length;) {
++		NSUInteger next = pos;
++		while (next < d.length && bytes[next] != '\n') next++;
++		[self.buf appendBytes:bytes + pos length:next - pos];
++		if (next == d.length) break;
++		pos = next + 1;
++		NSString *line = [[NSString alloc] initWithData:self.buf encoding:NSUTF8StringEncoding];
++		[self.buf setLength:0];
+ 		CMessage *m = line.length ? (nd ? [self parseJSON: line] : [self parseSyslog: line]) : nil; if (m) [self.pendingMsgs addObject: m]; }
+@@ -116,3 +158,10 @@
+ - (CMessage *)parseSyslog: (NSString *)line {
+-	CMessage *m = [CMessage new]; m.raw = line; m.type = @"Default"; m.text = line; m.process = @"";
++	CMessage *m = [CMessage new]; m.raw = line; m.type = @"Default"; m.text = line; m.process = @"kernel"; m.time = @"";
++	if (self.kernelSnapshot) {
++		NSRange sep = [line rangeOfString:@"]: "];
++		if ([line hasPrefix:@"["] && sep.location != NSNotFound && sep.location > 1) {
++			m.time = [line substringWithRange:NSMakeRange(1, sep.location - 1)];
++			m.text = [line substringFromIndex:NSMaxRange(sep)];
++		}
++	} else
+ 	if (line.length > 16) { m.time = [line substringWithRange: NSMakeRange(7, 8)]; m.date = [line substringToIndex: 15]; NSString *rest = [line substringFromIndex: 16]; NSRange sp = [rest rangeOfString: @" "]; if (sp.location != NSNotFound) { rest = [rest substringFromIndex: sp.location + 1]; NSRange c = [rest rangeOfString: @": "]; if (c.location != NSNotFound) { NSString *who = [rest substringToIndex: c.location]; m.text = [rest substringFromIndex: c.location + 2]; NSRange b = [who rangeOfString: @"["]; if (b.location != NSNotFound) { m.pid = [[who substringFromIndex: b.location + 1] intValue]; who = [who substringToIndex: b.location]; } m.process = who; } else m.text = rest; } }
+@@ -128,2 +177,4 @@
+ 	self.shown = r; [self.table reloadData]; [self refreshView];
++	[self.table setNeedsDisplay:YES];
++	NSLog(@"console: errorsOnly=%d visible=%lu", self.errorsOnly, (unsigned long)r.count);
+ }
+@@ -167,3 +218,5 @@
+ - (void)clear: (id)s { [self.all removeAllObjects]; [self.pendingMsgs removeAllObjects]; [self refilter]; }
+-- (void)reload: (id)s { [self clear: s]; if (!self.streaming && [self hasLogTool]) { NSTask *t = [NSTask new]; t.executableURL = [NSURL fileURLWithPath: @"/usr/bin/log"]; t.arguments = @[ @"show", @"--style", @"ndjson", @"--last", @"1m" ]; NSPipe *p = [NSPipe pipe]; t.standardOutput = p; t.standardError = NSFileHandle.fileHandleWithNullDevice; if ([t launchAndReturnError: nil]) { NSData *d = [p.fileHandleForReading readDataToEndOfFile]; [self.buf setLength: 0]; [self consume: d ndjson: YES]; [self flushPending]; } } }
++- (void)reload: (id)s {
++	if (![self hasLogTool]) { self.kernelSnapshot = nil; [self refreshKernelLog]; return; }
++	[self clear: s]; if (!self.streaming) { NSTask *t = [NSTask new]; t.executableURL = [NSURL fileURLWithPath: @"/usr/bin/log"]; t.arguments = @[ @"show", @"--style", @"ndjson", @"--last", @"1m" ]; NSPipe *p = [NSPipe pipe]; t.standardOutput = p; t.standardError = NSFileHandle.fileHandleWithNullDevice; if ([t launchAndReturnError: nil]) { NSData *d = [p.fileHandleForReading readDataToEndOfFile]; [self.buf setLength: 0]; [self consume: d ndjson: YES]; [self flushPending]; } } }
+ - (void)toggleNow: (id)s { self.nowMode = !self.nowMode; if (self.nowMode && self.shown.count) [self.table scrollRowToVisible: self.shown.count - 1]; }

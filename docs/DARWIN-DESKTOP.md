@@ -54,6 +54,39 @@ The `NSWindow.contentViewController` compatibility setter loads a controller's
 view when it is installed and preserves the window's existing content size;
 otherwise a newly created, lazy controller can leave the window's placeholder
 view on screen. This path is covered by the Finder and Console startup checks.
+The shared AppKit compatibility layer also supplies the open outline-view
+data-source/expansion/selection path and lays out view-based outline cells;
+the window API installs delegate-built toolbar items into a toolbar host over
+full-size content, with item actions routed back through their targets. These
+common APIs let Finder's sidebar and browser controls render without Finder-
+specific code in the window server. Shared image-view drawing uses the image
+cell's scaling/alignment settings, and outline hit-testing converts through
+scroll-view bounds so sidebar selection remains correct after scrolling. Finder
+also gives an empty Recents view an explicit message rather than leaving the
+main browser pane indistinguishable from a failed draw. AppKit now links nested
+views into the responder chain, forwards clicks from non-editable labels to
+their parent controls, and converts between flipped and unflipped view
+coordinates. The open backend serializes redraws per window because each window
+shares one bitmap graphics context. A fresh QEMU ISO verified visible Recents
+controls and empty state, sidebar navigation into populated folders, and Dock
+reactivation without the earlier concurrent-draw crash.
+Modal menu cleanup restores the previously key visible window before dispatching
+an untargeted menu action. A fresh 1024×768 QEMU run verified Finder's
+Window → Zoom transition to display bounds and restoration to its original frame.
+The backend also preserves right-button mouse events and presents a view's
+`menuForEvent:` result through the same AppKit popup path; QEMU verified the
+Finder desktop context menu appears at the pointer.
+The shared flipped-coordinate conversion also keeps Finder's drag-selection
+marquee aligned with the absolute pointer from press through release.
+Controls use that same view/window point conversion for mouse-up hit checks,
+and backend key events pass through `NSApplication -sendEvent:` before
+responder delivery. A fresh ISO verified Calculator's `2` button and keyboard
+digit entry update its display.
+Console uses XNU's `proc_kmsgbuf` history when the unified log tool is absent.
+Start polls for changed snapshots without consuming the legacy log device.
+Dock activation restores a retained primary window when no window is visible
+and the delegate permits default reopening. Lower-right resize drags commit
+on release so the original WindowServer ID receives the entire gesture.
 When building CoreGraphics from source, `build-onyx2d.sh` pairs it with
 PureDarwin's current `O2Font` interface and FreeType implementation in a
 private generated source tree; the software-renderer overlay removes only the

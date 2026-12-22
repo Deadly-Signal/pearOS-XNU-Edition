@@ -1,0 +1,203 @@
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -12,3 +12,6 @@
+ #import "NSTableView.h"
+ #import "NSTableColumn.h"
++#import "NSTableCellView.h"
++#import "NSTableHeaderCell.h"
++#import "NSTextField.h"
+ #import "NSButton.h"
+@@ -23,5 +26,6 @@
+ @protocol OpenTableDS <NSObject>
+ @optional
+ - (NSInteger)numberOfRowsInTableView:(NSTableView *)t;
+ - (id)tableView:(NSTableView *)t objectValueForTableColumn:(NSTableColumn *)c row:(NSInteger)r;
++- (NSView *)tableView:(NSTableView *)t viewForTableColumn:(NSTableColumn *)c row:(NSInteger)r;
+ @end
+@@ -105,3 +105,28 @@
+ /* ---- table: the rows of the data source, one line per row, the columns side by side ---- */
+-static char kTDS, kTDG, kTSel;
++static char kTDS, kTDG, kTSel, kTReuse, kTSort;
++static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
++
++@interface NSView (OpenTableCellIdentifier)
++- (nullable NSString *)identifier;
++- (void)setIdentifier:(nullable NSString *)identifier;
++@end
++
++@interface NSTableView (OpenViewBasedTable)
++- (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
++- (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight;
++- (void)_openHandleMouseDown:(NSEvent *)event;
++- (CGFloat)_openRowHeight;
++- (NSView *)makeViewWithIdentifier:(NSString *)identifier owner:(id)owner;
++- (NSInteger)numberOfRows;
++- (NSArray<NSSortDescriptor *> *)sortDescriptors;
++- (void)setSortDescriptors:(NSArray<NSSortDescriptor *> *)descriptors;
++- (void)reloadData;
++@end
++
++@interface NSTableColumn (OpenControlsTableColumn)
++- (NSTableHeaderCell *)headerCell;
++- (NSSortDescriptor *)sortDescriptorPrototype;
++- (void)setSortDescriptorPrototype:(NSSortDescriptor *)descriptor;
++@end
++
+ @implementation NSTableView (OpenControls)
+@@ -114,17 +143,18 @@
+ - (void)drawRect:(CGRect)dirty
+ {
+     CGContextRef cg = CG(); if (!cg) return;
+     id<OpenTableDS> ds = [self dataSource]; CGRect b = [self bounds]; CGFloat rh = [self _openRowHeight];
+     NSInteger n = [ds respondsToSelector:@selector(numberOfRowsInTableView:)] ? [ds numberOfRowsInTableView:self] : 0;
++    [self _openDrawHeaderInContext:cg bounds:b rowHeight:rh];
+     for (NSInteger r = 0; r < n; r++) {
+-        CGFloat y = b.size.height - (r + 1) * rh;
++        CGFloat y = b.size.height - (r + 2) * rh;
+         CGContextSetRGBFillColor(cg, r == [self selectedRow] ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);
+         CGContextFillRect(cg, CGRectMake(0, y, b.size.width, rh));
+         CGFloat x = 6;
+         for (NSTableColumn *c in [self tableColumns]) {
+-            id v = [ds respondsToSelector:@selector(tableView:objectValueForTableColumn:row:)] ? [ds tableView:self objectValueForTableColumn:c row:r] : nil;
+-            if (v) Text([v description], CGPointMake(x, y + rh / 2), 13, 0.85);
++            NSString *value = [self _openTextForTableColumn:c row:r];
++            if (value.length) Text(value, CGPointMake(x, y + rh / 2), 13, 0.85);
+             x += [c width];
+         }
+     }
+ }
+@@ -131,7 +161,131 @@
+ - (void)mouseDown:(NSEvent *)e
+ {
+-    CGPoint p = [e locationInWindow]; for (NSView *v = self; v && v != [[self window] contentView]; v = [v superview]) p.y -= [v frame].origin.y;
+-    NSInteger r = (NSInteger)((p.y > 0 ? ([self bounds].size.height - p.y) : 0) / [self _openRowHeight]);
+-    PUT(self, kTSel, @(r)); [self display];
++    [self _openHandleMouseDown:e];
+ }
+ @end
++@implementation NSView (OpenTableCellIdentifier)
++- (NSString *)identifier { return STORE(self, kVIdentifier); }
++- (void)setIdentifier:(NSString *)identifier
++{
++    if (identifier) PUT(self, kVIdentifier, [identifier copy]);
++    else objc_setAssociatedObject(self, &kVIdentifier, nil, OBJC_ASSOCIATION_RETAIN);
++}
++@end
++
++@implementation NSTableColumn (OpenControlsTableColumn)
++- (NSTableHeaderCell *)headerCell
++{
++    NSTableHeaderCell *cell = STORE(self, kColumnHeaderCell);
++    if (!cell) {
++        cell = [[NSTableHeaderCell alloc] initTextCell:self.title ?: @""];
++        PUT(self, kColumnHeaderCell, cell);
++    }
++    cell.stringValue = self.title ?: @"";
++    return cell;
++}
++- (NSSortDescriptor *)sortDescriptorPrototype { return STORE(self, kColumnSortDescriptor); }
++- (void)setSortDescriptorPrototype:(NSSortDescriptor *)descriptor
++{
++    if (descriptor) PUT(self, kColumnSortDescriptor, descriptor);
++    else objc_setAssociatedObject(self, &kColumnSortDescriptor, nil, OBJC_ASSOCIATION_RETAIN);
++}
++@end
++
++@implementation NSTableView (OpenViewBasedTable)
++- (NSView *)makeViewWithIdentifier:(NSString *)identifier owner:(id)owner
++{
++    (void)owner;
++    return [STORE(self, kTReuse) objectForKey:identifier];
++}
++- (NSInteger)numberOfRows
++{
++    id<OpenTableDS> source = [self dataSource];
++    return [source respondsToSelector:@selector(numberOfRowsInTableView:)] ?
++        [source numberOfRowsInTableView:self] : 0;
++}
++- (NSArray<NSSortDescriptor *> *)sortDescriptors
++{
++    return STORE(self, kTSort) ?: @[];
++}
++- (void)setSortDescriptors:(NSArray<NSSortDescriptor *> *)descriptors
++{
++    if (descriptors) PUT(self, kTSort, [descriptors copy]);
++    else objc_setAssociatedObject(self, &kTSort, nil, OBJC_ASSOCIATION_RETAIN);
++}
++- (void)reloadData { [self display]; }
++- (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row
++{
++    id<OpenTableDS> source = [self dataSource];
++    SEL viewSelector = @selector(tableView:viewForTableColumn:row:);
++    if ([source respondsToSelector:viewSelector]) {
++        NSView *view = [source tableView:self viewForTableColumn:column row:row];
++        if (view) {
++            NSMutableDictionary *reuse = STORE(self, kTReuse);
++            if (!reuse) {
++                reuse = [NSMutableDictionary dictionary];
++                PUT(self, kTReuse, reuse);
++            }
++            if (column.identifier) reuse[column.identifier] = view;
++            if ([view isKindOfClass:[NSTableCellView class]]) {
++                NSTextField *field = [(NSTableCellView *)view textField];
++                if (field) return field.stringValue;
++            }
++        }
++    }
++    if ([source respondsToSelector:@selector(tableView:objectValueForTableColumn:row:)])
++        return [[source tableView:self objectValueForTableColumn:column row:row] description];
++    return nil;
++}
++- (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight
++{
++    CGFloat y = bounds.size.height - rowHeight;
++    CGContextSetRGBFillColor(cg, 32 / 255.0, 33 / 255.0, 35 / 255.0, 1);
++    CGContextFillRect(cg, CGRectMake(0, y, bounds.size.width, rowHeight));
++    CGFloat x = 6;
++    for (NSTableColumn *column in [self tableColumns]) {
++        if (column.title.length)
++            Text(column.title, CGPointMake(x, y + rowHeight / 2), 11, 0.8);
++        x += column.width;
++    }
++}
++- (void)_openHandleMouseDown:(NSEvent *)event
++{
++    CGPoint point = [event locationInWindow];
++    for (NSView *view = self; view && view != [[self window] contentView]; view = [view superview]) {
++        point.x -= [view frame].origin.x;
++        point.y -= [view frame].origin.y;
++    }
++    CGFloat fromTop = [self bounds].size.height - point.y;
++    CGFloat rowHeight = [self _openRowHeight];
++    if (fromTop < rowHeight) {
++        CGFloat x = 0;
++        for (NSTableColumn *column in [self tableColumns]) {
++            if (point.x >= x && point.x < x + column.width) {
++                NSSortDescriptor *prototype = column.sortDescriptorPrototype;
++                if (prototype) {
++                    NSArray *old = self.sortDescriptors;
++                    BOOL ascending = prototype.ascending;
++                    NSSortDescriptor *current = old.firstObject;
++                    if (current && [current.key isEqual:prototype.key])
++                        ascending = !current.ascending;
++                    [self setSortDescriptors:@[
++                        [NSSortDescriptor sortDescriptorWithKey:prototype.key ascending:ascending]
++                    ]];
++                    id delegate = [self delegate];
++                    SEL changed = sel_registerName("tableView:sortDescriptorsDidChange:");
++                    if ([delegate respondsToSelector:changed])
++                        [delegate performSelector:changed withObject:old];
++                }
++                return;
++            }
++            x += column.width;
++        }
++        return;
++    }
++    NSInteger row = (NSInteger)((fromTop - rowHeight) / rowHeight);
++    if (row >= 0 && row < [self numberOfRows]) {
++        PUT(self, kTSel, @(row));
++        [self display];
++    }
++}
++@end

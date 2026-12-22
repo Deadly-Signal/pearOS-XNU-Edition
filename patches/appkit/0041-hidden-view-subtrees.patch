@@ -1,0 +1,33 @@
+--- a/decompiled/src/NSView.h
++++ b/decompiled/src/NSView.h
+@@ -100,2 +100,4 @@
+ - (nullable NSView *)hitTest:(CGPoint)point;
++/* Implemented by the window compatibility layer. */
++- (BOOL)isHidden;
+ /* Convert between a view's coordinates and the window base coordinates. */
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -174,3 +174,4 @@
+ - (NSView *)hitTest:(CGPoint)point
+ {
++    if ([self isHidden]) return nil;
+     /* point arrives in the superview's coordinate space */
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -67,3 +67,5 @@
+ static void OpenDrawView(NSView *v, CGContextRef cg)
+ {
++    /* Skip the entire hidden subtree, including opaque document views. */
++    if ([v isHidden]) return;
+     if ([v isKindOfClass:NSClassFromString(@"NSClipView")]) for (NSView *d in [v subviews]) if ([d frame].size.width <= 0 || [d frame].size.height <= 0) [d setFrame:[v bounds]];		/* a document view without a size takes the one of its clip view (as the scroll view does) */
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -250,4 +250,8 @@
+     [self _openDrawHeaderInContext:cg bounds:b rowHeight:rh];
++    /* Avoid constructing view-based cells outside the invalidated rows. */
+     for (NSInteger r = 0; r < n; r++) {
+         CGFloat y = b.size.height - (r + 2) * rh;
++        if (y + rh <= CGRectGetMinY(dirty)) break;
++        if (y >= CGRectGetMaxY(dirty)) continue;
++        if (y + rh <= CGRectGetMinY(b)) break;
+         CGContextSetRGBFillColor(cg, r == [self selectedRow] ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);

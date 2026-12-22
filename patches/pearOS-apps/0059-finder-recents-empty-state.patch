@@ -1,0 +1,16 @@
+--- a/finder-cocoa/FCBrowserViews.m
++++ b/finder-cocoa/FCBrowserViews.m
+@@ -4,0 +5,1 @@
++#import "FCVirtual.h"
+@@ -144,0 +146,11 @@
++	if (!entries.count && [folder isEqualToString: FCPathRecents]) {
++		NSString *title = @"No Recent Items";
++		NSString *detail = @"Files you open will appear here.";
++		NSDictionary *titleAttributes = @{ NSFontAttributeName: [NSFont systemFontOfSize: 18 weight: NSFontWeightMedium], NSForegroundColorAttributeName: NSColor.secondaryLabelColor };
++		NSDictionary *detailAttributes = @{ NSFontAttributeName: [NSFont systemFontOfSize: 13], NSForegroundColorAttributeName: NSColor.secondaryLabelColor };
++		NSSize titleSize = [title sizeWithAttributes: titleAttributes], detailSize = [detail sizeWithAttributes: detailAttributes];
++		CGFloat y = NSMidY(self.bounds) - (titleSize.height + 8 + detailSize.height) / 2;
++		[title drawAtPoint: NSMakePoint(NSMidX(self.bounds) - titleSize.width / 2, y) withAttributes: titleAttributes];
++		[detail drawAtPoint: NSMakePoint(NSMidX(self.bounds) - detailSize.width / 2, y + titleSize.height + 8) withAttributes: detailAttributes];
++		return;
++	}

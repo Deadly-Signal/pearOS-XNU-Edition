@@ -21,6 +21,7 @@
 #import <AppKit/NSBitmapImageRep.h>
 #import <AppKit/NSImageView.h>
 #import <AppKit/NSToolbarItem.h>
+#import <AppKit/NSToolbarItemGroup.h>
 #import <AppKit/NSSplitViewItem.h>
 #import <AppKit/NSDocumentController.h>
 #import <QuartzCore/QuartzCore.h>
@@ -29,6 +30,7 @@
 #import <math.h>
 #import <stdlib.h>
 #import <string.h>
+#import <stdint.h>
 
 #include "OpenBackend.h"
 
@@ -42,6 +44,7 @@ extern void OpenWindowMakeKey(NSWindow *w);
 extern BOOL OpenWindowIsOrdered(NSWindow *w);
 extern CGFloat OpenScreenWidth(void);
 extern CGFloat OpenScreenHeight(void);
+extern void PearInstallWindowToolbar(NSWindow *window);
 
 static char kPearWindowState;
 static char kPearViewState;
@@ -50,6 +53,26 @@ static char kPearImageState;
 static char kPearBezierState;
 static char kPearAlertState;
 static char kPearAppearanceKey;
+static const void *kPearToolbarItemStateKey = &kPearToolbarItemStateKey;
+
+@interface PearToolbarItemState : NSObject
+@property (nonatomic, weak) id target;
+@property (nonatomic) SEL action;
+@end
+@implementation PearToolbarItemState
+@end
+
+static PearToolbarItemState *PearToolbarItemStateFor(NSToolbarItem *item)
+{
+    PearToolbarItemState *state =
+        objc_getAssociatedObject(item, kPearToolbarItemStateKey);
+    if (!state) {
+        state = [PearToolbarItemState new];
+        objc_setAssociatedObject(item, kPearToolbarItemStateKey, state,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return state;
+}
 
 static NSMutableDictionary *PearWindowDict(NSWindow *w)
 {
@@ -258,10 +281,15 @@ static NSMutableDictionary *PearViewDict(id v)
     if (controllerView && currentContentView)
         controllerView.frame = currentContentView.frame;
     [self setContentView:controllerView];
+    PearInstallWindowToolbar(self);
 }
 - (NSView *)contentViewIfLoaded { return [self contentView]; }
 - (NSToolbar *)toolbar { return PearWindowDict(self)[@"toolbar"]; }
-- (void)setToolbar:(NSToolbar *)toolbar { PearWindowDict(self)[@"toolbar"] = toolbar; }
+- (void)setToolbar:(NSToolbar *)toolbar
+{
+    PearWindowDict(self)[@"toolbar"] = toolbar;
+    PearInstallWindowToolbar(self);
+}
 - (BOOL)ignoresMouseEvents { return [PearWindowDict(self)[@"ignoresMouse"] boolValue]; }
 - (void)setIgnoresMouseEvents:(BOOL)flag { PearWindowDict(self)[@"ignoresMouse"] = @(flag); }
 - (void)orderFrontRegardless
@@ -829,6 +857,19 @@ static NSMutableDictionary *PearViewDict(id v)
 - (void)drawAtPoint:(CGPoint)point { [self drawAtPoint:point fromRect:CGRectZero operation:2 fraction:1]; }
 @end
 
+static const void *kPearImageFocusBufferKey = &kPearImageFocusBufferKey;
+static NSString *const kPearImageFocusStackKey =
+    @"org.pearos.appkit.NSImage.focusStack";
+
+@interface PearImageFocusState : NSObject
+@property (nonatomic, strong) NSImage *image;
+@property (nonatomic, strong) NSGraphicsContext *graphicsContext;
+@property (nonatomic, strong) NSGraphicsContext *previousContext;
+@property (nonatomic, strong) NSMutableData *bitmapData;
+@end
+@implementation PearImageFocusState
+@end
+
 @implementation NSImage (PearOSImageAPI)
 - (instancetype)initWithContentsOfFile:(NSString *)fileName
 {
@@ -906,8 +947,99 @@ static NSMutableDictionary *PearViewDict(id v)
             fromRect:fromRect operation:op fraction:fraction];
 }
 - (void)drawAtPoint:(CGPoint)point { [self drawAtPoint:point fromRect:CGRectZero operation:2 fraction:1]; }
-- (void)lockFocus { }
-- (void)unlockFocus { }
+- (void)lockFocus
+{
+    CGSize imageSize = self.size;
+    if (!isfinite(imageSize.width) || !isfinite(imageSize.height) ||
+        imageSize.width <= 0 || imageSize.height <= 0 ||
+        imageSize.width >= (CGFloat)(SIZE_MAX / 4) ||
+        imageSize.height >= (CGFloat)(SIZE_MAX / 4))
+        return;
+
+    size_t width = (size_t)ceil(imageSize.width);
+    size_t height = (size_t)ceil(imageSize.height);
+    if (!width || !height || width > SIZE_MAX / 4)
+        return;
+    size_t bytesPerRow = width * 4;
+    if (height > SIZE_MAX / bytesPerRow)
+        return;
+
+    NSMutableData *bitmapData =
+        [NSMutableData dataWithLength:bytesPerRow * height];
+    if (!bitmapData) return;
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    if (!colorSpace) return;
+    CGContextRef bitmapContext = CGBitmapContextCreate(
+        bitmapData.mutableBytes, width, height, 8, bytesPerRow, colorSpace,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(colorSpace);
+    if (!bitmapContext) return;
+
+    NSGraphicsContext *graphicsContext =
+        [NSGraphicsContext graphicsContextWithCGContext:bitmapContext flipped:NO];
+    CGContextRelease(bitmapContext);
+    if (!graphicsContext) return;
+
+    /* lockFocus starts with the current image contents so repeated focus
+     * sessions update the bitmap instead of silently erasing earlier drawing. */
+    CGImageRef existingImage = [self CGImage];
+    if (existingImage)
+        CGContextDrawImage(graphicsContext.CGContext,
+                           CGRectMake(0, 0, imageSize.width, imageSize.height),
+                           existingImage);
+
+    NSMutableDictionary *threadState =
+        [NSThread currentThread].threadDictionary;
+    NSMutableArray<PearImageFocusState *> *stack =
+        threadState[kPearImageFocusStackKey];
+    if (!stack) {
+        stack = [NSMutableArray array];
+        threadState[kPearImageFocusStackKey] = stack;
+    }
+
+    PearImageFocusState *state = [PearImageFocusState new];
+    state.image = self;
+    state.graphicsContext = graphicsContext;
+    state.previousContext = [NSGraphicsContext currentContext];
+    state.bitmapData = bitmapData;
+    [stack addObject:state];
+    [NSGraphicsContext setCurrentContext:graphicsContext];
+}
+- (void)unlockFocus
+{
+    NSMutableDictionary *threadState =
+        [NSThread currentThread].threadDictionary;
+    NSMutableArray<PearImageFocusState *> *stack =
+        threadState[kPearImageFocusStackKey];
+    PearImageFocusState *state = stack.lastObject;
+    if (state.image != self) return;
+
+    CGImageRef snapshot =
+        CGBitmapContextCreateImage(state.graphicsContext.CGContext);
+    if (snapshot) {
+        NSBitmapImageRep *representation =
+            [[NSBitmapImageRep alloc] initWithCGImage:snapshot];
+        if (representation) {
+            /* NSBitmapImageRep retains its CGImage; keep the context's backing
+             * bytes alive for CoreGraphics implementations that borrow them. */
+            objc_setAssociatedObject(representation, kPearImageFocusBufferKey,
+                                     state.bitmapData,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            for (id oldRepresentation in [self.representations copy]) {
+                if ([oldRepresentation isKindOfClass:[NSBitmapImageRep class]])
+                    [self removeRepresentation:oldRepresentation];
+            }
+            [self addRepresentation:representation];
+        }
+        CGImageRelease(snapshot);
+    }
+
+    [NSGraphicsContext setCurrentContext:state.previousContext];
+    [stack removeLastObject];
+    if (!stack.count)
+        [threadState removeObjectForKey:kPearImageFocusStackKey];
+}
 - (BOOL)hitTestRect:(CGRect)rect withImageDestinationRect:(CGRect)destRect clipRect:(CGRect)clipRect fraction:(CGFloat)fraction respectFlipped:(BOOL)flipped hints:(NSDictionary *)hints
 {
     (void)rect; (void)destRect; (void)clipRect; (void)fraction; (void)flipped; (void)hints;
@@ -1063,6 +1195,7 @@ static NSMutableDictionary *PearViewDict(id v)
 
 @interface NSSegmentedControl (PearOSSegmentedAPI)
 @property NSInteger trackingMode;
+@property NSInteger segmentStyle;
 @property (copy) NSString *label;
 @property (nullable, strong) NSImage *image;
 + (instancetype)segmentedControlWithLabels:(NSArray<NSString *> *)labels trackingMode:(NSInteger)trackingMode target:(nullable id)target action:(nullable SEL)action;
@@ -1070,6 +1203,8 @@ static NSMutableDictionary *PearViewDict(id v)
 - (void)setImage:(NSImage *)image forSegment:(NSInteger)segment;
 - (NSImage *)imageForSegment:(NSInteger)segment;
 - (void)setLabel:(NSString *)label forSegment:(NSInteger)segment;
+- (void)setEnabled:(BOOL)enabled forSegment:(NSInteger)segment;
+- (BOOL)isEnabledForSegment:(NSInteger)segment;
 - (void)setTrackingMode:(NSInteger)mode;
 @end
 @implementation NSSegmentedControl (PearOSSegmentedAPI)
@@ -1105,6 +1240,29 @@ static NSMutableDictionary *PearViewDict(id v)
     [self display];
 }
 - (NSImage *)imageForSegment:(NSInteger)segment { return PearViewDict(self)[@"segmentImages"][@(segment)]; }
+- (NSInteger)segmentStyle { return [PearViewDict(self)[@"segmentStyle"] integerValue]; }
+- (void)setSegmentStyle:(NSInteger)style
+{
+    PearViewDict(self)[@"segmentStyle"] = @(style);
+    [self setNeedsDisplay:YES];
+}
+- (void)setEnabled:(BOOL)enabled forSegment:(NSInteger)segment
+{
+    if (segment < 0 || segment >= self.segmentCount) return;
+    NSMutableDictionary *state = PearViewDict(self)[@"segmentEnabled"];
+    if (!state) {
+        state = [NSMutableDictionary dictionary];
+        PearViewDict(self)[@"segmentEnabled"] = state;
+    }
+    state[@(segment)] = @(enabled);
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)isEnabledForSegment:(NSInteger)segment
+{
+    if (segment < 0 || segment >= self.segmentCount) return NO;
+    NSNumber *enabled = PearViewDict(self)[@"segmentEnabled"][@(segment)];
+    return enabled ? enabled.boolValue : self.isEnabled;
+}
 - (NSInteger)trackingMode { return [PearViewDict(self)[@"trackingMode"] integerValue]; }
 - (void)setTrackingMode:(NSInteger)mode { PearViewDict(self)[@"trackingMode"] = @(mode); }
 - (NSString *)label { return PearViewDict(self)[@"label"]; }
@@ -1113,10 +1271,27 @@ static NSMutableDictionary *PearViewDict(id v)
 - (void)setImage:(NSImage *)image { PearViewDict(self)[@"image"] = image; }
 @end
 
+/* ------------------------------------------------------- NSPopUpButtonCell */
+
+@interface NSPopUpButtonCell (PearOSPopupCellAPI)
+@property NSInteger arrowPosition;
+@end
+@implementation NSPopUpButtonCell (PearOSPopupCellAPI)
+- (NSInteger)arrowPosition
+{
+    return [PearViewDict(self)[@"arrowPosition"] integerValue];
+}
+- (void)setArrowPosition:(NSInteger)position
+{
+    PearViewDict(self)[@"arrowPosition"] = @(position);
+}
+@end
+
 /* -------------------------------------------------------------- NSImageView */
 
 @interface NSImageView (PearOSImageViewAPI)
 + (instancetype)imageViewWithImage:(NSImage *)image;
+- (void)drawRect:(NSRect)dirtyRect;
 @property BOOL editable;
 @property BOOL animates;
 @property (nullable, strong) NSImageSymbolConfiguration *symbolConfiguration;
@@ -1128,6 +1303,79 @@ static NSMutableDictionary *PearViewDict(id v)
     NSImageView *v = [[self alloc] initWithFrame:NSZeroRect];
     v.image = image;
     return v;
+}
+- (void)drawRect:(NSRect)dirtyRect
+{
+    NSImage *image = self.image;
+    if (!image) return;
+
+    NSRect bounds = self.bounds;
+    NSSize imageSize = image.size;
+    if (!isfinite(imageSize.width) || !isfinite(imageSize.height) ||
+        imageSize.width <= 0 || imageSize.height <= 0 ||
+        !CGRectIntersectsRect(bounds, dirtyRect))
+        return;
+
+    NSRect destination = bounds;
+    NSImageScaling scaling = self.imageScaling;
+    if (scaling == NSImageScaleNone) {
+        destination.size = imageSize;
+    } else if (scaling == NSImageScaleProportionallyDown ||
+               scaling == NSImageScaleProportionallyUpOrDown) {
+        CGFloat scale = MIN(bounds.size.width / imageSize.width,
+                            bounds.size.height / imageSize.height);
+        if (scaling == NSImageScaleProportionallyDown)
+            scale = MIN(scale, 1);
+        destination.size = NSMakeSize(imageSize.width * scale,
+                                      imageSize.height * scale);
+    }
+
+    NSImageAlignment alignment = self.imageAlignment;
+    switch (alignment) {
+    case NSImageAlignTopLeft:
+    case NSImageAlignLeft:
+    case NSImageAlignBottomLeft:
+        destination.origin.x = CGRectGetMinX(bounds);
+        break;
+    case NSImageAlignTopRight:
+    case NSImageAlignRight:
+    case NSImageAlignBottomRight:
+        destination.origin.x = CGRectGetMaxX(bounds) - destination.size.width;
+        break;
+    default:
+        destination.origin.x = CGRectGetMidX(bounds) -
+                               destination.size.width / 2;
+        break;
+    }
+
+    BOOL alignsTop = alignment == NSImageAlignTop ||
+        alignment == NSImageAlignTopLeft || alignment == NSImageAlignTopRight;
+    BOOL alignsBottom = alignment == NSImageAlignBottom ||
+        alignment == NSImageAlignBottomLeft ||
+        alignment == NSImageAlignBottomRight;
+    if (alignsTop)
+        destination.origin.y = self.isFlipped
+            ? CGRectGetMinY(bounds)
+            : CGRectGetMaxY(bounds) - destination.size.height;
+    else if (alignsBottom)
+        destination.origin.y = self.isFlipped
+            ? CGRectGetMaxY(bounds) - destination.size.height
+            : CGRectGetMinY(bounds);
+    else
+        destination.origin.y = CGRectGetMidY(bounds) -
+                               destination.size.height / 2;
+
+    NSGraphicsContext *graphicsContext = NSGraphicsContext.currentContext;
+    CGContextRef context = graphicsContext.CGContext;
+    if (!context) return;
+
+    /* The open backend clips each view before dispatching drawRect:. Avoid
+     * applying a second clip here; nested clipping currently trips the paired
+     * Onyx2D path implementation on toolbar and sidebar images. The open
+     * header set does not publish the compositing enum, so 2 is AppKit's
+     * documented SourceOver value. */
+    [image drawInRect:destination fromRect:NSZeroRect
+            operation:2 fraction:1];
 }
 - (BOOL)editable { return NO; }
 - (void)setEditable:(BOOL)e { (void)e; }
@@ -1197,14 +1445,27 @@ static NSMutableDictionary *PearViewDict(id v)
 @interface NSToolbarItem (PearOSToolbarItemAPI)
 @property (nullable, strong) NSImage *image;
 @property (nullable, strong) NSMenuItem *menu;
+@property (nullable, strong) NSMenuItem *menuFormRepresentation;
 @property BOOL bordered;
 @property (copy) NSString *title;
+@property BOOL autovalidates;
+@property (getter=isNavigational) BOOL navigational;
+@property (nullable, weak) id target;
+@property SEL action;
 @end
 @implementation NSToolbarItem (PearOSToolbarItemAPI)
 - (NSImage *)image { return PearViewDict(self)[@"image"]; }
 - (void)setImage:(NSImage *)image { PearViewDict(self)[@"image"] = image; }
 - (NSMenuItem *)menu { return PearViewDict(self)[@"menu"]; }
 - (void)setMenu:(NSMenuItem *)menu { PearViewDict(self)[@"menu"] = menu; }
+- (NSMenuItem *)menuFormRepresentation
+{
+    return PearViewDict(self)[@"menuFormRepresentation"];
+}
+- (void)setMenuFormRepresentation:(NSMenuItem *)item
+{
+    PearViewDict(self)[@"menuFormRepresentation"] = item;
+}
 - (BOOL)bordered { return [PearViewDict(self)[@"bordered"] boolValue]; }
 - (void)setBordered:(BOOL)b { PearViewDict(self)[@"bordered"] = @(b); }
 - (NSString *)title { return PearViewDict(self)[@"title"] ?: self.label; }
@@ -1212,6 +1473,63 @@ static NSMutableDictionary *PearViewDict(id v)
 {
     PearViewDict(self)[@"title"] = [title copy] ?: @"";
     self.label = title ?: @"";
+}
+- (id)target { return PearToolbarItemStateFor(self).target; }
+- (void)setTarget:(id)target { PearToolbarItemStateFor(self).target = target; }
+- (SEL)action { return PearToolbarItemStateFor(self).action; }
+- (void)setAction:(SEL)action { PearToolbarItemStateFor(self).action = action; }
+- (BOOL)autovalidates
+{
+    NSNumber *value = PearViewDict(self)[@"autovalidates"];
+    return value ? value.boolValue : YES;
+}
+- (void)setAutovalidates:(BOOL)autovalidates
+{
+    PearViewDict(self)[@"autovalidates"] = @(autovalidates);
+}
+- (BOOL)isNavigational
+{
+    return [PearViewDict(self)[@"navigational"] boolValue];
+}
+- (void)setNavigational:(BOOL)navigational
+{
+    PearViewDict(self)[@"navigational"] = @(navigational);
+}
+@end
+
+@interface NSToolbarItemGroup (PearToolbarItemGroupFactory)
++ (instancetype)groupWithItemIdentifier:(NSString *)identifier
+                                  images:(NSArray<NSImage *> *)images
+                           selectionMode:(NSToolbarItemGroupSelectionMode)mode
+                                  labels:(NSArray<NSString *> *)labels
+                                  target:(nullable id)target
+                                  action:(SEL)action;
+@end
+
+@implementation NSToolbarItemGroup (PearToolbarItemGroupFactory)
++ (instancetype)groupWithItemIdentifier:(NSString *)identifier
+                                  images:(NSArray<NSImage *> *)images
+                           selectionMode:(NSToolbarItemGroupSelectionMode)mode
+                                  labels:(NSArray<NSString *> *)labels
+                                  target:(id)target
+                                  action:(SEL)action
+{
+    NSToolbarItemGroup *group = [[self alloc] initWithItemIdentifier:identifier];
+    NSMutableArray<NSToolbarItem *> *subitems = [NSMutableArray array];
+    NSUInteger count = MAX(images.count, labels.count);
+    for (NSUInteger index = 0; index < count; index++) {
+        NSToolbarItem *item = [[NSToolbarItem alloc]
+            initWithItemIdentifier:[NSString stringWithFormat:@"%@.%lu", identifier,
+                                    (unsigned long)index]];
+        item.label = index < labels.count ? labels[index] : @"";
+        if (index < images.count) item.image = images[index];
+        [subitems addObject:item];
+    }
+    group.subitems = subitems;
+    group.selectionMode = mode;
+    group.target = target;
+    group.action = action;
+    return group;
 }
 @end
 

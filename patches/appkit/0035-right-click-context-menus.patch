@@ -1,0 +1,90 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -3,5 +3,7 @@
+ #import "NSWindow.h"
+ #import "NSView.h"
++#import "NSMenu.h"
++#import "NSMenuItem.h"
+ #import "NSApplication.h"
+ #import "NSColor.h"
+ #import "NSGraphicsContext.h"
+@@ -26,3 +28,5 @@
+ @interface NSWindow (OpenPrivate) - (CGRect)_openFrame; - (NSInteger)level; - (BOOL)hasShadow; @end
++extern NSMenuItem *PopupMenu(NSMenu *menu, CGFloat x, CGFloat y);
++extern void OpenSendAction(SEL action, id target, id sender);
+ 
+ static ws_conn *sConn;
+@@ -381,4 +385,5 @@
+ static NSView *sMouseView;				/* the view that took the mouse down: it gets the drag and the up */
++static BOOL sMouseRight;				/* WS_EV_MOUSE_UP reports the remaining buttons, so remember the button that went down */
+ extern BOOL OpenMenuKeyEquivalent(int keyCode, BOOL shift);
+ #include "appkit_window_controls.inc"
+ static ws_wid sDragWid;
+@@ -432,13 +437,37 @@
+     switch (e->type) {
+     case WS_EV_MOUSE_DOWN: case WS_EV_MOUSE_UP: case WS_EV_MOUSE_MOVE: {
+-        NSEventType ty = e->type == WS_EV_MOUSE_DOWN ? NSEventTypeLeftMouseDown : e->type == WS_EV_MOUSE_UP ? NSEventTypeLeftMouseUp : (e->buttons ? NSEventTypeLeftMouseDragged : NSEventTypeMouseMoved);
++        BOOL rightButton = e->type == WS_EV_MOUSE_UP ? sMouseRight
++            : (e->buttons & 2) != 0;
++        NSEventType ty;
++        if (e->type == WS_EV_MOUSE_DOWN) {
++            sMouseRight = rightButton;
++            ty = rightButton ? NSEventTypeRightMouseDown
++                             : NSEventTypeLeftMouseDown;
++        } else if (e->type == WS_EV_MOUSE_UP) {
++            ty = rightButton ? NSEventTypeRightMouseUp
++                             : NSEventTypeLeftMouseUp;
++        } else if (rightButton) {
++            ty = NSEventTypeRightMouseDragged;
++        } else {
++            ty = e->buttons ? NSEventTypeLeftMouseDragged
++                            : NSEventTypeMouseMoved;
++        }
+         NSEvent *ev = [NSEvent mouseEventWithType:ty location:p modifierFlags:fl timestamp:t windowNumber:e->wid context:nil eventNumber:0 clickCount:1 pressure:1];
+-        NSView *v = (ty == NSEventTypeLeftMouseDragged || ty == NSEventTypeLeftMouseUp) && sMouseView ? sMouseView : [cv hitTest:p];
++        BOOL isDown = ty == NSEventTypeLeftMouseDown ||
++            ty == NSEventTypeRightMouseDown;
++        BOOL isUp = ty == NSEventTypeLeftMouseUp ||
++            ty == NSEventTypeRightMouseUp;
++        NSView *v = (ty == NSEventTypeLeftMouseDragged ||
++            ty == NSEventTypeRightMouseDragged || isUp) && sMouseView
++            ? sMouseView : [cv hitTest:p];
+         if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: hit %s at %g,%g\n", v ? class_getName([v class]) : "nil", p.x, p.y);
+-        if (ty == NSEventTypeLeftMouseDown) sMouseView = v;
+-        if (ty == NSEventTypeLeftMouseUp) sMouseView = nil;
+-        if (ty == NSEventTypeLeftMouseDown) [v mouseDown:ev];
++        if (isDown) sMouseView = v;
++        if (isUp) { sMouseView = nil; sMouseRight = NO; }
++        if (ty == NSEventTypeLeftMouseDown) [v mouseDown:ev];
++        else if (ty == NSEventTypeRightMouseDown) [v rightMouseDown:ev];
+         else if (ty == NSEventTypeLeftMouseUp) [v mouseUp:ev];
++        else if (ty == NSEventTypeRightMouseUp) [v rightMouseUp:ev];
+         else if (ty == NSEventTypeLeftMouseDragged) [v mouseDragged:ev];
++        else if (ty == NSEventTypeRightMouseDragged) [v rightMouseDragged:ev];
+         else [v mouseMoved:ev];
+         break; }
+@@ -522,2 +551,24 @@
+ - (void)display { NSWindow *w = [self _openWindow]; if (w) OpenWindowDisplay(w); }
++/* Route a right click through the view's menuForEvent: override, then show
++ * the shared AppKit popup and dispatch its selected item through the normal
++ * responder chain. The event location is window-local in AppKit coordinates. */
++- (void)rightMouseDown:(NSEvent *)event
++{
++    NSMenu *menu = nil;
++    SEL menuForEvent = @selector(menuForEvent:);
++    if ([self respondsToSelector:menuForEvent])
++        menu = ((id (*)(id, SEL, id))objc_msgSend)(self, menuForEvent, event);
++    NSWindow *window = [self window];
++    if (menu && window) {
++        CGPoint location = [event locationInWindow];
++        CGRect frame = [window _openFrame];
++        NSMenuItem *chosen = PopupMenu(menu, frame.origin.x + location.x,
++                                       frame.origin.y + location.y);
++        if (chosen)
++            OpenSendAction([chosen action], [chosen target], chosen);
++        return;
++    }
++    NSResponder *next = [self nextResponder];
++    if (next) [next rightMouseDown:event];
++}
+ @end

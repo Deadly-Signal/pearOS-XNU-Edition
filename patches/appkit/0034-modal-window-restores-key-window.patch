@@ -1,0 +1,12 @@
+--- a/decompiled/src/OpenPanels.m
++++ b/decompiled/src/OpenPanels.m
+@@ -50,2 +50,3 @@
+     NSInteger result = 0;
++    NSWindow *previousKeyWindow = OpenKeyWindow();
+     @try {
+@@ -60,2 +61,5 @@
+         [w orderOut:nil];
++        if (previousKeyWindow && previousKeyWindow != w &&
++            [previousKeyWindow isVisible])
++            OpenWindowMakeKey(previousKeyWindow);
+         [sModalSessions removeObjectIdenticalTo:session];

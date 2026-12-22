@@ -1,0 +1,21 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -168,8 +168,16 @@
+ void OpenWindowDisplay(NSWindow *w)
+ {
++    if (!w) return;
++    /*
++     * Each window owns one bitmap CGContext. Notifications and the main
++     * run loop can request paints concurrently, corrupting Onyx2D's graphics
++     * state stack unless access to that context is serialised. Objective-C
++     * monitors are recursive, so same-thread redraws remain safe.
++     */
++    @synchronized (w) {
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display begin\n");
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window display begin\n");
+     static int dumped; if (getenv("OPEN_DEBUG") && dumped++ < 2) OpenDump([w contentView], 0);
+     OpenWin *o = OpenWinOf(w, NO);
+     if (!o) return;
+@@ -237,0 +246,1 @@
++    }

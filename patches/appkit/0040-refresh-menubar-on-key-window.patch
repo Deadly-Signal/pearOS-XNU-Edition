@@ -1,0 +1,8 @@
+diff --git a/decompiled/src/OpenMenuBar.m b/decompiled/src/OpenMenuBar.m
+--- a/decompiled/src/OpenMenuBar.m
++++ b/decompiled/src/OpenMenuBar.m
+@@ -138,3 +138,2 @@ void OpenMenuBarUpdate(void)
+-    static int32_t last[64]; static int lastn = -1;
+-    if (n && (n != lastn || memcmp(last, brk, sizeof(int32_t) * (size_t)n))) { if (OpenMenuBarHandOver(sBarWin, brk, n) == 0) { memcpy(last, brk, sizeof(int32_t) * (size_t)n); lastn = n; } }
++    if (n) OpenMenuBarHandOver(sBarWin, brk, n);
+ }

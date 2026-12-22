@@ -70,6 +70,7 @@ pear_text_container_state(NSTextContainer *container)
 }
 
 @interface NSTextContainer (PearLegacyTextKit)
+- (instancetype)initWithContainerSize:(CGSize)size;
 - (CGSize)containerSize;
 - (void)setContainerSize:(CGSize)size;
 - (NSTextView *)textView;
@@ -86,6 +87,15 @@ pear_text_container_state(NSTextContainer *container)
 @end
 
 @implementation NSTextContainer (PearLegacyTextKit)
+
+- (instancetype)initWithContainerSize:(CGSize)size
+{
+	/*
+	 * Current TextKit clients use this name; pearOS's NSTextContainer exposes
+	 * the same TextKit 1 initializer as initWithSize:.
+	 */
+	return [self initWithSize:size];
+}
 
 - (CGSize)containerSize
 {

@@ -1,0 +1,7 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -422,3 +422,4 @@
+     if (!w) return;
+     OpenWin *o = OpenWinOf(w, NO);
++    if (PearTrackResize(w, o, e)) return;
+     CGFloat h = o ? o->win.px->h : 0;
