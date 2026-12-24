@@ -388,8 +388,10 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
     if ([self respondsToSelector:enabledSel] &&
         !((BOOL (*)(id, SEL, NSInteger))objc_msgSend)(self, enabledSel, hit))
         return;
-    id tracking = PearToolbarValue(self, @selector(trackingMode));
-    NSInteger mode = [tracking isKindOfClass:[NSNumber class]] ? [tracking integerValue] : 0;
+    /* trackingMode is an NSInteger enum, not an object. */
+    SEL trackingSel = @selector(trackingMode);
+    NSInteger mode = [self respondsToSelector:trackingSel]
+        ? ((NSInteger (*)(id, SEL))objc_msgSend)(self, trackingSel) : 0;
     if (mode == 0) {
         [self setSelectedSegment:hit];                          /* select one */
     } else if (mode == 1) {                                     /* select any */
@@ -510,8 +512,11 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                [view isKindOfClass:[NSTextField class]]) {
         width = view.frame.size.width;
         if (width <= 1 && item) {
-            id preferred = PearToolbarValue(item, @selector(preferredWidthForSearchField));
-            if ([preferred isKindOfClass:[NSNumber class]]) width = [preferred doubleValue];
+            /* preferredWidthForSearchField is a CGFloat property: reading it
+             * through the id-returning helper would retain garbage. */
+            SEL preferredSel = @selector(preferredWidthForSearchField);
+            if ([item respondsToSelector:preferredSel])
+                width = ((CGFloat (*)(id, SEL))objc_msgSend)(item, preferredSel);
         }
         if (width <= 1) width = 180;
     } else if ([view isKindOfClass:[NSButton class]]) {
@@ -592,7 +597,18 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     [_elements addObject:@(kind)];
 }
 
+/* A toolbar that fails to build must never take down the host application:
+ * log the failure (name + reason) and leave whatever controls were built. */
 - (void)reloadToolbarItems
+{
+    @try {
+        [self _pearReloadToolbarItems];
+    } @catch (NSException *exception) {
+        NSLog(@"pear-toolbar: reloadToolbarItems failed: %@ %@", exception.name, exception.reason);
+    }
+}
+
+- (void)_pearReloadToolbarItems
 {
     for (NSView *view in _toolbarControls) [view removeFromSuperview];
     [_toolbarControls removeAllObjects];
@@ -956,9 +972,10 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     id rawSubtitle = PearToolbarValue(_pearWindow, @selector(subtitle));
     if ([rawSubtitle isKindOfClass:[NSString class]]) subtitle = rawSubtitle;
 
-    id visibility = PearToolbarValue(_pearWindow, @selector(titleVisibility));
-    BOOL titleHidden = [visibility isKindOfClass:[NSNumber class]] &&
-        [visibility integerValue] == 1;
+    /* titleVisibility is an NSInteger enum (1 == hidden), not an object. */
+    SEL titleVisSel = @selector(titleVisibility);
+    BOOL titleHidden = [_pearWindow respondsToSelector:titleVisSel] &&
+        ((NSInteger (*)(id, SEL))objc_msgSend)(_pearWindow, titleVisSel) == 1;
     if (titleHidden || !title.length) return;
 
     /* Unified row: title/subtitle sit near the top of the 52 pt chrome row
@@ -1050,9 +1067,23 @@ static void PearBuildToolbarItems(NSToolbar *toolbar)
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void PearLayoutWindowToolbarInner(NSWindow *window);
+static void PearInstallWindowToolbarInner(NSWindow *window);
+
 /* Position the host at the top of the content view for the current chrome
  * height without rebuilding items (called on every install / resize). */
 void PearLayoutWindowToolbar(NSWindow *window)
+{
+    if (!window) return;
+    @try {
+        PearLayoutWindowToolbarInner(window);
+    } @catch (NSException *exception) {
+        NSLog(@"pear-toolbar: layout failed for %@: %@ %@",
+              [window class], exception.name, exception.reason);
+    }
+}
+
+static void PearLayoutWindowToolbarInner(NSWindow *window)
 {
     if (!window) return;
     PearToolbarHost *host = objc_getAssociatedObject(window, kPearToolbarHostKey);
@@ -1073,6 +1104,17 @@ void PearLayoutWindowToolbar(NSWindow *window)
 }
 
 void PearInstallWindowToolbar(NSWindow *window)
+{
+    if (!window) return;
+    @try {
+        PearInstallWindowToolbarInner(window);
+    } @catch (NSException *exception) {
+        NSLog(@"pear-toolbar: install failed for %@: %@ %@",
+              [window class], exception.name, exception.reason);
+    }
+}
+
+static void PearInstallWindowToolbarInner(NSWindow *window)
 {
     if (!window) return;
     NSToolbar *toolbar = PearToolbarOfWindow(window);

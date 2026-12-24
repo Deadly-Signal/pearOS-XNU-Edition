@@ -717,6 +717,55 @@ static NSMutableDictionary *PearViewDict(id v)
 }
 @end
 
+/* Scroll-view content insets (macOS 10.10+ public API).  The decompiled
+ * NSScrollView core does not implement them, but applications set them
+ * through KVC (Finder's icon view runs under the unified toolbar with a top
+ * content inset), which throws NSUndefinedKeyException without accessors.
+ * Store them as associated NSValues; the clip view already honours negative
+ * bounds origins, so scrollToPoint:-style inset scrolling works on top. */
+@interface NSScrollView (PearOSScrollInsetsAPI)
+@property BOOL automaticallyAdjustsContentInsets;
+@property NSEdgeInsets contentInsets;
+@property NSEdgeInsets scrollerInsets;
+@end
+@implementation NSScrollView (PearOSScrollInsetsAPI)
+- (BOOL)automaticallyAdjustsContentInsets
+{
+    NSNumber *v = PearViewDict(self)[@"automaticallyAdjustsContentInsets"];
+    return v ? v.boolValue : YES;
+}
+- (void)setAutomaticallyAdjustsContentInsets:(BOOL)flag
+{
+    PearViewDict(self)[@"automaticallyAdjustsContentInsets"] = @(flag);
+}
+- (NSEdgeInsets)contentInsets
+{
+    NSValue *v = PearViewDict(self)[@"contentInsets"];
+    NSEdgeInsets insets = NSEdgeInsetsMake(0, 0, 0, 0);
+    if (v) [v getValue:&insets];
+    return insets;
+}
+- (void)setContentInsets:(NSEdgeInsets)insets
+{
+    PearViewDict(self)[@"contentInsets"] =
+        [NSValue valueWithBytes:&insets objCType:@encode(NSEdgeInsets)];
+    [self display];
+}
+- (NSEdgeInsets)scrollerInsets
+{
+    NSValue *v = PearViewDict(self)[@"scrollerInsets"];
+    NSEdgeInsets insets = NSEdgeInsetsMake(0, 0, 0, 0);
+    if (v) [v getValue:&insets];
+    return insets;
+}
+- (void)setScrollerInsets:(NSEdgeInsets)insets
+{
+    PearViewDict(self)[@"scrollerInsets"] =
+        [NSValue valueWithBytes:&insets objCType:@encode(NSEdgeInsets)];
+    [self display];
+}
+@end
+
 @interface NSDocumentController (PearOSDocumentCompletionAPI)
 - (id)openDocumentWithContentsOfURL:(NSURL *)url display:(BOOL)display
                               error:(NSError **)error;
