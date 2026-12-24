@@ -88,6 +88,216 @@ and the delegate permits default reopening. During live lower-right resizing,
 AppKit keeps the original WindowServer ID for pointer capture while replacing
 the displayed surface. Button-up releases the hidden capture surface.
 
+### Desktop compatibility repair plan
+
+The repair remains report-ordered, but its implementation is shared-layer first.
+`build-pearos-userland.sh` is the master build/staging orchestrator; it must not
+pretend that building an app can repair a missing framework behavior. Extend
+that orchestrator only for deterministic dependency, symbol, resource, and
+diagnostic coverage. Keep guest interaction in QEMU MCP rather than adding
+another test harness.
+
+1. **Establish the report and upstream baseline.** For each unchecked report,
+   reproduce the exact gesture on the current staged ISO, capture the screen,
+   and preserve the full serial evidence. Check current upstream pearOS-bsd and
+   PureDarwin source for an existing fix before editing. Record the first
+   failing shared selector, symbol, event conversion, or state transition and
+   assign it to its owner; do not infer a fix from a screenshot alone.
+2. **Make the master build describe the whole installed product.** Use the
+   existing bundle inventory and dependency order to build shared frameworks
+   before clients, then stage every supported application bundle and its
+   `Info.plist`, executable, icon, and other declared resources without
+   flattening bundle-relative paths. Resolve each strong Mach-O import against
+   the exact staged provider, including re-exports, load commands, and run
+   paths; distinguish weak/optional imports, and print unresolved symbol,
+   consumer, and provider diagnostics. Keep headers, implementations, exported
+   symbol lists, and staged dylibs in sync. A missing symbol must lead to the
+   real implementation in its owning framework (or an upstream fix), never a
+   no-op export added merely to make linking succeed.
+3. **Keep app discovery and artwork in shared services.** Check LaunchServices
+   registration and `open`/workspace launch behavior for every installed,
+   including unpinned, bundle. The pinned apps already share the upstream
+   `DockIcons.m` IconServices client: Dock tiles, Finder file views, Trash and
+   minimized-window tiles use `ISBundleIcon`, `ISTypeIcon` and `.icns` loading
+   with point-size/scale descriptors. `iconservicesagent` is the recipe and
+   cache owner; its ImageIO `.icns` fallback selects an adequate representation.
+   Preserve this canonical path and bridge it into AppKit/NSWorkspace rather
+   than copying the app's Dock implementation into AppKit. The current
+    `NSWorkspace -iconForFile:` implementation is a stub. The SDK's legacy
+    `WorkspaceIcons.m` hook is built only by its FreeBSD compatibility
+    `build-compat.sh`, not by this XNU userland orchestrator, so it cannot repair
+    this runtime.
+
+   Audit the complete metadata and resource chain centrally. LaunchServices
+   preserves `CFBundleIconFile` and `CFBundleIconName`, but the IconServices
+    fallback only resolves `CFBundleIconFile`; named `Assets.car` images,
+    modern `CFBundleIcons`/`CFBundleIconFiles` fallback variants, and
+    `CFBundleTypeIconFile` claims need to reach the shared resolver. Add
+    provider/resource-aware invalidation to the IconServices cache and preserve
+    all available representations. Upstream already contains the flat-recipe
+    retry and `.icns` fallback fix. Do not change individual app metadata until
+    the shared lookup, staging, decode, and drawing path is traced. Preserve
+    Finder's
+    [column-view reference](https://pearos.xyz/assets/images/bsd/column-light.webp)
+    and compare Activity Monitor against its
+    [pearOS app reference](https://pearos.xyz/assets/images/bsd/apps/activitymonitor-pearos.webp).
+    First normalize the Dock comparison: the reference shows about 17 apps plus
+    Downloads and Trash, while this image has six persistent pins plus Finder;
+    that lineup difference dominates the overall visual mismatch. The pinned
+    ISO currently supplies only Terminal, Keyboard Setup Assistant, and UITest
+    ICNS files, and most other upstream app manifests declare no icon resource.
+    Generic glyphs are not complete app artwork; the glyph catalog is
+    GPL-3.0-only, and the separate icons-gpl collection has unaudited
+    per-file provenance, so neither should be reused without preserving and
+    verifying its licensing. A central artwork generator/resolver should use
+    only license-clear pearOS assets and preserve multiple representations.
+    The Dock's current bundled-image preference can select a fixed 128-pixel
+    PNG/ICNS representation before IconServices' scale-aware fallback. For
+    higher backing scales, select the smallest source at least
+    `ceil(pointSize × scale)` pixels, or the largest available source below
+    that size, then rasterize to the requested physical dimensions.
+
+    The first baseline trace narrowed this report to three common boundaries:
+    the existing pearOS `CoreGlyphs.car` is not installed at the CoreServices
+    path that Finder's shared `CCSymbols.m` looks up; Finder's file-entry path
+    creates `NSImage` objects with `initWithCGImage:size:` but the source-built
+    AppKit `NSImage` implementation does not provide that initializer; and
+    Activity Monitor asks `NSRunningApplication` for every process icon while
+    the current implementation rejects foreign PIDs and returns `nil` for
+    `icon`. The shared AppKit drawing adapter also selects only the first
+    bitmap representation and ignores source-rectangle/fraction arguments.
+    Address those provider/resource contracts centrally. The staged runtime
+    does not currently contain `IconServices.framework` or `CoreUI.framework`,
+    so neither can be a required provider. Stage the licensed pearOS glyph
+    catalogue with its license, use the already-built CoreUI catalogue/BVG
+    readers in AppKit for system symbols, decode bundle-local `.icns`/image
+    resources through the existing CoreGraphics ImageIO implementation, and
+    resolve process executable/bundle identity in `NSRunningApplication`.
+    `NSWorkspace` may use IconServices when present, but must retain these
+    runtime-compatible fallbacks. Finder already falls back from its optional
+    CoreUI client to AppKit's symbol API, so avoid an app-specific icon patch.
+    The live baseline screenshot showed generic square glyphs in Finder's
+    sidebar and no process images in Activity Monitor; validate populated
+    Finder file views after the shared fixes.
+4. **Repair the owning interaction layer.** Prefer Foundation/AppKit API
+   completeness, AppKit hit-testing/responder/menu/window behavior,
+   SkyLight/WindowServer event and geometry contracts, and Dock/LaunchServices
+   shared state over app-specific workarounds. Specifically trace the remaining
+   reports through these acceptance paths:
+
+   | Report | Shared path to inspect | Live acceptance |
+   | --- | --- | --- |
+   | Finder restore/close | folder-state Foundation APIs; AppKit window lifecycle | Repeat two-window minimize, restore, and one-click close |
+   | Calculator result | Foundation number formatting/decimal behavior | Enter an expression and evaluate it without losing the app |
+   | Unpinned apps crash | bundle inventory, LaunchServices, dyld closure, shared APIs | Launch each installed non-pinned app and inspect its window/log |
+   | Missing window icons | bundle resources, LaunchServices lookup, AppKit image rendering | Check Finder and all affected content-window icons |
+   | Finder folder double-click | AppKit click count, outline/table selection, Finder navigation action | Double-click a visible directory and verify its contents |
+   | Dock right-click selection | AppKit menu tracking and coordinate transforms | Hover and select Open, Keep in Dock, and Show in Finder |
+   | Window resize | AppKit edge hit-testing, SkyLight capture, WindowServer geometry | Drag all tested edges/corners and verify the settled frame |
+   | Terminal unfocused artifact | shared window focus, damage, backing-surface composition | Switch focus repeatedly and check the unfocused window pixels |
+   | Activity Monitor scrolling | wheel event translation and scroll-view propagation | Scroll in both directions and verify table rows move |
+   | Dock Quit indicator | app termination notification and Dock running-state update | Quit from Dock; verify process exit and indicator removal |
+   | Nested dropdowns | AppKit tracking window, submenu aim/hit tests, event routing | Open nested menus by hover and click, then dismiss them |
+   | Dock Trash action | LaunchServices/Finder URL routing and volume/trash support | Activate Trash and verify Finder opens its contents |
+
+   The matrix is a checklist, not permission to mark a report fixed based on a
+   neighboring report or a static build check.
+5. **Shared-fix master plan (from the remaining user reports).** Every item
+   below is anchored to a shared provider so no per-app workaround is needed;
+   each lands with its upstream-style patch, a fresh ISO, and live QEMU
+   acceptance before `USERBUGLIST.md` is ticked:
+   - **CoreGraphics geometry ABI:** keep `CGConversions.h` converting
+     `CGAffineTransform` (double) to Onyx2D's `O2AffineTransform` (float) by
+     value (`patches/coregraphics/0027-*`), so every path/clip/transform user
+     (symbols, rounded clips, Finder icons) gets correct geometry.
+   - **AppKit image + symbol providers:** `patches/appkit/0047-*` (NSWorkspace/
+     NSRunningApplication icons), `0048-*` (PureDarwin Auto Layout provider),
+     `0049-*` (view-based table cell artwork), `0050-*` (NSControl -init builds
+     its cell), plus the CoreGlyphs SVG reader in `appkit_window_api.m`. The
+     SVG reader is a fallback until upstream `car_symbols()` learns SVG
+     renditions; it selects nearest weight and draws through the same CoreUI
+     path. The staged `CoreGlyphs.car` and its GPL-3.0 data license travel
+     together.
+   - **Click count and double-click:** `patches/appkit/0052-open-backend-click-count.patch`
+     ports upstream `back-wsd/WsdServer.m`'s press series (same button/window,
+     ≤0.5 s, ≤5 pt) into `OpenBackend` so `NSEvent.clickCount` reaches Finder.
+     A follow-up shared patch teaches `NSTableView`/`NSOutlineView`/`NSBrowser`
+     (`appkit_outline_compat.m`, `OpenControls.m`) to record `clickedRow` and
+     send `doubleAction` on clickCount ≥ 2; Finder's existing `openItem:` then
+     works in every view mode.
+   - **Window resizing:** generalize `PearTrackResize` in
+     `appkit_window_controls.inc` from the single bottom-right 12 px corner to
+     an 8-direction edge mask with opposite-edge anchoring and
+     `ws_cursor_set_shape` feedback; keep the same window identity while
+     dragging instead of recreating it per motion event.
+   - **Menu tracking (Dock context menu + submenus):** one shared menu-tracking
+     loop in `OpenMenuBar.m` (parent menu stays visible, hover opens submenus
+     beside the row, keyboard/escape handling) that also calls `NSMenu`
+     delegate callbacks (`menuNeedsUpdate:`, `menuWillOpen:`, `menuDidClose:`)
+     and item validation. Dock's own context menu tracks hover through the same
+     coordinate convention and receives drag event types in `DockInput.m`.
+   - **Dock Quit and running-state:** replace the stub `AESendMessage`
+     (`procNotFound`) path with the existing `notify(3)` app-delivery channel
+     used for `org.puredarwin.appkit.reopen`; AppKit's LaunchServices bootstrap
+     receives a per-PID quit notification and calls `[NSApp terminate:]`, so
+     `applicationShouldTerminate:` can veto. `NSRunningApplication -terminate`
+     / `-forceTerminate` use the same path, fixing Force Quit too. Dock resolves
+     a tile's bundle identifier from `Info.plist` when prefs lack it.
+   - **Dock Trash / folder URLs:** `NSWorkspace -openURL:` (and
+     LaunchServices `copyHandlerForURL`) must deliver folder URLs to the
+     already-running Finder via the existing `com.wsbsd.finder.open`
+     notification instead of spawning a second Finder; create `~/.Trash` on
+     demand (or in rootfs staging) so the path exists.
+   - **Scroll wheel delivery:** trace `NSEvent` scroll wheel from
+     WindowServer's `ws_event` through AppKit to `NSScrollView`/`NSTableView`;
+     implement `scrollWheel:` propagation and clip-view bounds scrolling
+     centrally in AppKit.
+   - **Unfocused Terminal artifact:** after the shared focus/damage fixes,
+     reproduce by switching focus and inspect window pixels; fix in the shared
+     window backing-surface/damage path rather than Terminal.
+6. **Build-entry guard:** `build-pearos-iso.py` now rebuilds `pearboot.efi`
+   whenever `ramdisk.ext4` or the kernel is newer, because pearBoot embeds the
+   root filesystem at link time. `stage-pearos-userland-image.sh` prints a
+   freshness note; keep the note and the automatic rebuild in place so a stale
+   rootfs cannot silently produce another verification cycle.
+7. **Build and verify one change set at a time.** Rebuild the lowest affected
+   shared provider and all dependent clients, verify the actual staged
+   executable/provider hashes and complete strong-symbol closure, then produce
+   a fresh ISO. Run one QEMU VM at a time with no more than two vCPUs. Drive
+   real input through QEMU MCP, save automatic screenshots, correlate visible
+   state with detailed serial evidence, and repeat flaky paths. Re-run earlier
+   interactions affected by a shared change. Check `[x]` only after the live
+   acceptance path passes; keep `USERBUGLIST.md` uncommitted. Push no changes
+   until all user reports pass.
+
+The first reproduced folder-state failure was an unsupported Foundation KVC
+collection operator (`@min.self`), not a Finder-only selector issue. The next
+report reproduced in Calculator is another shared Foundation gap:
+`NSNumberFormatter -setRoundingMode:` was absent when `CalcEngine` formatted
+the result. The formatter repair exposes Apple's seven rounding modes and uses
+Foundation decimal operations rather than a Calculator-specific workaround.
+The fresh 1024×768 UEFI QEMU retest evaluated `2+2` to `4` and left Calculator
+running. The orchestrated build applies the maintained KVC and formatter
+patches to the pinned PureDarwin Foundation derivation before building
+frameworks or apps, then updates the generated package manifest so every client
+links and runs against the same provider.
+
+The named unpinned-app report was checked from the visible Terminal on fresh
+UEFI ISO boots, executing the Calendar, Mail, and Maps bundle binaries directly.
+Each checked in and reached a running Dock state; Calendar rendered its month
+view, Mail its read-only Inbox, and Maps its Places window with the documented
+no-provider placeholder. This separates application launchability from the
+still-deferred MapKit data-provider work. The upstream LaunchServices `open`
+client is staged as well, but its weak private-API import is not a substitute
+for testing the user's direct-executable route.
+AppKit's event-loop diagnostic records the exception name, reason, event/window
+IDs and stack before preserving the original exception behavior.
+The Dock CAContext patch is applied by `build-desktop-apps.sh` after its
+Dock-only backing patches, not by the raw-upstream app patch series; its context
+depends on that generated renderer state.
+
+### Dock Liquid Glass
+
 Dock Liquid Glass uses the upstream `DockView` tree. Build the desktop
 frameworks before Dock, then stage the daemons and launchd jobs together.
 `com.apple.CARenderServer` receives word-aligned `0x9c42` commits and grows
@@ -119,6 +329,8 @@ integrated.
 For an incremental Liquid Glass rebuild, keep this dependency order:
 
 ```sh
+scripts/build-patched-puredarwin-foundation.sh \
+  --manifest "$PWD/build/darwin-pd/store-paths.env"
 scripts/build-desktop-frameworks.sh
 scripts/build-desktop-apps.sh
 scripts/build-pearos-daemons.sh --force

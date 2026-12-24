@@ -1,0 +1,182 @@
+--- a/src/Frameworks/Foundation/Formatters.subproj/NSNumberFormatter.h
++++ b/src/Frameworks/Foundation/Formatters.subproj/NSNumberFormatter.h
+@@ -31,6 +31,16 @@
+     NSNumberFormatterBehavior10_4 = 1040,
+ };
+ 
++typedef NS_ENUM(NSUInteger, NSNumberFormatterRoundingMode) {
++    NSNumberFormatterRoundCeiling = 0,
++    NSNumberFormatterRoundFloor = 1,
++    NSNumberFormatterRoundDown = 2,
++    NSNumberFormatterRoundUp = 3,
++    NSNumberFormatterRoundHalfEven = 4,
++    NSNumberFormatterRoundHalfDown = 5,
++    NSNumberFormatterRoundHalfUp = 6,
++};
++
+ @interface NSNumberFormatter : NSFormatter {
+     NSNumberFormatterStyle _numberStyle;
+     NSLocale *_locale;
+@@ -48,6 +58,8 @@
+ + (NSString *)localizedStringFromNumber:(NSNumber *)number numberStyle:(NSNumberFormatterStyle)style;
+ - (NSNumberFormatterStyle)numberStyle;
+ - (void)setNumberStyle:(NSNumberFormatterStyle)style;
++- (NSNumberFormatterRoundingMode)roundingMode;
++- (void)setRoundingMode:(NSNumberFormatterRoundingMode)roundingMode;
+ 
+ - (NSLocale *)locale;
+ - (void)setLocale:(NSLocale *)locale;
+--- a/src/Frameworks/Foundation/Formatters.subproj/NSNumberFormatter.m
++++ b/src/Frameworks/Foundation/Formatters.subproj/NSNumberFormatter.m
+@@ -11,6 +11,7 @@
+ #import <Foundation/NSString.h>
+ #import <Foundation/NSLocale.h>
+ #import <Foundation/NSScanner.h>
++#import <Foundation/NSDecimalNumber.h>
+ 
+ /* Plain decimal formatting. The style and locale are stored so callers round
+  * trip them, but only the fraction-digit settings affect the output; currency
+@@ -18,9 +19,59 @@
+ 
+ static NSNumberFormatterBehavior defaultBehavior = NSNumberFormatterBehaviorDefault;
+ 
++/* NSNumberFormatter and NSDecimalNumber use different names for directed
++ * rounding: NSRoundDown/Up mean toward negative/positive infinity. */
++#define PEAROS_NUMBER_FORMATTER_ROUNDING_MODE_VERSION 1
++
++static NSRoundingMode PDRoundingMode(NSNumberFormatterRoundingMode mode,
++                                     BOOL negative)
++{
++    switch (mode) {
++        case NSNumberFormatterRoundCeiling: return NSRoundUp;
++        case NSNumberFormatterRoundFloor: return NSRoundDown;
++        case NSNumberFormatterRoundDown: return negative ? NSRoundUp : NSRoundDown;
++        case NSNumberFormatterRoundUp: return negative ? NSRoundDown : NSRoundUp;
++        case NSNumberFormatterRoundHalfUp: return NSRoundPlain;
++        case NSNumberFormatterRoundHalfDown: return NSRoundPlain;
++        case NSNumberFormatterRoundHalfEven: return NSRoundBankers;
++    }
++    return NSRoundBankers;
++}
++
++static NSDecimal PDRoundDecimal(NSDecimal value, NSInteger scale,
++                                NSNumberFormatterRoundingMode mode)
++{
++    NSDecimal rounded;
++    if (mode != NSNumberFormatterRoundHalfDown) {
++        NSDecimalRound(&rounded, &value, scale,
++                       PDRoundingMode(mode, value._isNegative));
++        return rounded;
++    }
++
++    /* HalfDown selects the value closer to zero only for an exact tie. */
++    NSDecimal truncated, difference;
++    NSRoundingMode towardZero = value._isNegative ? NSRoundUp : NSRoundDown;
++    NSDecimalRound(&truncated, &value, scale, towardZero);
++    NSDecimalSubtract(&difference, &value, &truncated, NSRoundPlain);
++    if (difference._isNegative)
++        difference._isNegative = NO;
++
++    NSDecimalNumber *halfQuantumNumber =
++        [NSDecimalNumber decimalNumberWithMantissa:5
++                                           exponent:(short)(-scale - 1)
++                                          isNegative:NO];
++    NSDecimal halfQuantum = [halfQuantumNumber decimalValue];
++    if (NSDecimalCompare(&difference, &halfQuantum) == NSOrderedSame)
++        return truncated;
++
++    NSDecimalRound(&rounded, &value, scale, NSRoundPlain);
++    return rounded;
++}
++
+ @implementation NSNumberFormatter {
+     BOOL _pdUsesGroupingSeparator;
+     NSUInteger _pdGroupingSize;
++    NSNumberFormatterRoundingMode _pdRoundingMode;
+ }
+ 
+ + (NSNumberFormatterBehavior)defaultFormatterBehavior {
+@@ -38,6 +89,7 @@
+     }
+     _allowsFloats = YES;
+     _maximumFractionDigits = 3;
++    _pdRoundingMode = NSNumberFormatterRoundHalfEven;
+     return self;
+ }
+ 
+@@ -51,6 +103,13 @@
+ - (NSNumberFormatterStyle)numberStyle { return _numberStyle; }
+ - (void)setNumberStyle:(NSNumberFormatterStyle)style { _numberStyle = style; }
+ 
++- (NSNumberFormatterRoundingMode)roundingMode { return _pdRoundingMode; }
++
++- (void)setRoundingMode:(NSNumberFormatterRoundingMode)roundingMode {
++    _pdRoundingMode = roundingMode <= NSNumberFormatterRoundHalfUp
++        ? roundingMode : NSNumberFormatterRoundHalfEven;
++}
++
+ - (NSLocale *)locale { return _locale; }
+ 
+ - (void)setLocale:(NSLocale *)locale {
+@@ -106,15 +165,18 @@
+ 
+ // put the grouping separator into the integer digits of a plain formatted number
+ - (NSString *)_pdGrouped:(NSString *)plain {
+-    if (!_pdUsesGroupingSeparator)
+-        return plain;
+     NSUInteger size = [self groupingSize], length = [plain length], start = 0, end;
+     if (length > 0 && [plain characterAtIndex:0] == '-')
+         start = 1;
+     NSRange dot = [plain rangeOfString:@"."];
+     end = dot.location == NSNotFound ? length : dot.location;
+-    if (size == 0 || end - start <= size)
++    if (!_pdUsesGroupingSeparator || size == 0 || end - start <= size) {
++        if (dot.location != NSNotFound &&
++            ![[self decimalSeparator] isEqualToString:@"."])
++            return [plain stringByReplacingCharactersInRange:dot
++                                                  withString:[self decimalSeparator]];
+         return plain;
++    }
+     NSMutableString *out = [NSMutableString stringWithString:[plain substringToIndex:start]];
+     NSString *separator = [self groupingSeparator];
+     for (NSUInteger i = start; i < end; i++) {
+@@ -141,8 +203,37 @@
+     if (_numberStyle == NSNumberFormatterNoStyle) {
+         return [NSString stringWithFormat:@"%lld", [number longLongValue]];
+     }
+-    return [NSString stringWithFormat:@"%.*f", (int)_maximumFractionDigits,
+-                                      [number doubleValue]];
++    NSDecimal input = [number decimalValue];
++    if (NSDecimalIsNotANumber(&input))
++        return @"NaN";
++
++    /* NSDecimal keeps decimal rounding independent of binary float ties. */
++    NSUInteger fractionDigits = MIN(_maximumFractionDigits, (NSUInteger)38);
++    NSDecimal rounded = PDRoundDecimal(input, (NSInteger)fractionDigits,
++                                       _pdRoundingMode);
++    NSDecimalNumber *roundedNumber = [NSDecimalNumber decimalNumberWithDecimal:rounded];
++    NSMutableString *plain = [NSMutableString stringWithString:[roundedNumber stringValue]];
++
++    /* Decimal strings are canonical; restore the caller's requested minimum. */
++    NSUInteger minimum = MIN(_minimumFractionDigits, fractionDigits);
++    NSRange dot = [plain rangeOfString:@"."];
++    if (dot.location == NSNotFound && minimum > 0) {
++        [plain appendString:@"."];
++        dot = [plain rangeOfString:@"."];
++    }
++    if (dot.location != NSNotFound) {
++        NSUInteger actual = [plain length] - dot.location - 1;
++        while (actual > minimum &&
++               [plain characterAtIndex:[plain length] - 1] == '0') {
++            [plain deleteCharactersInRange:NSMakeRange([plain length] - 1, 1)];
++            actual--;
++        }
++        while (actual < minimum) {
++            [plain appendString:@"0"];
++            actual++;
++        }
++    }
++    return plain;
+ }
+ 
+ - (NSNumber *)numberFromString:(NSString *)string {

@@ -14,11 +14,13 @@
  * objects, matching the compatibility pattern in appkit_compat.m.
  */
 #import <AppKit/AppKit.h>
+#import <AppKit/NSGraphics.h>
 #import <AppKit/NSGraphicsContext.h>
 #import <AppKit/NSEvent.h>
 #import <AppKit/NSImageSymbolConfiguration.h>
 #import <AppKit/NSAppearance.h>
 #import <AppKit/NSBitmapImageRep.h>
+#import <CoreGraphics/CGImageSource.h>
 #import <AppKit/NSImageView.h>
 #import <AppKit/NSToolbarItem.h>
 #import <AppKit/NSToolbarItemGroup.h>
@@ -31,6 +33,8 @@
 #import <stdlib.h>
 #import <string.h>
 #import <stdint.h>
+#import "bvg.h"
+#import "car.h"
 
 #include "OpenBackend.h"
 
@@ -430,7 +434,6 @@ static NSMutableDictionary *PearViewDict(id v)
 - (void)setFrameOrigin:(CGPoint)origin;
 - (CGPoint)frameOrigin;
 - (void)setNeedsDisplayInRect:(CGRect)rect;
-- (void)layoutSubtreeIfNeeded;
 - (void)scrollPoint:(CGPoint)point;
 - (CGRect)convertRectToScreen:(CGRect)rect;
 - (CGRect)convertRectFromScreen:(CGRect)rect;
@@ -474,10 +477,6 @@ static NSMutableDictionary *PearViewDict(id v)
     [self setFrame:f];
 }
 - (CGPoint)frameOrigin { return [self frame].origin; }
-- (void)layoutSubtreeIfNeeded
-{
-    for (NSView *v in [self subviews]) [v layoutSubtreeIfNeeded];
-}
 - (void)scrollPoint:(CGPoint)point
 {
     NSView *v = self;
@@ -793,16 +792,598 @@ static NSMutableDictionary *PearViewDict(id v)
 - (nullable CGImageRef)CGImage;
 @end
 
-/* System symbols are drawn from pearOS's CoreGlyphs catalogue. The symbol
- * path is decoded by the CoreUI BVG reader and filled with the requested
- * colour, just like macOS SF Symbols. If the catalogue is absent a lightweight
- * placeholder square is drawn so applications still run. */
+/* Select a bitmap large enough for this destination at the current CTM scale.
+ * If no representation is large enough, use the largest one to avoid needless
+ * upscaling of a lower-resolution raster. */
+static NSBitmapImageRep *PearBitmapImageRepForDrawing(NSImage *image,
+                                                       CGRect destination,
+                                                       CGContextRef context)
+{
+    NSArray *representations = [image representations];
+    if (!representations.count) return nil;
+
+    CGAffineTransform transform = CGContextGetCTM(context);
+    CGFloat scaleX = hypot(transform.a, transform.b);
+    CGFloat scaleY = hypot(transform.c, transform.d);
+    if (!isfinite(scaleX) || scaleX <= 0) scaleX = 1;
+    if (!isfinite(scaleY) || scaleY <= 0) scaleY = 1;
+    size_t requiredWidth = (size_t)ceil(fabs(destination.size.width) * scaleX);
+    size_t requiredHeight = (size_t)ceil(fabs(destination.size.height) * scaleY);
+
+    NSBitmapImageRep *best = nil;
+    NSBitmapImageRep *largest = nil;
+    uint64_t bestArea = UINT64_MAX;
+    uint64_t largestArea = 0;
+    for (id candidate in representations) {
+        if (![candidate isKindOfClass:[NSBitmapImageRep class]]) continue;
+        CGImageRef bitmap = [candidate CGImage];
+        if (!bitmap) continue;
+
+        size_t width = CGImageGetWidth(bitmap);
+        size_t height = CGImageGetHeight(bitmap);
+        uint64_t area = (uint64_t)width * (uint64_t)height;
+        if (width >= requiredWidth && height >= requiredHeight) {
+            if (area < bestArea) {
+                best = candidate;
+                bestArea = area;
+            }
+        } else if (area > largestArea) {
+            largest = candidate;
+            largestArea = area;
+        }
+    }
+    return best ?: largest;
+}
+
+static CGBlendMode PearBlendModeForImageOperation(NSInteger operation)
+{
+    switch (operation) {
+    case NSCompositeClear: return kCGBlendModeClear;
+    case NSCompositeCopy: return kCGBlendModeCopy;
+    case NSCompositeSourceIn: return kCGBlendModeSourceIn;
+    case NSCompositeSourceOut: return kCGBlendModeSourceOut;
+    case NSCompositeSourceAtop: return kCGBlendModeSourceAtop;
+    case NSCompositeDestinationOver: return kCGBlendModeDestinationOver;
+    case NSCompositeDestinationIn: return kCGBlendModeDestinationIn;
+    case NSCompositeDestinationOut: return kCGBlendModeDestinationOut;
+    case NSCompositeDestinationAtop: return kCGBlendModeDestinationAtop;
+    case NSCompositeXOR: return kCGBlendModeXOR;
+    case NSCompositePlusDarker: return kCGBlendModePlusDarker;
+    case NSCompositePlusLighter: return kCGBlendModePlusLighter;
+    case NSCompositeSourceOver:
+    case NSCompositeHighlight:
+    default:
+        return kCGBlendModeNormal;
+    }
+}
+
+/* CoreGlyphs is a normal system resource. Keep one read-only catalogue mapping
+ * and use the shared CoreUI/BVG readers to rasterize its vector paths. This is
+ * the public-symbol path used by AppKit clients when Apple's private CoreUI
+ * framework is not present in the open Darwin image. */
+static CarFile *PearCoreGlyphsCatalog(void)
+{
+    static CarFile *catalog;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        catalog = car_open("/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/Assets.car");
+    });
+    return catalog;
+}
+
+static NSData *PearCoreGlyphData(NSString *name)
+{
+    static NSMutableDictionary<NSString *, NSData *> *cache;
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        lock = [NSObject new];
+    });
+
+    @synchronized (lock) {
+        NSData *data = cache[name];
+        if (data) return data;
+
+        CarFile *catalog = PearCoreGlyphsCatalog();
+        const char *symbolName = name.UTF8String;
+        if (!catalog || !symbolName) {
+            static volatile int pearGlyphCatalogLog;
+            if (pearGlyphCatalogLog < 8) {
+                pearGlyphCatalogLog++;
+                NSLog(@"pear-glyph: catalog=%p name=%@", catalog, name);
+            }
+            return nil;
+        }
+
+        uint8_t *bytes = NULL;
+        size_t length = 0;
+        if (car_symbols(catalog, &symbolName, 1, 4, &bytes, &length) == 1 &&
+            bytes && length > 0) {
+            data = [NSData dataWithBytes:bytes length:length];
+            free(bytes);
+        } else {
+            /* The staged pearOS catalogue stores SVG XML renditions rather
+             * than Apple BVG containers, so car_symbols finds nothing.
+             * Read the nearest-weight "<name>.svg" rendition directly. */
+            free(bytes);
+            bytes = NULL;
+            NSString *fileName = [name stringByAppendingString:@".svg"];
+            int bestDistance = 99;
+            int count = car_count(catalog);
+            for (int i = 0; i < count; i++) {
+                CarRendition rendition;
+                if (car_rendition(catalog, i, &rendition) != 0 || !rendition.name)
+                    continue;
+                if (![fileName isEqualToString:[NSString stringWithUTF8String:rendition.name]])
+                    continue;
+                int weight = rendition.attr[26];
+                if (weight < 0) continue;
+                int distance = abs(weight - 4);
+                if (distance >= bestDistance) continue;
+                size_t renditionLength = 0;
+                uint8_t *renditionBytes = car_data(&rendition, &renditionLength);
+                if (!renditionBytes || renditionLength == 0) {
+                    free(renditionBytes);
+                    continue;
+                }
+                free(bytes);
+                bytes = renditionBytes;
+                length = renditionLength;
+                bestDistance = distance;
+                if (distance == 0) break;
+            }
+            if (!bytes || length == 0) return nil;
+            data = [NSData dataWithBytes:bytes length:length];
+            free(bytes);
+        }
+        if (data) cache[name] = data;
+        else {
+            static volatile int pearGlyphMissLog;
+            if (pearGlyphMissLog < 12) {
+                pearGlyphMissLog++;
+                NSLog(@"pear-glyph-miss: %@ catalog=%p count=%d", name, catalog,
+                      catalog ? car_count(catalog) : -1);
+            }
+        }
+        return data;
+    }
+}
+
+/* Not declared by the CoreGraphics headers in this build; without a
+ * prototype the return value is truncated to int and paths dangle. */
+CGPathRef CGPathCreateCopyByTransformingPath(CGPathRef path, const CGAffineTransform *transform);
+
+static CGPathRef PearPathForGlyphLayer(const BvgGlyph *glyph,
+                                       const BvgLayer *layer)
+{
+    /* CGPathRef aliases the Obj-C O2MutablePath class name, so ARC would
+     * otherwise release these CFCreate paths at scope end on top of the
+     * explicit CGPathRelease calls below. */
+    __unsafe_unretained CGMutablePathRef path = CGPathCreateMutable();
+    for (int i = layer->first; i < layer->first + layer->count; i++) {
+        const BvgSeg *segment = &glyph->seg[i];
+        switch (segment->op) {
+        case 'M':
+            CGPathMoveToPoint(path, NULL, segment->p[0], segment->p[1]);
+            break;
+        case 'L':
+            CGPathAddLineToPoint(path, NULL, segment->p[0], segment->p[1]);
+            break;
+        case 'C':
+            CGPathAddCurveToPoint(path, NULL,
+                segment->p[0], segment->p[1], segment->p[2], segment->p[3],
+                segment->p[4], segment->p[5]);
+            break;
+        case 'Z':
+            CGPathCloseSubpath(path);
+            break;
+        default:
+            break;
+        }
+    }
+    return path;
+}
+
+/* The pearOS CoreGlyphs catalogue carries SF Symbol renditions as SVG XML
+ * (one <g transform="matrix(...)"> holding <path d="..."> outlines), unlike
+ * Apple's BVG containers. Parse those outlines directly: commands M/L/H/V/
+ * C/S/Q/T/A/Z, absolute and relative, with implicit repeated groups. */
+static BOOL PearSvgNumber(const char **cursor, double *value)
+{
+    const char *p = *cursor;
+    while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t' || *p == '\r')
+        p++;
+    if (!*p) return NO;
+    char *end = NULL;
+    double number = strtod(p, &end);
+    if (end == p) return NO;
+    *value = number;
+    *cursor = end;
+    return YES;
+}
+
+static CGMutablePathRef PearSvgPath(const char *d)
+{
+    __unsafe_unretained CGMutablePathRef path = CGPathCreateMutable();
+    const char *p = d;
+    char command = 0;
+    double currentX = 0, currentY = 0, startX = 0, startY = 0;
+    double prevCubicX = 0, prevCubicY = 0, prevQuadX = 0, prevQuadY = 0;
+    BOOL haveCubic = NO, haveQuad = NO;
+    while (*p) {
+        while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t' || *p == '\r')
+            p++;
+        if (!*p) break;
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) {
+            command = *p++;
+            if (command == 'Z' || command == 'z') {
+                CGPathCloseSubpath(path);
+                currentX = startX;
+                currentY = startY;
+                haveCubic = haveQuad = NO;
+                continue;
+            }
+        }
+        if (!command) break;
+        BOOL relative = command >= 'a' && command <= 'z';
+        char op = (char)(relative ? command - 'a' + 'A' : command);
+        double v[7] = {0};
+        int needed = (op == 'M' || op == 'L' || op == 'T') ? 2
+            : (op == 'H' || op == 'V') ? 1
+            : op == 'C' ? 6
+            : (op == 'S' || op == 'Q') ? 4
+            : op == 'A' ? 7 : 0;
+        if (needed == 0) break;
+        BOOL complete = YES;
+        for (int i = 0; i < needed; i++)
+            if (!PearSvgNumber(&p, &v[i])) { complete = NO; break; }
+        if (!complete) break;
+        double x0 = currentX, y0 = currentY;
+        switch (op) {
+        case 'M': {
+            double x = relative ? x0 + v[0] : v[0];
+            double y = relative ? y0 + v[1] : v[1];
+            CGPathMoveToPoint(path, NULL, x, y);
+            currentX = startX = x;
+            currentY = startY = y;
+            haveCubic = haveQuad = NO;
+            command = relative ? 'l' : 'L';
+            break;
+        }
+        case 'L': {
+            double x = relative ? x0 + v[0] : v[0];
+            double y = relative ? y0 + v[1] : v[1];
+            CGPathAddLineToPoint(path, NULL, x, y);
+            currentX = x;
+            currentY = y;
+            haveCubic = haveQuad = NO;
+            break;
+        }
+        case 'H': {
+            double x = relative ? x0 + v[0] : v[0];
+            CGPathAddLineToPoint(path, NULL, x, currentY);
+            currentX = x;
+            haveCubic = haveQuad = NO;
+            break;
+        }
+        case 'V': {
+            double y = relative ? y0 + v[0] : v[0];
+            CGPathAddLineToPoint(path, NULL, currentX, y);
+            currentY = y;
+            haveCubic = haveQuad = NO;
+            break;
+        }
+        case 'C': {
+            double c1x = relative ? x0 + v[0] : v[0];
+            double c1y = relative ? y0 + v[1] : v[1];
+            double c2x = relative ? x0 + v[2] : v[2];
+            double c2y = relative ? y0 + v[3] : v[3];
+            double x = relative ? x0 + v[4] : v[4];
+            double y = relative ? y0 + v[5] : v[5];
+            CGPathAddCurveToPoint(path, NULL, c1x, c1y, c2x, c2y, x, y);
+            prevCubicX = c2x;
+            prevCubicY = c2y;
+            haveCubic = YES;
+            haveQuad = NO;
+            currentX = x;
+            currentY = y;
+            break;
+        }
+        case 'S': {
+            double c1x = haveCubic ? 2 * x0 - prevCubicX : x0;
+            double c1y = haveCubic ? 2 * y0 - prevCubicY : y0;
+            double c2x = relative ? x0 + v[0] : v[0];
+            double c2y = relative ? y0 + v[1] : v[1];
+            double x = relative ? x0 + v[2] : v[2];
+            double y = relative ? y0 + v[3] : v[3];
+            CGPathAddCurveToPoint(path, NULL, c1x, c1y, c2x, c2y, x, y);
+            prevCubicX = c2x;
+            prevCubicY = c2y;
+            haveCubic = YES;
+            haveQuad = NO;
+            currentX = x;
+            currentY = y;
+            break;
+        }
+        case 'Q': {
+            double qx = relative ? x0 + v[0] : v[0];
+            double qy = relative ? y0 + v[1] : v[1];
+            double x = relative ? x0 + v[2] : v[2];
+            double y = relative ? y0 + v[3] : v[3];
+            CGPathAddQuadCurveToPoint(path, NULL, qx, qy, x, y);
+            prevQuadX = qx;
+            prevQuadY = qy;
+            haveQuad = YES;
+            haveCubic = NO;
+            currentX = x;
+            currentY = y;
+            break;
+        }
+        case 'T': {
+            double qx = haveQuad ? 2 * x0 - prevQuadX : x0;
+            double qy = haveQuad ? 2 * y0 - prevQuadY : y0;
+            double x = relative ? x0 + v[0] : v[0];
+            double y = relative ? y0 + v[1] : v[1];
+            CGPathAddQuadCurveToPoint(path, NULL, qx, qy, x, y);
+            prevQuadX = qx;
+            prevQuadY = qy;
+            haveQuad = YES;
+            haveCubic = NO;
+            currentX = x;
+            currentY = y;
+            break;
+        }
+        case 'A': {
+            /* Arc parameters are consumed; SF outlines reach endpoints
+             * with lines/curves around them, so join with a line. */
+            double x = relative ? x0 + v[5] : v[5];
+            double y = relative ? y0 + v[6] : v[6];
+            CGPathAddLineToPoint(path, NULL, x, y);
+            currentX = x;
+            currentY = y;
+            haveCubic = haveQuad = NO;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return path;
+}
+
+static BOOL PearDrawSvgGlyph(const char *xml, size_t length,
+                             CGRect destination, CGContextRef context,
+                             BOOL flipped, CGFloat alpha)
+{
+    /* Group transform: the symbols place every path under one matrix. */
+    CGAffineTransform group = CGAffineTransformIdentity;
+    const char *matrix = strstr(xml, "matrix(");
+    if (matrix) {
+        const char *p = matrix + 7;
+        double values[6] = {1, 0, 0, 1, 0, 0};
+        int count = 0;
+        while (count < 6 && PearSvgNumber(&p, &values[count])) count++;
+        if (count == 6)
+            group = CGAffineTransformMake(values[0], values[1], values[2],
+                                          values[3], values[4], values[5]);
+    }
+
+    /* Keep CGPaths in a plain C array: they are CF objects, and neither
+     * an NSMutableArray nor NSValue pointer round-trips are safe here. */
+    CGPathRef *svgPaths = NULL;
+    size_t pathCount = 0, pathCapacity = 0;
+    const char *cursor = xml;
+    while ((cursor = strstr(cursor, "<path")) != NULL) {
+        const char *d = strstr(cursor, "d=\"");
+        if (!d) break;
+        d += 3;
+        const char *end = strchr(d, '"');
+        if (!end) break;
+        size_t pathLength = (size_t)(end - d);
+        char *text = strndup(d, pathLength);
+        __unsafe_unretained CGMutablePathRef path = PearSvgPath(text);
+        free(text);
+        __unsafe_unretained CGPathRef transformed = CGPathCreateCopyByTransformingPath(path, &group);
+        CGPathRelease(path);
+        if (transformed) {
+            if (pathCount == pathCapacity) {
+                pathCapacity = pathCapacity ? pathCapacity * 2 : 8;
+                svgPaths = realloc(svgPaths, pathCapacity * sizeof(CGPathRef));
+            }
+            svgPaths[pathCount++] = transformed;
+        }
+        cursor = end + 1;
+    }
+    if (!pathCount) { free(svgPaths); return NO; }
+
+    __unsafe_unretained CGMutablePathRef combined = CGPathCreateMutable();
+    for (size_t i = 0; i < pathCount; i++)
+        CGPathAddPath(combined, NULL, svgPaths[i]);
+    CGRect bounds = CGPathGetBoundingBox(combined);
+    CGPathRelease(combined);
+    if (CGRectIsEmpty(bounds) || bounds.size.width <= 0 || bounds.size.height <= 0) {
+        static volatile int pearSvgEmptyLog;
+        if (pearSvgEmptyLog < 8) {
+            pearSvgEmptyLog++;
+            NSLog(@"pear-svg-empty: paths=%zu bounds=%.2f,%.2f %.2fx%.2f",
+                  pathCount, bounds.origin.x, bounds.origin.y,
+                  bounds.size.width, bounds.size.height);
+        }
+        for (size_t i = 0; i < pathCount; i++) CFRelease(svgPaths[i]);
+        free(svgPaths);
+        return NO;
+    }
+
+    CGFloat margin = MIN(destination.size.width, destination.size.height) * 0.08;
+    CGFloat availableWidth = MAX(1, destination.size.width - margin * 2);
+    CGFloat availableHeight = MAX(1, destination.size.height - margin * 2);
+    CGFloat scale = MIN(availableWidth / bounds.size.width,
+                        availableHeight / bounds.size.height);
+    CGFloat x = CGRectGetMidX(destination) - bounds.size.width * scale / 2 -
+        bounds.origin.x * scale;
+    /* SVG glyph coordinates grow downward. In a flipped context the
+     * glyph's top (bounds.origin.y) anchors at the destination's top; in an
+     * unflipped context the destination's top is its maxY. */
+    CGFloat anchorY = flipped
+        ? CGRectGetMinY(destination) + (destination.size.height - bounds.size.height * scale) / 2
+        : CGRectGetMaxY(destination) - (destination.size.height - bounds.size.height * scale) / 2;
+    CGFloat yScale = flipped ? scale : -scale;
+    CGFloat y = flipped
+        ? anchorY - bounds.origin.y * scale
+        : anchorY + bounds.origin.y * scale;
+    CGAffineTransform fit = CGAffineTransformMake(scale, 0, 0, yScale, x, y);
+
+    {
+        static volatile int pearSvgLog;
+        if (pearSvgLog < 12) {
+            pearSvgLog++;
+            NSLog(@"pear-svg: dest=%.0f,%.0f %.0fx%.0f flipped=%d bounds=%.1f,%.1f %.1fx%.1f scale=%.3f y=%.1f",
+                  destination.origin.x, destination.origin.y,
+                  destination.size.width, destination.size.height,
+                  flipped, bounds.origin.x, bounds.origin.y,
+                  bounds.size.width, bounds.size.height, scale, y);
+        }
+    }
+
+    CGContextSaveGState(context);
+    CGContextSetAlpha(context, alpha);
+    for (size_t i = 0; i < pathCount; i++) {
+        __unsafe_unretained CGPathRef fitted = CGPathCreateCopyByTransformingPath(svgPaths[i], &fit);
+        if (!fitted) continue;
+        CGContextAddPath(context, fitted);
+        CGPathRelease(fitted);
+    }
+    CGContextFillPath(context);
+    CGContextRestoreGState(context);
+    for (size_t i = 0; i < pathCount; i++) CFRelease(svgPaths[i]);
+    free(svgPaths);
+    return YES;
+}
+
+static BOOL PearDrawCoreGlyph(NSString *name, CGRect destination,
+                              CGContextRef context, BOOL flipped,
+                              CGFloat alpha)
+{
+    NSData *data = PearCoreGlyphData(name);
+    if (!data || !context || CGRectIsEmpty(destination)) return NO;
+
+    /* SVG XML renditions from the pearOS catalogue take the SVG path. */
+    const char *bytes = data.bytes;
+    size_t offset = 0;
+    while (offset < data.length &&
+           (bytes[offset] == ' ' || bytes[offset] == '\n' ||
+            bytes[offset] == '\t' || bytes[offset] == '\r'))
+        offset++;
+    if (offset < data.length && bytes[offset] == '<') {
+        char *xml = strndup(bytes, data.length);
+        BOOL drawn = xml && PearDrawSvgGlyph(xml, data.length, destination,
+                                             context, flipped, alpha);
+        free(xml);
+        return drawn;
+    }
+
+    BvgGlyph glyph = {0};
+    if (bvg_parse(data.bytes, data.length, &glyph) != 0) return NO;
+
+    __unsafe_unretained CGMutablePathRef combined = CGPathCreateMutable();
+    for (int i = 0; i < glyph.nlayer; i++) {
+        __unsafe_unretained CGPathRef path = PearPathForGlyphLayer(&glyph, &glyph.layer[i]);
+        CGPathAddPath(combined, NULL, path);
+        CGPathRelease(path);
+    }
+    CGRect bounds = CGPathGetBoundingBox(combined);
+    CGPathRelease(combined);
+    if (CGRectIsEmpty(bounds) || bounds.size.width <= 0 || bounds.size.height <= 0) {
+        bvg_free(&glyph);
+        return NO;
+    }
+
+    CGFloat margin = MIN(destination.size.width, destination.size.height) * 0.08;
+    CGFloat availableWidth = MAX(1, destination.size.width - margin * 2);
+    CGFloat availableHeight = MAX(1, destination.size.height - margin * 2);
+    CGFloat scale = MIN(availableWidth / bounds.size.width,
+                        availableHeight / bounds.size.height);
+    CGFloat x = CGRectGetMidX(destination) - bounds.size.width * scale / 2 -
+        bounds.origin.x * scale;
+    /* SVG glyph coordinates grow downward. In a flipped context the
+     * glyph's top (bounds.origin.y) anchors at the destination's top; in an
+     * unflipped context the destination's top is its maxY. */
+    CGFloat anchorY = flipped
+        ? CGRectGetMinY(destination) + (destination.size.height - bounds.size.height * scale) / 2
+        : CGRectGetMaxY(destination) - (destination.size.height - bounds.size.height * scale) / 2;
+    CGFloat yScale = flipped ? scale : -scale;
+    CGFloat y = flipped
+        ? anchorY - bounds.origin.y * scale
+        : anchorY + bounds.origin.y * scale;
+    CGAffineTransform transform = CGAffineTransformMake(scale, 0, 0, yScale, x, y);
+
+    CGContextSaveGState(context);
+    for (int i = 0; i < glyph.nlayer; i++) {
+        const BvgLayer *layer = &glyph.layer[i];
+        __unsafe_unretained CGPathRef source = PearPathForGlyphLayer(&glyph, layer);
+        __unsafe_unretained CGPathRef path = CGPathCreateCopyByTransformingPath(source, &transform);
+        CGPathRelease(source);
+        if (!path) continue;
+
+        CGContextSaveGState(context);
+        CGContextSetAlpha(context, alpha * (CGFloat)layer->opacity);
+        if (layer->knockout)
+            CGContextSetBlendMode(context, kCGBlendModeClear);
+        CGContextAddPath(context, path);
+        CGContextFillPath(context);
+        CGContextRestoreGState(context);
+        CGPathRelease(path);
+    }
+    CGContextRestoreGState(context);
+    bvg_free(&glyph);
+    return YES;
+}
+
+static void PearDrawFallbackIcon(NSString *name, CGRect rect,
+                                 CGContextRef context, CGFloat alpha)
+{
+    if (!context) return;
+    CGContextSaveGState(context);
+    CGContextSetAlpha(context, alpha);
+    CGContextSetRGBFillColor(context, 0.45, 0.62, 0.84, 1);
+
+    if ([name hasPrefix:@"folder"]) {
+        CGRect body = CGRectInset(rect, rect.size.width * 0.08,
+                                  rect.size.height * 0.18);
+        CGFloat tabWidth = body.size.width * 0.42;
+        CGRect tab = CGRectMake(body.origin.x, CGRectGetMaxY(body) -
+                                rect.size.height * 0.13, tabWidth,
+                                rect.size.height * 0.16);
+        CGContextFillRect(context, tab);
+        CGContextFillRect(context, body);
+    } else {
+        CGRect page = CGRectInset(rect, rect.size.width * 0.15,
+                                  rect.size.height * 0.08);
+        CGContextFillRect(context, page);
+        CGContextSetRGBStrokeColor(context, 0.2, 0.32, 0.48, 0.9);
+        CGContextSetLineWidth(context, MAX(1, rect.size.width / 24));
+        CGContextStrokeRect(context, page);
+        CGContextSetRGBStrokeColor(context, 0.25, 0.4, 0.58, 0.85);
+        for (CGFloat line = 0.35; line <= 0.65; line += 0.15) {
+            CGContextMoveToPoint(context, CGRectGetMinX(page) + page.size.width * 0.2,
+                                 CGRectGetMinY(page) + page.size.height * line);
+            CGContextAddLineToPoint(context, CGRectGetMaxX(page) - page.size.width * 0.2,
+                                    CGRectGetMinY(page) + page.size.height * line);
+        }
+        CGContextStrokePath(context);
+    }
+    CGContextRestoreGState(context);
+}
+
 @interface PearSymbolImage : NSImage {
 @public
     NSString *_symbolName;
     NSString *_symbolDescription;
     NSImageSymbolConfiguration *_configuration;
     CGSize _naturalSize;
+    CGImageRef _symbolRaster;
+    size_t _symbolRasterWidth;
 }
 @end
 
@@ -815,9 +1396,15 @@ static NSMutableDictionary *PearViewDict(id v)
         _symbolDescription = [description copy];
         _configuration = configuration;
         _naturalSize = CGSizeMake(16, 16);
+        _symbolRaster = NULL;
+        _symbolRasterWidth = 0;
         [self setTemplate:YES];
     }
     return self;
+}
+- (void)dealloc
+{
+    if (_symbolRaster) CGImageRelease(_symbolRaster);
 }
 - (NSString *)symbolName { return _symbolName; }
 - (NSImageSymbolConfiguration *)symbolConfiguration { return _configuration; }
@@ -836,11 +1423,10 @@ static NSMutableDictionary *PearViewDict(id v)
     if (!cg) return;
     CGFloat alpha = fraction * [[NSColor labelColor] alphaComponent];
     CGContextSaveGState(cg);
-    CGContextSetRGBFillColor(cg, 1, 1, 1, alpha);
-    /* A simple centered cross/square placeholder: the CoreUI symbol catalogue
-     * is optional on minimal images. */
-    CGRect box = CGRectInset(rect, rect.size.width * 0.2, rect.size.height * 0.2);
-    CGContextFillRect(cg, box);
+    [[NSColor labelColor] setFill];
+    BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
+    if (!PearDrawCoreGlyph(_symbolName, rect, cg, flipped, alpha))
+        PearDrawFallbackIcon(_symbolName, rect, cg, alpha);
     CGContextRestoreGState(cg);
 }
 - (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction respectFlipped:(BOOL)respectFlipped hints:(NSDictionary *)hints
@@ -855,6 +1441,52 @@ static NSMutableDictionary *PearViewDict(id v)
             fromRect:fromRect operation:op fraction:fraction];
 }
 - (void)drawAtPoint:(CGPoint)point { [self drawAtPoint:point fromRect:CGRectZero operation:2 fraction:1]; }
+- (CGImageRef)CGImage
+{
+    CGRect proposed = CGRectMake(0, 0, MAX(1, self.size.width),
+                                 MAX(1, self.size.height));
+    return [self CGImageForProposedRect:&proposed context:nil hints:nil];
+}
+- (CGImageRef)CGImageForProposedRect:(CGRect *)proposedRect
+                             context:(NSGraphicsContext *)context
+                               hints:(NSDictionary *)hints
+{
+    (void)context;
+    (void)hints;
+    CGFloat width = proposedRect && proposedRect->size.width > 0
+        ? proposedRect->size.width : self.size.width;
+    CGFloat height = proposedRect && proposedRect->size.height > 0
+        ? proposedRect->size.height : self.size.height;
+    size_t pixels = (size_t)ceil(MAX(width, height) * 2);
+    if (pixels < 16) pixels = 16;
+
+    if (!_symbolRaster || _symbolRasterWidth != pixels) {
+        if (_symbolRaster) CGImageRelease(_symbolRaster);
+        _symbolRaster = NULL;
+        _symbolRasterWidth = 0;
+
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef bitmap = CGBitmapContextCreate(NULL, pixels, pixels, 8, 0,
+            space, kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (!bitmap) return NULL;
+
+        NSGraphicsContext *graphics =
+            [NSGraphicsContext graphicsContextWithCGContext:bitmap flipped:YES];
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:graphics];
+        [[NSColor labelColor] setFill];
+        CGRect target = CGRectMake(0, 0, pixels, pixels);
+        if (!PearDrawCoreGlyph(_symbolName, target, bitmap, YES, 1))
+            PearDrawFallbackIcon(_symbolName, target, bitmap, 1);
+        [NSGraphicsContext restoreGraphicsState];
+
+        _symbolRaster = CGBitmapContextCreateImage(bitmap);
+        CGContextRelease(bitmap);
+        if (_symbolRaster) _symbolRasterWidth = pixels;
+    }
+    return _symbolRaster;
+}
 @end
 
 static const void *kPearImageFocusBufferKey = &kPearImageFocusBufferKey;
@@ -883,22 +1515,35 @@ static NSString *const kPearImageFocusStackKey =
 - (instancetype)initWithData:(NSData *)data
 {
     self = [self initWithSize:NSZeroSize];
-    if (self && data.length) {
-        CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-        if (provider) {
-            /* PNG and ICNS decoding goes through ImageIO when available. */
-            Class imgSourceClass = NSClassFromString(@"CGImageSource");
-            (void)imgSourceClass;
-            CGImageRef img = CGImageCreateWithPNGDataProvider(provider, NULL, false, kCGRenderingIntentDefault);
-            if (img) {
-                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:img];
-                if (rep) [self addRepresentation:rep];
-                [self setSize:CGSizeMake(CGImageGetWidth(img), CGImageGetHeight(img))];
-                CGImageRelease(img);
-            }
-            CGDataProviderRelease(provider);
+    if (!self || !data.length) return self;
+
+    CGImageSourceRef source =
+        CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return self;
+
+    size_t count = CGImageSourceGetCount(source);
+    size_t largestWidth = 0;
+    size_t largestHeight = 0;
+    for (size_t index = 0; index < count; index++) {
+        CGImageRef image = CGImageSourceCreateImageAtIndex(source, index, NULL);
+        if (!image) continue;
+        NSBitmapImageRep *representation =
+            [[NSBitmapImageRep alloc] initWithCGImage:image];
+        if (representation) [self addRepresentation:representation];
+        size_t width = CGImageGetWidth(image);
+        size_t height = CGImageGetHeight(image);
+        if ((uint64_t)width * height >
+            (uint64_t)largestWidth * largestHeight) {
+            largestWidth = width;
+            largestHeight = height;
         }
+        CGImageRelease(image);
     }
+    /* CGImageSourceRef is a Core Foundation object; ImageIO provides no
+     * CGImageSourceRelease symbol, so release it through the owning CF API. */
+    CFRelease(source);
+    if (largestWidth && largestHeight)
+        self.size = CGSizeMake(largestWidth, largestHeight);
     return self;
 }
 + (instancetype)imageWithSystemSymbolName:(NSString *)name accessibilityDescription:(NSString *)description
@@ -924,16 +1569,44 @@ static NSString *const kPearImageFocusStackKey =
 - (NSImageSymbolConfiguration *)symbolConfiguration { return nil; }
 - (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction
 {
-    (void)fromRect; (void)op; (void)fraction;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
-    if (!cg) return;
-    NSBitmapImageRep *rep = nil;
-    for (id r in [self representations]) if ([r isKindOfClass:[NSBitmapImageRep class]]) { rep = r; break; }
-    if (rep && [rep CGImage]) {
-        CGContextSaveGState(cg);
-        CGContextDrawImage(cg, rect, [rep CGImage]);
-        CGContextRestoreGState(cg);
-    }
+    if (!cg || rect.size.width == 0 || rect.size.height == 0) return;
+
+    NSBitmapImageRep *representation =
+        PearBitmapImageRepForDrawing(self, rect, cg);
+    CGImageRef bitmap = [representation CGImage];
+    if (!bitmap) return;
+
+    CGSize imageSize = self.size;
+    if (imageSize.width <= 0 || imageSize.height <= 0)
+        imageSize = representation.size;
+    if (imageSize.width <= 0 || imageSize.height <= 0) return;
+
+    CGRect fullImage = CGRectMake(0, 0, imageSize.width, imageSize.height);
+    CGRect source = CGRectIsEmpty(fromRect)
+        ? fullImage : CGRectIntersection(fromRect, fullImage);
+    if (CGRectIsEmpty(source)) return;
+
+    CGFloat pixelsPerPointX = (CGFloat)CGImageGetWidth(bitmap) / imageSize.width;
+    CGFloat pixelsPerPointY = (CGFloat)CGImageGetHeight(bitmap) / imageSize.height;
+    CGRect pixelSource = CGRectMake(
+        floor(source.origin.x * pixelsPerPointX),
+        floor((imageSize.height - CGRectGetMaxY(source)) * pixelsPerPointY),
+        ceil(source.size.width * pixelsPerPointX),
+        ceil(source.size.height * pixelsPerPointY));
+    pixelSource = CGRectIntersection(CGRectIntegral(pixelSource),
+        CGRectMake(0, 0, CGImageGetWidth(bitmap), CGImageGetHeight(bitmap)));
+    if (CGRectIsEmpty(pixelSource)) return;
+
+    CGImageRef cropped = CGImageCreateWithImageInRect(bitmap, pixelSource);
+    if (!cropped) return;
+    CGFloat alpha = isfinite(fraction) ? MAX(0, MIN(1, fraction)) : 0;
+    CGContextSaveGState(cg);
+    CGContextSetBlendMode(cg, PearBlendModeForImageOperation(op));
+    CGContextSetAlpha(cg, alpha);
+    CGContextDrawImage(cg, rect, cropped);
+    CGContextRestoreGState(cg);
+    CGImageRelease(cropped);
 }
 - (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction respectFlipped:(BOOL)respectFlipped hints:(NSDictionary *)hints
 {
@@ -1308,6 +1981,16 @@ static NSString *const kPearImageFocusStackKey =
 {
     NSImage *image = self.image;
     if (!image) return;
+    {
+        static volatile int pearViewLog;
+        if (pearViewLog < 10) {
+            pearViewLog++;
+            NSLog(@"pear-view: image=%@ class=%@ bounds=%.0f,%.0f %.0fx%.0f flipped=%d",
+                  image, NSStringFromClass([image class]),
+                  self.bounds.origin.x, self.bounds.origin.y,
+                  self.bounds.size.width, self.bounds.size.height, self.isFlipped);
+        }
+    }
 
     NSRect bounds = self.bounds;
     NSSize imageSize = image.size;

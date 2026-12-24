@@ -27,7 +27,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Check things out and at least attempt a quick test before concluding that a given task will take a long time or is too large.
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
-- Prefer editing the source file directly into a temp dir, and then create a patch file out of the edited file.
+- **You should prefer copying and editing the source file directly into a temp directory, and then create a patch file out of the edited file.**
 - README should be short and concise.
 - Always commit both `xnu` (xnu must be pushed first) and this local repo and keep them in sync.
 - Prefer early return for failure/success on test scripts whenever possible.

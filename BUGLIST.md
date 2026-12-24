@@ -264,10 +264,7 @@
   tablet input to press the left button at the lower-right edge near (1178,573),
   move to (1078,499) while held, and release. The cursor visibly reached the
   new position, but the Finder frame did not change during or after the drag.
-  Serial recorded `00:21:38.979 ... mouse down at (1178,573)`. Screenshots:
-  `/tmp/opencode/pearos-resize-finder-before-final.png`,
-  `/tmp/opencode/pearos-resize-finder-during-final.png`, and
-  `/tmp/opencode/pearos-resize-finder-after-final.png`.
+  Serial recorded `00:21:38.979 ... mouse down at (1178,573)`.
 - **Expected:** Dragging the lower-right resize edge inward should shrink the
   window and move its lower-right corner with the pointer.
 - **Actual:** The pointer moved about 100 px left and 74 px up while the
@@ -276,3 +273,215 @@
   922×469. With the left button held, two successive QMP moves shrank it to
   872×432 and then 822×395. The upper-left corner stayed at (51,63).
   After release and moving the pointer away, the frame remained 822×395.
+
+- [x] - BUG-016: Finder folder-state saves throw a Foundation KVC exception
+- **Issue Details:** On the fresh diagnostic UEFI ISO at 1280×800, opened
+  Finder windows for `/System` and `/Applications`. Clicking a Finder toolbar
+  view-mode control triggered a run-loop exception while saving the folder's
+  `.DS_Store` state. This is a directly reproduced shared-runtime failure on
+  Finder's save path and is relevant to the reported flaky close-after-restore
+  case, which also saves folder state during `windowWillClose:`.
+- **Expected:** Standard KVC collection-operator paths used during folder-state
+  serialization should return their aggregate and complete the save without
+  interrupting the AppKit event.
+- **Actual:** The click raised
+  `NSUndefinedKeyException: [NSNumber valueForKey:] this class is not key value
+  coding-compliant for the key @min`. The diagnostic stack identifies
+  `FCDSStore write` → `FCBrowser saveFolderState` → `FCBrowser setViewMode:` →
+  `PearToolbarHost activateToolbarItem:`. Foundation's
+  `NSObject valueForKeyPath:` splits `@min.self` into ordinary KVC lookups,
+  leaving `@min` to be resolved as an NSNumber key.
+- **Reproduction Evidence:** The QEMU serial trace at the toolbar click recorded
+  event type 3 for Finder window 11, followed by the full exception stack and
+  `CFRunLoop: a block raised NSException, carrying on`.
+- **Fix/Retest:** Added the standard Foundation KVC array/set collection
+  operators, including the `@min`/`@max` aggregate paths used by
+  `@min.self`. The unified build rebuilds the pinned PureDarwin Foundation
+  derivation before compiling or staging clients; the staged
+  `libFoundation.dylib` SHA-256 matched the rebuilt provider.
+  On a fresh 1280×800 UEFI ISO with two vCPUs and a VirtIO tablet, opened
+  `/System` and `/Applications`, minimized both windows, restored each from
+  its Dock tile, and closed each restored window with one click on its red
+  close control. The screen returned to the remaining window and then the
+  desktop. A toolbar view-mode change on `/System` also exercised the original
+  folder-state save path. The patched guest serial contained no
+  `NSUndefinedKeyException`, `@min` lookup failure, or AppKit event exception.
+- **Evidence:** The live retest completed the two-window minimize/restore/close
+  sequence and toolbar save without an exception. Screenshots:
+  `build/test-artifacts/bug-016-two-windows.ppm` and
+  `build/test-artifacts/bug-016-close-sequence-final.ppm`.
+
+- [x] - BUG-017: Calculator crashes when evaluating a result
+- **Issue Details:** On the fresh 1280×800 UEFI ISO, opened Calculator from
+  the Dock and entered `2 + 2` with its visible buttons. The expression display
+  showed `2+2`. Clicking the equals button near (385,670) immediately
+  terminated Calculator; the serial trace recorded the mouse-up at
+  `00:09:52.913`. The desktop remained visible, and the Dock changed Calculator
+  to not running.
+- **Expected:** Evaluating `2 + 2` should display `4` and leave Calculator open.
+- **Actual:** The guest aborted with signal 6. Before the abort, the runtime
+  reported `-[NSNumberFormatter setRoundingMode:]` as an unrecognized selector.
+  The stack is `-[CalcEngine format:]` → `-[CalcEngine equals]` →
+  `-[CalcController press:]` → AppKit `NSButton mouseUp:`.
+- **Evidence:** QEMU serial log
+  `build/test-artifacts/bug-017-calculator-crash-serial.log`, lines around
+  `00:09:52.907` and the crash stack at lines 1348–1376. The post-crash
+  framebuffer is `build/test-artifacts/bug-017-calculator-crash.ppm`.
+- **Fix/Retest:** Added the standard seven-mode
+  `NSNumberFormatter.roundingMode` API to the shared PureDarwin Foundation
+  provider, using `NSDecimal` rounding and preserving requested minimum
+  fraction digits. The unified build completed all 132 app targets and passed
+  staged dependency verification for 317 Mach-O binaries. The staged
+  `libFoundation.dylib` SHA-256
+  (`075e1556860045f6711dba970f69cca471534ef361f3643a9279c9eb1db7d647`)
+  matched the rebuilt provider.
+  On the fresh bootable ISO
+  `build/pearos-calculator-rounding.iso` (SHA-256
+  `667c93c571ddc3963315d26e99064a7b4d2e3809350cd00984c6b523cfa4ead6`),
+  booted UEFI QEMU at 1024×768 with two vCPUs and a VirtIO tablet. Calculator
+  checked in as a foreground app. Entered `2 + 2` with the visible controls and
+  clicked equals; the window displayed the expression `2+2` and result `4`.
+  QEMU `query-status` still reported the VM running, and the serial trace had no
+  `-[NSNumberFormatter setRoundingMode:]` unrecognized-selector entry or
+  `CRASH signal` after evaluation.
+- **Evidence:** Fresh result screenshot:
+  `build/test-artifacts/bug-017-calculator-rounding-verified.ppm`
+  (1024×768). The pre-fix abort and stack are preserved in
+  `build/test-artifacts/bug-017-calculator-crash-serial.log`, lines 1348–1376.
+
+- [x] - BUG-018: Unpinned applications reportedly fail to open
+- **Issue Details:** The user reports that many applications not pinned in the
+  Dock do not open and crash. The report does not name the affected apps or say
+  whether they were opened from Finder, Spotlight, the Dock, or a shell. The
+  user has since identified Calendar, Mail, and Maps as affected and clarified
+  they launched the app executables directly from Terminal.
+- **Reproduction and retest:** The first attempt used an older ISO where
+  `/usr/bin/open` was absent; `open -a Calendar` therefore returned
+  `bash: open: command not found` and was not valid evidence for the reported
+  route. The unified build now builds and stages pearOS-bsd LaunchServices'
+  `opentool`, with `_LSOpenApplication` weakly imported so the client can also
+  run against this image's optional service API.
+
+  The clarified route was tested from the visible GUI Terminal on fresh
+  `build/pearos-bug018-weak-open-import.iso` boots using one 2-vCPU UEFI QEMU
+  VM at a time (q35, Haswell, 1024×768 VirtIO GPU). The Terminal executable
+  reported ready before entering each bundle executable:
+
+  ```text
+  /Applications/pearOS/calendar/Calendar.app/Contents/MacOS/Calendar
+  /Applications/pearOS/mail/Mail.app/Contents/MacOS/Mail
+  /Applications/pearOS/maps/Maps.app/Contents/MacOS/Maps
+  ```
+
+  Calendar checked in as `com.apple.iCal`, appeared as running in the Dock, and
+  rendered its month window. Mail appeared as running and rendered its
+  `Inbox (Read Only)` window. Maps checked in as `com.apple.Maps`, appeared as
+  running, and rendered its Places/Pinned/Guides/Routes window. Maps' blank
+  map canvas and online-service placeholder are expected while the separate
+  MapKit data-provider task remains open; they are not an application launch
+  failure. Calendar and Maps also print existing unimplemented-selector
+  diagnostics, but all three remained alive with visible windows and no
+  dyld missing-symbol abort, crash marker, or exception during observation.
+
+  For the background-capable Terminal retest, Calendar and Maps were entered
+  with a trailing `&` so the Terminal shell returned to its prompt; this did
+  not change the directly executed bundle binary. Mail was also observed in a
+  separate fresh-ISO Terminal run with its Inbox visible.
+- **Evidence:** Maps window capture:
+  `build/test-artifacts/bug-018-maps-terminal.ppm` (1024×768). Dock state and
+  boot serial trace:
+  `build/test-artifacts/bug-018-terminal-serial.log` (Calendar running at
+  line 1131; Calendar and Maps running at lines 1254–1255). The Calendar and
+  Mail windows were also captured live through QEMU MCP during the sequential
+  Terminal run.
+
+- [ ] - BUG-019: Finder and Activity Monitor content icons are missing
+- **Issue Details:** In the baseline desktop, Finder's sidebar glyphs rendered
+  as small generic white squares instead of the expected system symbols.
+  Activity Monitor's process-name column left the 16×16 icon column blank for
+  every visible process, including Finder, Activity Monitor, WindowServer, and
+  launchd.
+- **Reproduction:** Opened Finder and Activity Monitor on the existing
+  1024×768 UEFI QEMU desktop (one VM, two vCPUs). The saved Activity Monitor
+  capture shows process labels starting at the icon-column offset but no
+  artwork. In Finder, opened the Go menu and navigated to the root home row;
+  the sidebar still showed generic square glyphs. The home folder's populated
+  file view was not reached before the baseline VM's configured runtime
+  expired, so the Finder file-grid symptom remains to be checked on the fresh
+  ISO rather than inferred from the empty Recents view.
+- **Expected:** Finder sidebar and populated file views should display their
+  system/file icons, and Activity Monitor should display the corresponding
+  application/process icons in the process-name column.
+- **Trace:** Finder's shared `CCSymbols.m` looks for
+  `/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/Assets.car`,
+  but the image staging scripts do not install the tracked pearOS glyph
+  catalogue. Finder file entries request `NSImage initWithCGImage:size:`, which
+  is absent from the selected source-built AppKit implementation; the shared
+  draw adapter also ignores representation choice and source/fraction
+  parameters. Activity Monitor calls
+  `+[NSRunningApplication runningApplicationWithProcessIdentifier:]` followed
+  by `-[NSRunningApplication icon]`; AppKit currently returns `nil` for
+  foreign PIDs and for all icons, while `NSWorkspace -iconForFile:` is also a
+  stub. The AppKit and NSWorkspace/IconServices route is the common provider
+  boundary; no app-specific icon workaround is warranted.
+- **Baseline Evidence:** Activity Monitor screenshot:
+  `build/test-artifacts/bug-019-baseline-activity-monitor.png`. The live Finder
+  sidebar and navigation screenshots were captured through QEMU MCP; the
+  baseline serial log is
+  `/tmp/qemu-mcp-bug019-baseline-desktop-qu04c1sj/serial.log`.
+- **Fix/Retest:** Open. The documented plan is to stage the licensed
+  pearOS CoreGlyphs catalogue at the runtime path, complete shared AppKit image
+  creation/drawing, connect `NSRunningApplication` process identity and icon
+  lookup to `NSWorkspace`, then rebuild the frameworks and dependent clients.
+  A fresh ISO must verify Finder sidebar symbols, a populated Finder file view,
+  and Activity Monitor process icons in QEMU before this item is checked.
+- **Root causes found (shared layers):**
+  1. `third_party/pearOS-CoreGraphics/upstream/ravynos-CoreGraphics/CGConversions.h`
+     reinterpret-cast a double-based 48-byte `CGAffineTransform` to Onyx2D's
+     float-based 24-byte `O2AffineTransform` (`O2AffineTransformPtrFromCG`).
+     Every non-NULL transform (notably `CGPathCreateCopyByTransformingPath` and
+     `CGPathAddPath`) was read as garbage, producing ~1e13 path bounds and a
+     fit scale of ~3e-14, so symbols were invisible or clipped slivers.
+     Fixed by `patches/coregraphics/0027-puredarwin-cg-affine-transform-conversion.patch`
+     (convert by value into a `__thread` scratch slot) and wiring it into
+     `scripts/build-coregraphics.sh`. Rebuilt CoreGraphics now emits
+     `cvtpd2ps` conversions in `_CGPathAddPath`.
+  2. `O2PathMoveToPoint`/`O2PathAddCurveToPoint` are float-ABI in Onyx2D while
+     `CGPath*` entry points take `CGFloat` (double); the wrapper now converts
+     before calling the renderer.
+  3. `NSControl -init` did not build its cell, so controls created with
+     `[Class new]` (e.g. `NSImageView` in table cells) silently dropped
+     `image`/`value`. Fixed by
+     `patches/appkit/0050-nscontrol-init-creates-cell.patch`.
+  4. The BSD `NSTableView` draw path is text-only; view-based row artwork in
+     `NSTableCellView.imageView` was never drawn. Fixed by
+     `patches/appkit/0049-table-cell-image-drawing.patch` (the compat draw
+     helper draws the cell image beside the text).
+  5. PureDarwin's Auto Layout anchors/constraints (`NSLayoutAnchor` /
+     `NSLayoutConstraint`) were not built into AppKit, so Activity Monitor's
+     `leadingAnchor`/`widthAnchor` constraints were ignored and its row images
+     collapsed. Added via
+     `patches/appkit/0048-puredarwin-autolayout-bridge.patch` + source copies
+     in `scripts/build-desktop-frameworks.sh`; the solver now leaves
+     autoresizing views' manual frames intact.
+  6. The staged pearOS CoreGlyphs catalogue stores SVG XML renditions, while
+     `car_symbols()` only understands BVG containers, so every glyph fell back
+     to a generic square. Added an SVG path parser/renderer to the AppKit compat
+     layer with nearest-weight rendition lookup; also fixed unflipped-context
+     glyph anchoring.
+  7. `NSRunningApplication` returned nil for foreign PIDs and `icon` was a stub;
+     `NSWorkspace` now resolves the owning bundle and draws bundle icons via
+     `patches/appkit/0047-nsworkspace-iconservices-representations.patch`.
+- **Verification so far:** With the CoreGraphics transform fix and the AppKit
+  changes, a fresh ISO showed a real folder silhouette for Finder's `Library`
+  item and Activity Monitor rendering per-process icons (WindowServer, Dock,
+  Activity Monitor) and its toolbar/panel. Finder sidebar glyphs remained
+  clipped at the time of the last capture and are being re-verified with a
+  genuinely fresh rootfs.
+- **Build pitfall:** `pearboot.efi` embeds `build/kexts/ramdisk.ext4` at link
+  time. Several ISOs were built after restaging only `ramdisk.ext4`, so pearBoot
+  booted a stale userland and none of the diagnostic logs appeared in the guest.
+  `scripts/build-pearos-iso.py` now rebuilds pearBoot automatically when the
+  ramdisk/kernel is newer than the EFI binary and
+  `scripts/stage-pearos-userland-image.sh` warns when the EFI binary is older
+  than the image it just wrote.

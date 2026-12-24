@@ -250,6 +250,14 @@ compile_finder() {
     cp "$src/FCHeapWatch.m" "$OBJ/finder/FCHeapWatch.m"
     patch --silent --forward -p1 -d "$OBJ/finder" \
         < "$ROOT/patches/pearOS-apps/0012-finder-optional-malloc-zone-check.patch"
+    # Dock applies its local PNG/ICNS fallback patches and stays AppKit-free.
+    # Finder builds the same helper with AppKit available, so apply the shared
+    # workspace fallback only to this independent source copy.
+    local icon_src=$OBJ/finder-icon-src
+    mkdir -p "$icon_src/dock-cocoa"
+    cp "$APP_SRC/dock-cocoa/DockIcons.m" "$icon_src/dock-cocoa/DockIcons.m"
+    patch --silent --forward --fuzz=0 -p1 -d "$icon_src" \
+        < "$ROOT/patches/pearOS-apps/0064-dock-icons-appkit-fallback.patch"
     for source in "${sources[@]}"; do
         name=${source##*/}
         if [ "$name" = main.m ]; then
@@ -271,7 +279,7 @@ compile_finder() {
             }
         objects+=("$object")
     done
-    for source in "$APP_SRC/dock-cocoa/DockIcons.m" \
+    for source in "$icon_src/dock-cocoa/DockIcons.m" \
         "$APP_SRC/controlcenter-cocoa/CCSymbols.m"; do
         name=${source##*/}
         object=$OBJ/finder/${name%.m}.o

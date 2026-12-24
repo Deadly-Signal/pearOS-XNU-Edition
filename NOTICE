@@ -41,6 +41,7 @@ its complete `LICENSE`; preserve the file-level upstream copyright notices.
 | Component | License and notice files |
 | --- | --- |
 | PureDarwin | `third_party/PureDarwin/NOTICE` and its `third_party/PureDarwin/LICENSES/`; licensing is file-specific |
+| pearOS CoreGlyphs artwork data | GPL-3.0-only; `third_party/pearOS-CoreUI/assets/GPL-3.0.txt` and `third_party/pearOS-CoreUI/assets/LICENSE-DATA.md` |
 | PureDarwin ext4 | `third_party/puredarwin-ext4/LICENSE.txt` |
 | libdispatch | `third_party/libdispatch/LICENSE` |
 | Rust ACPI and pre-boot dependencies | `third_party/rust-acpi/LICENCE-MIT`, `third_party/rust-acpi/LICENCE-APACHE`, and `LICENSES/pearboot-aml.txt` |

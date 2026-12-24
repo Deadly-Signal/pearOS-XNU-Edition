@@ -107,7 +107,8 @@ for patch_file in \
     0014-puredarwin-cgpath-rounded-rect.patch \
     0015-puredarwin-cgcolorspace-copy-name.patch \
     0016-puredarwin-coregraphics-gradients.patch \
-    0017-puredarwin-cggradient-cfarray-header.patch; do
+    0017-puredarwin-cggradient-cfarray-header.patch \
+    0027-puredarwin-cg-affine-transform-conversion.patch; do
     patch --silent --forward -p1 -d "$WORK/source" \
         < "$ROOT/patches/coregraphics/$patch_file"
 done

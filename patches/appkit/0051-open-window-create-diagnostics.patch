@@ -1,0 +1,10 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -101,6 +101,7 @@
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: WindowServer create begin frame=%d,%d %dx%d\n",
+             (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb);
++    NSLog(@"open: win_create frame=%.0f,%.0f %.0fx%.0f top=%d tb=%d level=%d", f.origin.x, f.origin.y, f.size.width, f.size.height, top, tb, (int)[w level]);
+     if (ws_win_create(c, (ws_rect){ (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb }, (int)[w level], &o->win)) { NSLog(@"open: cannot create the window"); return nil; }
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: created window id=%u pixels=%p\n", o->win.id, (void *)o->win.px);
+     if (getenv("PEAROS_DESKTOP_TRACE"))

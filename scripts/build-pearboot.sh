@@ -99,6 +99,13 @@ cargo +nightly build \
 mkdir -p "$(dirname "$OUT")"
 cp "$TARGET_DIR/x86_64-unknown-uefi/$PROFILE/pearboot.efi" "$OUT"
 
+# The loader embeds the root filesystem at build time. Report what was
+# embedded so a stale rootfs is visible in build logs; build-pearos-iso.py
+# also rebuilds pearBoot automatically when the RAM disk is newer.
+if [ -f "$PEARBOOT_ROOTFS" ]; then
+    echo "pearboot rootfs: $PEARBOOT_ROOTFS ($(stat -c '%y' "$PEARBOOT_ROOTFS")) -> $OUT"
+fi
+
 echo
 echo "pearBoot: $OUT"
 file "$OUT"

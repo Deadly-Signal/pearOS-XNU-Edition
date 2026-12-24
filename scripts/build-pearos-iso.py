@@ -10,6 +10,7 @@ as a normal EFI System Partition to firmware that scans ISO partitions.
 import argparse
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -39,6 +40,32 @@ def main() -> None:
     args = parser.parse_args()
     efi = args.efi.resolve()
     output = args.output.resolve()
+
+    # pearBoot embeds the kernel and root RAM disk at link time. A newer
+    # ramdisk or kernel means the EFI binary would boot a stale userland, so
+    # rebuild it automatically before assembling the ISO.
+    rootfs = ROOT / "build/kexts/ramdisk.ext4"
+    kernel = ROOT / "build/xnu/obj/DEVELOPMENT_X86_64/kernel.development"
+    if efi.is_file() and any(
+        embedded.is_file() and embedded.stat().st_mtime > efi.stat().st_mtime
+        for embedded in (rootfs, kernel)
+    ):
+        stale = [
+            str(embedded)
+            for embedded in (rootfs, kernel)
+            if embedded.is_file()
+            and embedded.stat().st_mtime > efi.stat().st_mtime
+        ]
+        print(
+            "build-pearos-iso.py: pearBoot is older than "
+            + ", ".join(stale)
+            + "; rebuilding it so the ISO embeds the latest userland",
+            file=sys.stderr,
+        )
+        subprocess.run(
+            [str(ROOT / "scripts/build-pearboot.sh"), "--output", str(efi)],
+            check=True,
+        )
 
     if not efi.is_file():
         raise SystemExit(

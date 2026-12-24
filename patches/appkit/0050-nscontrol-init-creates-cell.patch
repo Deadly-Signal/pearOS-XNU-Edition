@@ -1,0 +1,17 @@
+--- a/decompiled/src/NSControl.m
++++ b/decompiled/src/NSControl.m
+@@ -30,6 +30,14 @@
+ /* model of _NSControlDelegatesToCell: delegate whenever a cell is present. */
+ static inline BOOL NSControlDelegatesToCell(NSControl *self) { return self->_cell != nil; }
+ 
++/* Designated-initializer chain: plain -init must still build the cell,
++ * otherwise controls created with [Class new] (e.g. NSImageView in table
++ * cells) delegate to a nil cell and silently drop their image/value. */
++- (instancetype)init
++{
++    return [self initWithFrame:NSZeroRect];
++}
++
+ /* -[NSControl initWithFrame:]  — evidence: 0x184f21824
+  * super initWithFrame:, build the cell from +cellClass, set the enabled bits in
+  * _conFlags (orr #1 then #4 under __controlBitfieldLock). */

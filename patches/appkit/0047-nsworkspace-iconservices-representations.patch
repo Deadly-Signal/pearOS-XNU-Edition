@@ -1,0 +1,392 @@
+--- a/decompiled/src/NSWorkspace.m
++++ b/decompiled/src/NSWorkspace.m
+@@ -3,6 +3,189 @@
+  */
+ 
+ #import "NSWorkspace.h"
++#import "NSImage.h"
++#import "NSBitmapImageRep.h"
++#import <objc/message.h>
++#import <dlfcn.h>
++
++/*
++ * Keep NSWorkspace on the same icon path as the Dock and Finder.  The icon
++ * framework is optional for bootstrap clients, so resolve its shared
++ * stack classes at runtime rather than making AppKit depend on it at link time.
++ */
++#define WS_MSG(T, ...) ((T (*)(__VA_ARGS__))objc_msgSend)
++#define WS_RETAINED_ALLOC(cls) ((__bridge_retained void *)[(cls) alloc])
++#define WS_ADOPT(value) ((__bridge_transfer id)(value))
++
++static BOOL WSLoadIconServices(void)
++{
++    static dispatch_once_t once;
++    static BOOL available;
++    dispatch_once(&once, ^{
++        void *handle = dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_NOW);
++        if (!handle) handle = dlopen("/System/Library/Frameworks/IconServices.framework/IconServices", RTLD_NOW);
++        if (!handle) handle = dlopen("libIconServices.so", RTLD_NOW);
++        available = handle != NULL; /* Keep the framework loaded for the process lifetime. */
++    });
++    return available;
++}
++
++static void *WSCoreServicesHandle(void)
++{
++    static void *handle;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        handle = dlopen("/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices", RTLD_NOW);
++    });
++    return handle;
++}
++
++static NSString *WSUTIForPath(NSString *path, BOOL isDirectory)
++{
++    if (isDirectory) return @"public.folder";
++
++    NSString *extension = [path pathExtension];
++    if (!extension.length) return @"public.data";
++
++    /* CoreServices is loaded with IconServices; avoid a hard link from AppKit. */
++    typedef CFStringRef (*PreferredTypeForTag)(CFStringRef, CFStringRef, CFStringRef);
++    void *coreServices = WSCoreServicesHandle();
++    if (!coreServices) return @"public.data";
++    PreferredTypeForTag preferred = (PreferredTypeForTag)dlsym(coreServices, "UTTypeCreatePreferredIdentifierForTag");
++    if (!preferred) return @"public.data";
++
++    CFStringRef type = preferred(CFSTR("public.filename-extension"),
++                                 (__bridge CFStringRef)extension,
++                                 CFSTR("public.data"));
++    NSString *identifier = type ? CFBridgingRelease(type) : nil;
++    return identifier && ![identifier hasPrefix:@"dyn."] ? identifier : @"public.data";
++}
++
++static NSImage *WSImageForIcon(id icon)
++{
++    Class descriptorClass = NSClassFromString(@"ISImageDescriptor");
++    SEL render = sel_registerName("CGImageForImageDescriptor:");
++    if (!icon || !descriptorClass || ![icon respondsToSelector:render]) return nil;
++
++    /* NSWorkspace has no size/scale parameters; expose the standard 128-point
++     * icon with exact 1x and 2x rasters so AppKit can choose for its draw target. */
++    const CGFloat pointSize = 128;
++    NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(pointSize, pointSize)];
++    for (NSUInteger i = 0; i < 2; i++) {
++        double scale = i ? 2.0 : 1.0;
++        id descriptor = WS_ADOPT(WS_MSG(void *, void *, SEL, CGSize, double)(
++            WS_RETAINED_ALLOC(descriptorClass),
++            sel_registerName("initWithSize:scale:"),
++            CGSizeMake(pointSize, pointSize), scale));
++        if (!descriptor) continue;
++
++        CGImageRef cgImage = WS_MSG(CGImageRef, id, SEL, id)(icon, render, descriptor);
++        if (!cgImage) continue;
++
++        NSBitmapImageRep *representation = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
++        if (!representation) continue;
++        representation.size = NSMakeSize(pointSize, pointSize);
++        [image addRepresentation:representation];
++    }
++    return image.representations.count ? image : nil;
++}
++
++static NSImage *WSBundleResourceIcon(NSString *path)
++{
++    NSBundle *bundle = [NSBundle bundleWithPath:path];
++    NSDictionary *info = bundle.infoDictionary;
++    NSString *resources = bundle.resourcePath ?:
++        [path stringByAppendingPathComponent:@"Contents/Resources"];
++    NSMutableArray<NSString *> *names = [NSMutableArray array];
++
++    for (NSString *key in @[@"CFBundleIconFile", @"CFBundleIconName"]) {
++        id value = info[key];
++        if ([value isKindOfClass:[NSString class]] && [value length])
++            [names addObject:value];
++    }
++    NSDictionary *icons = [info[@"CFBundleIcons"] isKindOfClass:[NSDictionary class]]
++        ? info[@"CFBundleIcons"] : nil;
++    NSDictionary *primary = [icons[@"CFBundlePrimaryIcon"] isKindOfClass:[NSDictionary class]]
++        ? icons[@"CFBundlePrimaryIcon"] : nil;
++    for (id value in primary[@"CFBundleIconFiles"] ?: @[]) {
++        if ([value isKindOfClass:[NSString class]] && [value length])
++            [names addObject:value];
++    }
++    for (NSString *fallback in @[@"AppIcon", @"Finder"])
++        if (![names containsObject:fallback]) [names addObject:fallback];
++
++    for (NSString *name in names) {
++        NSString *extension = name.pathExtension;
++        NSString *stem = extension.length ? [name stringByDeletingPathExtension] : name;
++        NSArray<NSString *> *extensions = extension.length
++            ? @[extension] : @[@"icns", @"png", @"tiff", @"tif"];
++        for (NSString *candidateExtension in extensions) {
++            NSString *candidate = [resources stringByAppendingPathComponent:
++                [stem stringByAppendingPathExtension:candidateExtension]];
++            if (![[NSFileManager defaultManager] fileExistsAtPath:candidate])
++                continue;
++            NSImage *image = [[NSImage alloc] initWithContentsOfFile:candidate];
++            if (image.representations.count) {
++                image.size = NSMakeSize(128, 128);
++                return image;
++            }
++        }
++    }
++    return nil;
++}
++
++static NSImage *WSSystemTypeIcon(NSString *type)
++{
++    NSString *symbol = @"doc.fill";
++    if ([type isEqualToString:@"public.folder"] ||
++        [type isEqualToString:@"com.apple.folder"])
++        symbol = @"folder.fill";
++    else if ([type isEqualToString:@"com.apple.application-bundle"] ||
++             [type isEqualToString:@"public.application"])
++        symbol = @"square.grid.2x2";
++    else if ([type hasPrefix:@"public.image"])
++        symbol = @"photo";
++    else if ([type hasPrefix:@"public.plain-text"] ||
++             [type hasPrefix:@"public.text"])
++        symbol = @"doc.text.fill";
++
++    NSImage *image = [NSImage imageWithSystemSymbolName:symbol
++                                accessibilityDescription:nil];
++    if (image) image.size = NSMakeSize(128, 128);
++    return image;
++}
++
++static NSImage *WSIconForPath(NSString *path, BOOL isApplicationBundle)
++{
++    Class iconClass = NSClassFromString(isApplicationBundle ? @"ISBundleIcon" : @"ISTypeIcon");
++    if (iconClass && WSLoadIconServices()) {
++        NSURL *url = [NSURL fileURLWithPath:path];
++        if (isApplicationBundle) {
++            id icon = WS_ADOPT(WS_MSG(void *, void *, SEL, id)(
++                WS_RETAINED_ALLOC(iconClass), sel_registerName("initWithBundleURL:"), url));
++            NSImage *image = WSImageForIcon(icon);
++            if (image) return image;
++        } else {
++            BOOL isDirectory = NO;
++            [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory];
++            NSString *type = WSUTIForPath(path, isDirectory);
++            id icon = WS_ADOPT(WS_MSG(void *, void *, SEL, id)(
++                WS_RETAINED_ALLOC(iconClass), sel_registerName("initWithType:"), type));
++            NSImage *image = WSImageForIcon(icon);
++            if (image) return image;
++        }
++    }
++
++    if (isApplicationBundle) {
++        NSImage *image = WSBundleResourceIcon(path);
++        if (image) return image;
++    }
++
++    BOOL isDirectory = NO;
++    [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory];
++    NSString *type = WSUTIForPath(path, isDirectory);
++    return WSSystemTypeIcon(type);
++}
+ 
+ @implementation NSWorkspace {
+     NSNotificationCenter *_notificationCenter;
+@@ -34,7 +217,20 @@
+ - (BOOL)openFile:(NSString *)fullPath { return NO; }
+ - (BOOL)launchApplication:(NSString *)appName { return NO; }
+ - (BOOL)selectFile:(NSString *)fullPath inFileViewerRootedAtPath:(NSString *)rootFullPath { return NO; }
+-- (NSImage *)iconForFile:(NSString *)fullPath { return nil; }
++- (NSImage *)iconForFile:(NSString *)fullPath
++{
++    if (!fullPath.length) return nil;
++
++    BOOL isDirectory = NO;
++    [[NSFileManager defaultManager] fileExistsAtPath:fullPath isDirectory:&isDirectory];
++    BOOL isApplicationBundle = isDirectory &&
++        [[fullPath pathExtension] caseInsensitiveCompare:@"app"] == NSOrderedSame;
++    return WSIconForPath(fullPath, isApplicationBundle);
++}
++- (NSImage *)iconForFileType:(NSString *)fileType
++{
++    return WSSystemTypeIcon(fileType.length ? fileType : @"public.data");
++}
+ - (NSString *)fullPathForApplication:(NSString *)appName { return nil; }
+ - (NSURL *)URLForApplicationToOpenURL:(NSURL *)url { return nil; }
+ - (NSArray *)runningApplications { return @[]; }
+--- a/decompiled/src/NSImage.h
++++ b/decompiled/src/NSImage.h
+@@ -31,6 +31,10 @@
+ @interface NSImage : NSObject <NSCopying>
+ 
+ - (instancetype)initWithSize:(CGSize)size;
++- (nullable instancetype)initWithCGImage:(CGImageRef)cgImage size:(CGSize)size;
++- (nullable instancetype)initWithContentsOfFile:(NSString *)fileName;
++- (nullable instancetype)initWithContentsOfURL:(NSURL *)url;
+++ (nullable NSImage *)imageWithSystemSymbolName:(NSString *)name accessibilityDescription:(nullable NSString *)description;
+ + (nullable NSImage *)imageNamed:(NSString *)name;
+ 
+ @property CGSize size;
+--- a/decompiled/src/NSWorkspace.h
++++ b/decompiled/src/NSWorkspace.h
+@@ -29,6 +29,7 @@
+ - (BOOL)selectFile:(nullable NSString *)fullPath inFileViewerRootedAtPath:(NSString *)rootFullPath;
+ 
+ - (nullable NSImage *)iconForFile:(NSString *)fullPath;
++- (nullable NSImage *)iconForFileType:(NSString *)fileType;
+ - (nullable NSString *)fullPathForApplication:(NSString *)appName;
+ - (nullable NSURL *)URLForApplicationToOpenURL:(NSURL *)url;
+ @property (readonly, copy) NSArray *runningApplications;
+--- a/decompiled/src/NSImage.m
++++ b/decompiled/src/NSImage.m
+@@ -8,6 +8,7 @@
+  * isTemplate is the _flags template bit. Drawing and rep caching are stage2.
+  */
+ #import "NSImage.h"
++#import "NSBitmapImageRep.h"
+ 
+ @implementation NSImage {
+     NSString *_name;
+@@ -30,6 +31,21 @@
+ 
+ - (instancetype)init { return [self initWithSize:CGSizeZero]; }
+ 
++- (instancetype)initWithCGImage:(CGImageRef)cgImage size:(CGSize)size
++{
++    if (!cgImage) return nil;
++
++    CGSize imageSize = size.width > 0 && size.height > 0
++        ? size : CGSizeMake(CGImageGetWidth(cgImage), CGImageGetHeight(cgImage));
++    self = [self initWithSize:imageSize];
++    if (self) {
++        NSBitmapImageRep *representation = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
++        if (!representation) return nil;
++        [self addRepresentation:representation];
++    }
++    return self;
++}
++
+ - (CGSize)size
+ {
+     if (_sizeWasExplicitlySet) return _size;
+--- a/decompiled/src/NSRunningApplication.m
++++ b/decompiled/src/NSRunningApplication.m
+@@ -5,6 +5,9 @@
+  */
+ 
+ #import "NSRunningApplication.h"
++#import "NSWorkspace.h"
++#import <libproc.h>
++#import <objc/runtime.h>
+ #import <unistd.h>
+ 
+ /* NSBundle executable-architecture constants (Foundation). */
+@@ -15,6 +18,24 @@
+ #define NSBundleExecutableArchitectureX86_64 0x01000007
+ #endif
+ 
++/* Find the owning application bundle for an executable in its Contents tree. */
++static NSString *WSBundlePathForExecutable(NSString *executablePath)
++{
++    NSString *candidate = [executablePath stringByDeletingLastPathComponent];
++    while (candidate.length > 1) {
++        BOOL isDirectory = NO;
++        if ([candidate.pathExtension caseInsensitiveCompare:@"app"] == NSOrderedSame &&
++            [[NSFileManager defaultManager] fileExistsAtPath:candidate isDirectory:&isDirectory] &&
++            isDirectory)
++            return candidate;
++
++        NSString *parent = [candidate stringByDeletingLastPathComponent];
++        if ([parent isEqualToString:candidate]) break;
++        candidate = parent;
++    }
++    return nil;
++}
++
+ @implementation NSRunningApplication {
+     pid_t _pid;
+     NSString *_bundleID;
+@@ -22,6 +43,7 @@
+     NSURL *_bundleURL;
+     NSURL *_executableURL;
+     NSDate *_launchDate;
++    NSImage *_icon;
+     NSApplicationActivationPolicy _activationPolicy;
+     NSInteger _executableArchitecture;
+     BOOL _active, _finishedLaunching, _hidden, _terminated;
+@@ -73,7 +95,56 @@
+ + (NSRunningApplication *)runningApplicationWithProcessIdentifier:(pid_t)pid
+ {
+     if (pid == getpid()) return [self currentApplication];
+-    return nil;  /* TODO(stage2): resolve an arbitrary pid via the process table/ASN */
++    if (pid <= 0) return nil;
++
++    char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
++    int pathLength = proc_pidpath(pid, path, sizeof(path));
++    if (pathLength <= 0) {
++        NSLog(@"pear-icon: proc_pidpath pid=%d failed length=%d", pid, pathLength);
++        return nil;
++    }
++    NSString *executablePath = [NSString stringWithUTF8String:path];
++    if (!executablePath.length) return nil;
++    if (getenv("PEAR_ICON_DEBUG"))
++        NSLog(@"pear-icon: pid=%d executable=%@", pid, executablePath);
++
++    NSString *bundlePath = WSBundlePathForExecutable(executablePath);
++    NSBundle *bundle = bundlePath ? [NSBundle bundleWithPath:bundlePath] : nil;
++    NSRunningApplication *application = [[self alloc] init];
++    application->_pid = pid;
++    application->_executableURL = [NSURL fileURLWithPath:executablePath];
++    application->_bundleURL = bundle ? bundle.bundleURL : nil;
++    application->_bundleID = bundle.bundleIdentifier;
++
++    id name = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?:
++        [bundle objectForInfoDictionaryKey:@"CFBundleName"];
++    NSString *fallbackName = bundlePath
++        ? [bundlePath.lastPathComponent stringByDeletingPathExtension]
++        : executablePath.lastPathComponent;
++    application->_localizedName = [name isKindOfClass:[NSString class]]
++        ? [name copy] : [fallbackName copy];
++
++    application->_launchDate = nil; /* Exact start time needs the process-table ABI. */
++    application->_active = NO;
++    application->_finishedLaunching = YES;
++    application->_hidden = NO;
++    application->_terminated = NO;
++    if (bundle) {
++        id background = [bundle objectForInfoDictionaryKey:@"LSBackgroundOnly"];
++        id accessory = [bundle objectForInfoDictionaryKey:@"LSUIElement"];
++        application->_activationPolicy = [background boolValue]
++            ? NSApplicationActivationPolicyProhibited
++            : ([accessory boolValue] ? NSApplicationActivationPolicyAccessory
++                                     : NSApplicationActivationPolicyRegular);
++    } else {
++        application->_activationPolicy = NSApplicationActivationPolicyProhibited;
++    }
++#if defined(__arm64__) || defined(__aarch64__)
++    application->_executableArchitecture = NSBundleExecutableArchitectureARM64;
++#else
++    application->_executableArchitecture = NSBundleExecutableArchitectureX86_64;
++#endif
++    return application;
+ }
+ 
+ + (NSArray<NSRunningApplication *> *)runningApplicationsWithBundleIdentifier:(NSString *)bundleIdentifier
+@@ -91,7 +162,18 @@
+ - (NSURL *)bundleURL { return _bundleURL; }
+ - (NSURL *)executableURL { return _executableURL; }
+ - (NSDate *)launchDate { return _launchDate; }
+-- (NSImage *)icon { return nil; /* stage2: NSWorkspace icon */ }
++- (NSImage *)icon
++{
++    if (!_icon) {
++        NSString *path = _bundleURL.path ?: _executableURL.path;
++        if (path.length)
++            _icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
++        if (getenv("PEAR_ICON_DEBUG"))
++            NSLog(@"pear-icon: pid=%d path=%@ icon=%@", _pid, path,
++                _icon ? [NSString stringWithUTF8String:object_getClassName(_icon)] : @"nil");
++    }
++    return _icon;
++}
+ - (NSApplicationActivationPolicy)activationPolicy { return _activationPolicy; }
+ - (NSInteger)executableArchitecture { return _executableArchitecture; }
+ - (BOOL)isActive { return _active; }

@@ -8,6 +8,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT=${WINDOWSERVER_OUT:-$ROOT/build/darwin}
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 PD_OUT=${PEAROS_PD_OUT:-$ROOT/build/darwin-pd}
 APPKIT_SRC=$ROOT/third_party/pearOS-AppKit/decompiled/src
 QUARTZCORE_SRC=$ROOT/third_party/pearOS-QuartzCore
@@ -123,6 +125,10 @@ APPKIT_FRAMEWORK=$FRAMEWORKS/AppKit.framework
 mkdir -p "$OBJ/quartzcore" "$OBJ/appkit" "$OBJ/coreui" "$APPKIT_HEADERS" \
     "$QC_FRAMEWORK/Versions/A/Headers" "$QC_FRAMEWORK/Versions/A/Resources" \
     "$APPKIT_FRAMEWORK/Versions/A/Headers" "$APPKIT_FRAMEWORK/Versions/A/Resources"
+# git's ceiling-directory environment variable must be absolute. A relative
+# value can make git discover the parent repository and silently skip patches
+# for this ignored generated source tree.
+GIT_CEILING=$(cd "$OBJ" && pwd)
 QC_PATCHED=$OBJ/quartzcore-source
 APPKIT_PATCHED=$OBJ/appkit-source
 rm -rf "$QC_PATCHED/src"
@@ -167,11 +173,11 @@ patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
 patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0014-nsview-drag-type-registration.patch"
 # Do not let git skip paths inside the parent repository's ignored build tree.
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0015-open-backend-window-presentation-diagnostics.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0016-nested-view-coordinates.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0017-open-backend-render-timing.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0018-coalesce-display.patch"
@@ -187,7 +193,7 @@ patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0023-open-layer-clipping.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0024-toolbar-items.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0025-open-string-bounding-rect.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0030-nssplitview-controller-layout.patch"
@@ -201,24 +207,36 @@ patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0034-modal-window-restores-key-window.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0035-right-click-context-menus.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0036-view-coordinate-conversion-and-application-key-events.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0037-textkit1-hit-testing.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0038-table-view-based-rows.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0039-clamp-window-frames-to-display.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0040-refresh-menubar-on-key-window.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0041-hidden-view-subtrees.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0042-corner-resize.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0043-open-backend-glass-slots.patch"
-GIT_CEILING_DIRECTORIES="$OBJ" git -C "$APPKIT_PATCHED" apply \
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0045-open-glass-geometry-refresh.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0046-event-exception-diagnostics.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0047-nsworkspace-iconservices-representations.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0049-table-cell-image-drawing.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0050-nscontrol-init-creates-cell.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0051-open-window-create-diagnostics.patch"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+    < "$ROOT/patches/appkit/0052-open-backend-click-count.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the
@@ -281,6 +299,21 @@ for header in AppKitExport.h NSStringDrawing.h NSMutableAttributedString.h \
     NSGraphicsContextFunctions.h NSGraphics.h NSRaise.h; do
     cp "$PD_APPKIT_SRC/$header" "$TEXTKIT_INCLUDE/$header"
     cp "$PD_APPKIT_SRC/$header" "$APPKIT_FRAMEWORK/Versions/A/Headers/$header"
+done
+# PureDarwin's Auto Layout anchors and constraint solver are the shared
+# provider for clients such as Activity Monitor's table cells. Copy only
+# those units into a generated tree and bridge their imports to the BSD
+# AppKit headers used by this framework; upstream checkouts stay untouched.
+APPKIT_LAYOUT_SOURCE=$OBJ/layout-source
+mkdir -p "$APPKIT_LAYOUT_SOURCE"
+cp "$PD_APPKIT_SRC/NSLayoutAnchor.h" "$PD_APPKIT_SRC/NSLayoutAnchor.m" \
+    "$PD_APPKIT_SRC/NSLayoutConstraint.h" "$PD_APPKIT_SRC/NSLayoutConstraint.m" \
+    "$APPKIT_LAYOUT_SOURCE/"
+patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_LAYOUT_SOURCE" \
+    < "$ROOT/patches/appkit/0048-puredarwin-autolayout-bridge.patch"
+for header in NSLayoutAnchor.h NSLayoutConstraint.h; do
+    cp "$APPKIT_LAYOUT_SOURCE/$header" "$TEXTKIT_INCLUDE/$header"
+    cp "$APPKIT_LAYOUT_SOURCE/$header" "$APPKIT_FRAMEWORK/Versions/A/Headers/$header"
 done
 cp "$PD_TEXTKIT_SRC/NSRangeArray.h" "$TEXTKIT_INCLUDE/NSRangeArray.h"
 cp "$PD_TEXTKIT_SRC/NSRangeArray.h" \
@@ -484,6 +517,23 @@ compile_appkit() {
             -o "$OBJ/appkit/pd-${textkit_name%.*}.o" >>"$LOG" 2>&1
         objects+=("$OBJ/appkit/pd-${textkit_name%.*}.o")
     done
+    # Use PureDarwin's existing anchor/constraint implementation as the shared
+    # AppKit layout provider. Without it, table cells that set imageView/text
+    # positions through public layout anchors silently render at zero size.
+    local layout_source layout_name
+    local -a layout_sources=(
+        "$APPKIT_LAYOUT_SOURCE/NSLayoutAnchor.m"
+        "$APPKIT_LAYOUT_SOURCE/NSLayoutConstraint.m"
+    )
+    for layout_source in "${layout_sources[@]}"; do
+        layout_name=${layout_source##*/}
+        echo "==> AppKit PureDarwin $layout_name"
+        "${compiler[@]}" "${TEXTKIT_SOURCE_FLAGS[@]}" "${BASE_FLAGS[@]}" \
+            -fno-objc-arc \
+            -c "$layout_source" \
+            -o "$OBJ/appkit/pd-${layout_name%.m}.o" >>"$LOG" 2>&1
+        objects+=("$OBJ/appkit/pd-${layout_name%.m}.o")
+    done
     # PureDarwin supplies the public glass view/container API. Keep it as a
     # separate MRC translation unit. Patch the generated copy to publish real
     # WindowServer glass slots rather than treating a translucent fill as glass.
@@ -608,6 +658,16 @@ compile_appkit() {
         if ! llvm-nm -a "$APPKIT_FRAMEWORK/Versions/A/AppKit" |
             rg -F -- "-[NSString(OpenDrawing) $method]" >/dev/null; then
             echo "build-desktop-frameworks.sh: NSString drawing implementation missing: $method" >&2
+            exit 1
+        fi
+    done
+    for selector in '-[NSImage initWithCGImage:size:]' \
+        '+[NSRunningApplication runningApplicationWithProcessIdentifier:]' \
+        '-[NSRunningApplication icon]' '-[NSWorkspace iconForFile:]' \
+        '-[NSWorkspace iconForFileType:]'; do
+        if ! llvm-nm -a "$APPKIT_FRAMEWORK/Versions/A/AppKit" |
+            rg -F -- "$selector" >/dev/null; then
+            echo "build-desktop-frameworks.sh: shared icon API implementation missing: $selector" >&2
             exit 1
         fi
     done

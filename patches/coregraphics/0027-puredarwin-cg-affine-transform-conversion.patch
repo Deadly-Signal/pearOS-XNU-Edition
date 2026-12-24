@@ -1,0 +1,23 @@
+--- a/CGConversions.h
++++ b/CGConversions.h
+@@ -19,8 +19,19 @@
+     return result;
+ }
+ 
++/* CGAffineTransform stores CGFloat (double on LP64), while Onyx2D's
++ * O2AffineTransform stores floats. Reinterpreting the pointer used to work
++ * only because callers passed NULL; a real transform was read with the wrong
++ * layout and produced garbage geometry (CGPathAddPath, CGPathCreateCopyBy-
++ * TransformingPath and friends). Convert by value into a per-thread scratch
++ * slot, which every caller consumes immediately within the same expression. */
+ static inline const O2AffineTransform *O2AffineTransformPtrFromCG(const CGAffineTransform *xform) {
+-    return (const O2AffineTransform *)xform;
++    static __thread O2AffineTransform converted;
++
++    if (xform == NULL)
++        return NULL;
++    converted = O2AffineTransformFromCG(*xform);
++    return &converted;
+ }
+ 
+ static inline const O2FunctionCallbacks *O2FunctionCallbacksFromCG(const CGFunctionCallbacks *callbacks) {

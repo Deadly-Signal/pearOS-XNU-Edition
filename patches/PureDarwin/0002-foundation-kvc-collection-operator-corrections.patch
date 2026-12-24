@@ -1,0 +1,110 @@
+--- a/src/Frameworks/Foundation/KVC.subproj/NSKeyValueCoding.m
++++ b/src/Frameworks/Foundation/KVC.subproj/NSKeyValueCoding.m
+@@ -34,6 +34,8 @@
+  * Collection operators belong to Foundation KVC, not to individual apps.
+  * This supports the standard array/set aggregate and union operator family.
+  */
++#define PEAROS_KVC_COLLECTION_OPERATORS_VERSION 2
++
+ static NSArray *KVCOperatorItems(id collection)
+ {
+     if ([collection isKindOfClass:[NSArray class]])
+@@ -65,18 +67,24 @@
+     }
+ 
+     NSMutableArray *values = [NSMutableArray arrayWithCapacity:[items count]];
++    BOOL hasNilValue = NO;
+     for (id item in items) {
+         id value = [item valueForKeyPath:memberPath];
++        hasNilValue |= value == nil;
+         [values addObject:value ?: (id)[NSNull null]];
+     }
+ 
+     if ([operatorName isEqualToString:@"@unionOfObjects"] ||
+         [operatorName isEqualToString:@"@distinctUnionOfObjects"]) {
++        if (hasNilValue) {
++            [NSException raise:NSInvalidArgumentException
++                        format:@"%@ encountered a nil value", operatorName];
++            return nil;
++        }
+         BOOL distinct = [operatorName isEqualToString:@"@distinctUnionOfObjects"];
+         NSMutableArray *result = [NSMutableArray array];
+         for (id value in values) {
+-            if (value != nil && value != [NSNull null] &&
+-                (!distinct || ![result containsObject:value]))
++            if (!distinct || ![result containsObject:value])
+                 [result addObject:value];
+         }
+         return result;
+@@ -84,6 +92,11 @@
+ 
+     if ([operatorName isEqualToString:@"@unionOfArrays"] ||
+         [operatorName isEqualToString:@"@distinctUnionOfArrays"]) {
++        if (hasNilValue) {
++            [NSException raise:NSInvalidArgumentException
++                        format:@"%@ encountered a nil value", operatorName];
++            return nil;
++        }
+         BOOL distinct = [operatorName isEqualToString:@"@distinctUnionOfArrays"];
+         NSMutableArray *result = [NSMutableArray array];
+         for (id value in values) {
+@@ -94,14 +107,32 @@
+                 return nil;
+             }
+             for (id element in value) {
+-                if (element != nil && element != [NSNull null] &&
+-                    (!distinct || ![result containsObject:element]))
++                if (!distinct || ![result containsObject:element])
+                     [result addObject:element];
+             }
+         }
+         return result;
+     }
+ 
++    if ([operatorName isEqualToString:@"@distinctUnionOfSets"]) {
++        if (hasNilValue) {
++            [NSException raise:NSInvalidArgumentException
++                        format:@"%@ encountered a nil value", operatorName];
++            return nil;
++        }
++        NSMutableSet *result = [NSMutableSet set];
++        for (id value in values) {
++            if (![value isKindOfClass:[NSSet class]]) {
++                [NSException raise:NSInvalidArgumentException
++                            format:@"%@ encountered a non-set value",
++                                   operatorName];
++                return nil;
++            }
++            [result unionSet:value];
++        }
++        return result;
++    }
++
+     BOOL sum = [operatorName isEqualToString:@"@sum"];
+     BOOL average = [operatorName isEqualToString:@"@avg"];
+     BOOL minimum = [operatorName isEqualToString:@"@min"];
+@@ -114,7 +145,6 @@
+     }
+ 
+     double total = 0;
+-    NSUInteger numericCount = 0;
+     id best = nil;
+     for (id value in values) {
+         if (value == nil || value == [NSNull null])
+@@ -127,7 +157,6 @@
+                 return nil;
+             }
+             total += [value doubleValue];
+-            numericCount++;
+         } else if (best == nil ||
+                    (minimum && [value compare:best] == NSOrderedAscending) ||
+                    (maximum && [value compare:best] == NSOrderedDescending)) {
+@@ -137,7 +166,7 @@
+     if (minimum || maximum)
+         return best;
+     if (average)
+-        return [NSNumber numberWithDouble:numericCount ? total / numericCount : 0];
++        return [NSNumber numberWithDouble:[items count] ? total / [items count] : 0];
+     return [NSNumber numberWithDouble:total];
+ }
+ 

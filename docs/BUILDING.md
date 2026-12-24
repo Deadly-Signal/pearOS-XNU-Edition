@@ -421,6 +421,9 @@ bootstrap tools, pearOS daemons, display stack, frameworks, services and
 upstream app inventory in dependency order, verifies x86_64 Mach-O symbols and
 entry points, stages the deployable tree, verifies the staged binaries, and
 resolves their Mach-O load commands against that tree.
+It also builds pearOS-bsd LaunchServices' `opentool` and stages the client as
+`/usr/bin/open`, so command-line application launches use the same
+LaunchServices service as Finder and Dock launches.
 When staging is enabled, one combined symbol pass checks build outputs and the
 staged tree; the independent staged dependency-closure check runs alongside it.
 `--no-stage` runs only the build-output symbol check and skips filesystem staging.
@@ -483,7 +486,11 @@ without compiling. App builds use a private source copy and the shared open-SDK
 compatibility overlay at `scripts/lib/compat/Cocoa/Cocoa.h`; upstream
 submodules are not edited. Logs are written outside the repository (default
 `$TMPDIR/pearos-userland`), and outputs are under `build/pearos-userland`.
-Neither this command nor its staging verifier runs QEMU.
+Before compiling clients, the unified build reapplies the tracked Foundation KVC
+and `NSNumberFormatter` rounding patches to the pinned PureDarwin derivation,
+rebuilds the shared provider, and updates its rooted store path in
+`build/darwin-pd/store-paths.env`. Neither this command nor its staging verifier
+runs QEMU.
 
 ## CI bootable ISO
 

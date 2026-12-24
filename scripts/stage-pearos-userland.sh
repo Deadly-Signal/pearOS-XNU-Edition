@@ -195,6 +195,21 @@ fi
 copy_tree "$OUT/System" "$DEST/System"
 copy_tree "$OUT/Frameworks" "$DEST/System/Library/Frameworks"
 
+# Finder and other desktop clients load pearOS's licensed system-symbol
+# catalogue through the standard CoreGlyphs bundle path. Keep its data license
+# with the staged catalogue because it has a separate license from CoreUI code.
+glyph_source=$ROOT/third_party/pearOS-CoreUI/assets
+for glyph_file in CoreGlyphs.car LICENSE-DATA.md GPL-3.0.txt; do
+    if [ ! -f "$glyph_source/$glyph_file" ]; then
+        echo "stage-pearos-userland.sh: required CoreGlyphs asset/license missing: $glyph_source/$glyph_file" >&2
+        exit 1
+    fi
+done
+glyph_resources=$DEST/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources
+install -D -m 0644 "$glyph_source/CoreGlyphs.car" "$glyph_resources/Assets.car"
+install -m 0644 "$glyph_source/LICENSE-DATA.md" "$glyph_resources/LICENSE-DATA.md"
+install -m 0644 "$glyph_source/GPL-3.0.txt" "$glyph_resources/GPL-3.0.txt"
+
 install_optional() {
     local source=$1 destination=$2 mode=${3:-0755}
     [ -f "$source" ] || return 0
@@ -231,6 +246,9 @@ install_optional "$OUT/TopBar" /usr/libexec/pearos/TopBar
 install_optional "$OUT/pear-framebuffer-test" /usr/libexec/pearos/pear-framebuffer-test
 install_optional "$OUT/appkit-smoke" /usr/libexec/pearos/appkit-smoke
 install_optional "$OUT/windowserver-smoke" /usr/libexec/pearos/windowserver-smoke
+# Install the upstream LaunchServices client at its standard Darwin path so
+# users and diagnostics can launch the same bundles through the system service.
+install_optional "$OUT/launch-services-open/open" /usr/bin/open
 
 while IFS='|' read -r name source plist _; do
     case "$name" in ''|\#*) continue ;; esac

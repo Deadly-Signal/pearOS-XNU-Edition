@@ -1,0 +1,118 @@
+--- a/dock-cocoa/DockIcons.m
++++ b/dock-cocoa/DockIcons.m
+@@ -1,2 +1,4 @@
+ #import "DockIcons.h"
++#import <math.h>
++#import <stdint.h>
+ #import <objc/message.h>
+@@ -21,17 +23,78 @@
+ 	CGImageRef im = ((CGImageRef (*)(id, SEL, id))objc_msgSend)(icon, s, d);
+ 	return im ? CGImageRetain(im) : NULL;
+ }
++/* Use AppKit's shared workspace resolver when the optional private framework
++ * is not installed. Bundle icons come from the bundle's own ImageIO-decoded
++ * representations; type icons come from AppKit's CoreGlyphs-backed symbols. */
++static CGImageRef copyWorkspaceImage(id image, CGFloat points, CGFloat scale)
++{
++	if (!image) return NULL;
++	size_t required = (size_t)ceil(MAX(1, points * scale));
++	id best = nil, largest = nil;
++	uint64_t bestArea = UINT64_MAX, largestArea = 0;
++	SEL representationsSelector = sel_registerName("representations");
++	NSArray *representations = ((id (*)(id, SEL))objc_msgSend)(image, representationsSelector);
++	SEL cgImageSelector = sel_registerName("CGImage");
++	for (id rep in representations) {
++		if (![rep respondsToSelector: cgImageSelector]) continue;
++		CGImageRef candidate = ((CGImageRef (*)(id, SEL))objc_msgSend)(rep, cgImageSelector);
++		if (!candidate) continue;
++		size_t width = CGImageGetWidth(candidate), height = CGImageGetHeight(candidate);
++		uint64_t area = (uint64_t)width * height;
++		if (width >= required && height >= required) {
++			if (area < bestArea) { best = rep; bestArea = area; }
++		} else if (area > largestArea) {
++			largest = rep; largestArea = area;
++		}
++	}
++	id representation = best ?: largest;
++	CGImageRef imageRef = representation
++		? ((CGImageRef (*)(id, SEL))objc_msgSend)(representation, cgImageSelector)
++		: NULL;
++	if (imageRef) return CGImageRetain(imageRef);
++
++	/* PearSymbolImage exposes a scale-aware CGImage through this AppKit API. */
++	CGRect target = CGRectMake(0, 0, MAX(1, points * scale), MAX(1, points * scale));
++	SEL selector = sel_registerName("CGImageForProposedRect:context:hints:");
++	if (![image respondsToSelector: selector]) return NULL;
++	imageRef = ((CGImageRef (*)(id, SEL, CGRect *, id, id))objc_msgSend)(
++		image, selector, &target, nil, nil);
++	return imageRef ? CGImageRetain(imageRef) : NULL;
++}
++static id workspaceImage(SEL selector, id argument)
++{
++	Class workspaceClass = NSClassFromString(@"NSWorkspace");
++	if (!workspaceClass) return nil;     /* Dock deliberately remains AppKit-free. */
++	id workspace = ((id (*)(id, SEL))objc_msgSend)(
++		workspaceClass, sel_registerName("sharedWorkspace"));
++	return ((id (*)(id, SEL, id))objc_msgSend)(workspace, selector, argument);
++}
++static CGImageRef workspaceBundleIcon(NSString *path, CGFloat points, CGFloat scale)
++{
++	if (!path) return NULL;
++	return copyWorkspaceImage(workspaceImage(sel_registerName("iconForFile:"), path),
++		points, scale);
++}
++static CGImageRef workspaceTypeIcon(NSString *type, CGFloat points, CGFloat scale)
++{
++	return copyWorkspaceImage(
++		workspaceImage(sel_registerName("iconForFileType:"), type), points, scale);
++}
+ CGImageRef DockCopyBundleIcon(NSString *path, CGFloat points, CGFloat scale)
+ {
+-	load(); Class B = NSClassFromString(@"ISBundleIcon"); if (!B || !path) return NULL;
++	load(); Class B = NSClassFromString(@"ISBundleIcon");
++	if (!B || !path) return workspaceBundleIcon(path, points, scale);
+ 	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path]));
+-	return render(icon, points, scale);
++	CGImageRef image = render(icon, points, scale);
++	return image ?: workspaceBundleIcon(path, points, scale);
+ }
+ CGImageRef DockCopyTypeIcon(NSString *uti, CGFloat points, CGFloat scale)
+ {
+-	load(); Class T = NSClassFromString(@"ISTypeIcon"); if (!T || !uti) return NULL;
++	load(); Class T = NSClassFromString(@"ISTypeIcon");
++	if (!T || !uti) return workspaceTypeIcon(uti, points, scale);
+ 	id icon = ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti));       /* ISTypeIcon initWithType: gives the folder icon for public.folder (checked on 26.7.2) */
+-	return render(icon, points, scale);
++	CGImageRef image = render(icon, points, scale);
++	return image ?: workspaceTypeIcon(uti, points, scale);
+ }
+ 
+ /* an image that IconServices hands out in place of the icon it could not make (its agent died with the request, the request failed): the client gives such an image to the completion as if it were the icon
+@@ -63,13 +63,25 @@
+ }
+ void DockLoadBundleIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {
+-	load(); Class B = NSClassFromString(@"ISBundleIcon"); if (!B || !path) { done(NULL); return; }
++	load(); Class B = NSClassFromString(@"ISBundleIcon");
++	if (!B || !path) {
++		CGImageRef image = workspaceBundleIcon(path, points, scale);
++		done(image);
++		if (image) CGImageRelease(image);
++		return;
++	}
+ 	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(B), sel_registerName("initWithBundleURL:"), [NSURL fileURLWithPath: path])), points, scale, done);
+ }
+ void DockLoadTypeIcon(NSString *uti, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {
+-	load(); Class T = NSClassFromString(@"ISTypeIcon"); if (!T || !uti) { done(NULL); return; }
++	load(); Class T = NSClassFromString(@"ISTypeIcon");
++	if (!T || !uti) {
++		CGImageRef image = workspaceTypeIcon(uti, points, scale);
++		done(image);
++		if (image) CGImageRelease(image);
++		return;
++	}
+ 	loadAsync(ADOPT(((void *(*)(void *, SEL, id))objc_msgSend)(RETAINED_ALLOC(T), sel_registerName("initWithType:"), uti)), points, scale, done);
+ }
+ void DockLoadIcnsIcon(NSString *path, CGFloat points, CGFloat scale, DockIconCompletion done)
+ {

@@ -1,0 +1,60 @@
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -14,6 +14,8 @@
+ #import "NSTableCellView.h"
+ #import "NSTableHeaderCell.h"
+ #import "NSTextField.h"
++#import "NSImage.h"
++#import "NSImageView.h"
+ #import "NSButton.h"
+ #import "NSProgressIndicator.h"
+ #import "NSFont.h"
+@@ -115,8 +117,13 @@
+ - (void)setIdentifier:(nullable NSString *)identifier;
+ @end
+ 
++@interface NSImage (OpenTableImageDrawing)
++- (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction;
++@end
++
+ @interface NSTableView (OpenViewBasedTable)
+ - (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
++- (NSImage *)_openImageForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
+ - (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight;
+ - (void)_openHandleMouseDown:(NSEvent *)event;
+ - (CGFloat)_openRowHeight;
+@@ -157,6 +164,15 @@
+         CGFloat x = 6;
+         for (NSTableColumn *c in [self tableColumns]) {
+             NSString *value = [self _openTextForTableColumn:c row:r];
++            /* View-based cells carry their artwork in imageView; this
++             * text-oriented backend must draw it beside the text itself. */
++            NSImage *image = [self _openImageForTableColumn:c row:r];
++            if (image) {
++                CGFloat side = MIN(16, MAX(8, rh - 8));
++                [image drawInRect:CGRectMake(x, y + (rh - side) / 2, side, side)
++                        fromRect:NSZeroRect operation:2 fraction:1];
++                x += side + 8;
++            }
+             if (value.length) Text(value, CGPointMake(x, y + rh / 2), 13, 0.85);
+             x += [c width];
+         }
+@@ -240,6 +256,18 @@
+         return [[source tableView:self objectValueForTableColumn:column row:row] description];
+     return nil;
+ }
++- (NSImage *)_openImageForTableColumn:(NSTableColumn *)column row:(NSInteger)row
++{
++    id<OpenTableDS> source = [self dataSource];
++    SEL viewSelector = @selector(tableView:viewForTableColumn:row:);
++    if (![source respondsToSelector:viewSelector]) return nil;
++    NSView *view = [source tableView:self viewForTableColumn:column row:row];
++    if ([view isKindOfClass:[NSTableCellView class]]) {
++        NSImageView *imageView = [(NSTableCellView *)view imageView];
++        return imageView ? imageView.image : nil;
++    }
++    return nil;
++}
+ - (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight
+ {
+     CGFloat y = bounds.size.height - rowHeight;

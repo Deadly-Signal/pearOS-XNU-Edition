@@ -1,0 +1,26 @@
+--- a/opentool/open.c
++++ b/opentool/open.c
+@@ -36,7 +36,9 @@
+ typedef struct { CFIndex version; UInt32 flags; const FSRef *application; void *asyncLaunchRefCon; CFDictionaryRef environment; CFArrayRef argv; const void *initialEvent; } LSApplicationParameters;
+ OSStatus LSOpenCFURLRef(CFURLRef, CFURLRef *);
+ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *, CFURLRef *);
+-OSStatus LSOpenApplication(const LSApplicationParameters *, void *psn);
++/* Some LaunchServices providers lack this private argv-capable entry point. */
++OSStatus LSOpenApplication(const LSApplicationParameters *, void *psn)
++	__attribute__((weak_import));
+ CFArrayRef LSCopyApplicationURLsForBundleIdentifier(CFStringRef, CFErrorRef *);
+ CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef, UInt32, CFErrorRef *);
+ OSStatus FSPathMakeRef(const unsigned char *, FSRef *, Boolean *);
+@@ -210,6 +210,11 @@
+ 		al = CFArrayCreate(0, v, n, &kCFTypeArrayCallBacks);
+ 		ap.version = 0; ap.flags = flags; ap.application = &ref; ap.asyncLaunchRefCon = 0; ap.environment = 0; ap.argv = al; ap.initialEvent = 0;
+-		return failed(LSOpenApplication(&ap, psn), (const char *)p) ? 1 : 0;
++		/* Keep ordinary launches usable when this optional private API is absent. */
++		if (LSOpenApplication == 0) {
++			put(2, "open: this LaunchServices provider does not support --args.\n", 0, 0, 0);
++			return 1;
++		}
++		return failed(LSOpenApplication(&ap, psn), (const char *)p) ? 1 : 0;
+ 	}
+ 	if (appurl) {
+ 		LSLaunchURLSpec spec; const void *v[1024]; int n = 0;

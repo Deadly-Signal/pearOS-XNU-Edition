@@ -1,0 +1,128 @@
+--- a/NSLayoutAnchor.h
++++ b/NSLayoutAnchor.h
+@@ -3,6 +3,8 @@
+ 
+ #import <Foundation/NSObject.h>
+ #import <AppKit/NSLayoutConstraint.h>
++/* The NSView anchor category below needs the view interface itself. */
++#import <AppKit/NSView.h>
+ 
+ @class NSArray, NSDictionary, NSString;
+ 
+--- a/NSLayoutConstraint.h
++++ b/NSLayoutConstraint.h
+@@ -26,6 +26,12 @@
+ - (BOOL)translatesAutoresizingMaskIntoConstraints;
+ - (void)setTranslatesAutoresizingMaskIntoConstraints:(BOOL)flag;
+ - (void)layoutSubtreeIfNeeded;
++- (NSSize)intrinsicContentSize;
++- (void)invalidateIntrinsicContentSize;
++- (BOOL)needsUpdateConstraints;
++- (void)setNeedsUpdateConstraints:(BOOL)flag;
++- (void)updateConstraints;
++- (void)updateConstraintsForSubtreeIfNeeded;
+ - (void)setNeedsLayout:(BOOL)flag;
+ - (void)_pdLayoutConstraints;
+ - (void)_pdLayoutSubtree;
+--- a/NSLayoutConstraint.m
++++ b/NSLayoutConstraint.m
+@@ -1,15 +1,17 @@
+ // NSLayoutConstraint.m - Auto Layout constraints, kept as data
+ // Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+ #import <AppKit/NSLayoutConstraint.h>
+-#import <AppKit/NSModernAppKit.h>
++/* NSModernAppKit.h aggregates unrelated PureDarwin-only declarations that
++ * the pearOS BSD headers do not provide; import only what this unit uses. */
++#import <AppKit/NSView.h>
+ #import <AppKit/NSControl.h>
+-#import <AppKit/NSCell.h>
+ #import <Foundation/NSArray.h>
+ #import <Foundation/NSCoder.h>
+ #import <Foundation/NSString.h>
+ #import <Foundation/NSDictionary.h>
+ #import <Foundation/NSValue.h>
+ #import <objc/runtime.h>
++#import <objc/message.h>
+ #include <math.h>
+ 
+ const NSLayoutPriority NSLayoutPriorityRequired = 1000;
+@@ -347,6 +349,11 @@
+     }
+ 
+     for (NSUInteger i = 1; i <= count; i++) {
++        /* Views that keep their autoresizing mask are laid out from their
++         * frames, as AppKit does: constraints may read them but never move
++         * them. Only views opted into constraint layout are repositioned. */
++        if ([items[i].view translatesAutoresizingMaskIntoConstraints])
++            continue;
+         NSRect frame = NSMakeRect(items[i].minX, items[i].minY, fmax(0, items[i].maxX - items[i].minX),
+                                   fmax(0, items[i].maxY - items[i].minY));
+ 
+@@ -361,13 +368,64 @@
+ 
+ @end
+ 
+-// a control is as big as its cell wants to be
++/* A plain view has no natural size; subclasses override this. Keep the
++ * Auto Layout state helpers that the solver and clients call with it. */
++static char PearOSNeedsUpdateConstraintsKey;
++
++@implementation NSView (PearOSAutoLayoutState)
++
++- (NSSize)intrinsicContentSize
++{
++    return NSMakeSize(-1, -1);
++}
++
++- (void)invalidateIntrinsicContentSize
++{
++    [[self superview] setNeedsLayout:YES];
++}
++
++- (BOOL)needsUpdateConstraints
++{
++    NSNumber *value = objc_getAssociatedObject(self, &PearOSNeedsUpdateConstraintsKey);
++
++    return value ? [value boolValue] : YES;
++}
++
++- (void)setNeedsUpdateConstraints:(BOOL)flag
++{
++    objc_setAssociatedObject(self, &PearOSNeedsUpdateConstraintsKey,
++        [NSNumber numberWithBool:flag], OBJC_ASSOCIATION_RETAIN);
++    if (flag)
++        [self _pdScheduleLayout];
++}
++
++- (void)updateConstraints
++{
++    objc_setAssociatedObject(self, &PearOSNeedsUpdateConstraintsKey,
++        [NSNumber numberWithBool:NO], OBJC_ASSOCIATION_RETAIN);
++}
++
++- (void)updateConstraintsForSubtreeIfNeeded
++{
++    for (NSView *subview in [self subviews])
++        [subview updateConstraintsForSubtreeIfNeeded];
++    if ([self needsUpdateConstraints])
++        [self updateConstraints];
++}
++
++@end
++
++// A control is as big as its cell wants to be. The BSD NSCell header does
++// not declare cellSize, so send it dynamically when the cell provides it.
+ @implementation NSControl (NSLayoutIntrinsicSize)
+ 
+ - (NSSize)intrinsicContentSize {
+-    NSCell *cell = [self cell];
++    id cell = [self cell];
++    SEL cellSizeSelector = sel_registerName("cellSize");
+ 
+-    return cell != nil ? [cell cellSize] : NSMakeSize(-1, -1);
++    if (cell && [cell respondsToSelector:cellSizeSelector])
++        return ((NSSize (*)(id, SEL))objc_msgSend)(cell, cellSizeSelector);
++    return NSMakeSize(-1, -1);
+ }
+ 
+ @end

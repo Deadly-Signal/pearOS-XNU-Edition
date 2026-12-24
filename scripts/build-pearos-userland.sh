@@ -191,6 +191,14 @@ NIX=$(find_supported_nix) || {
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/puredarwin-nix-cache.sh"
 
+# Foundation is a shared dependency of every desktop client. Rebuild the pinned
+# derivation with the repository's KVC and number-formatting fixes before
+# staging or compiling apps; the helper updates only the generated path map.
+run_step puredarwin-foundation-compat \
+    "$ROOT/scripts/build-patched-puredarwin-foundation.sh" \
+    --manifest "$PD_OUT/store-paths.env"
+. "$PD_OUT/store-paths.env"
+
 if [ -z "${PEAROS_DARWIN_SDK:-}" ]; then
     sdk_log=$LOG_DIR/puredarwin-sdk.log
     # The host linker supports x86_64/arm64 TAPI targets, but not

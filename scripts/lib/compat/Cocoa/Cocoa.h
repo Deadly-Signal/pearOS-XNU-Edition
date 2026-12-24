@@ -396,12 +396,9 @@ extern NSString *const NSCollectionElementKindSectionHeader;
 - (NSString *)stringByAppendingFormat:(NSString *)format, ...;
 @end
 
-typedef NS_ENUM(NSUInteger, PearOSAppNumberFormatterRoundingMode) {
-    NSNumberFormatterRoundHalfUp = 6
-};
+/* roundingMode is provided by Foundation; keep only newer SDK-only properties here. */
 @interface NSNumberFormatter (PearOSAppSDKCompatibility)
 @property BOOL usesGroupingSeparator;
-@property NSUInteger roundingMode;
 @property NSUInteger maximumSignificantDigits;
 @property (copy) NSString *exponentSymbol;
 @end

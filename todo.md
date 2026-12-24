@@ -238,10 +238,11 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
        The latest local fresh-ISO QEMU desktop run passed: File-to-Edit
        replacement and menu toggle with one popup, focused colored traffic
        lights, Terminal running/minimize/restore without a second launch, Finder
-       readiness and populated-folder navigation, Calculator launch without
-       selector errors or crashes, and TextEdit, Activity Monitor, Console and
-       Script Editor launch/check-in. Console's Dock running state and visible
-       source sidebar/message pane passed the direct GPU scanout check. The
+       readiness and populated-folder navigation; Calculator launch, digit entry
+       and `2+2=4` evaluation without selector errors or startup crashes;
+       TextEdit, Activity Monitor, Console and Script Editor launch/check-in.
+       Console's Dock running state and visible source sidebar/message pane passed
+       the direct GPU scanout check. The
        previous full-ISO CI run timed out waiting for a post-order log marker,
        although its uploaded failure screenshot showed Console rendered; the
        regression now checks the actual window pixels instead. A local

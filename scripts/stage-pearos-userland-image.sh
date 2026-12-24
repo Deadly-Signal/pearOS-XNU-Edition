@@ -124,3 +124,11 @@ fi
 
 echo "Installed staged Darwin userland from $TREE into $IMAGE"
 rm -f "$DEBUGFS_LOG"
+
+# Remind about the embedded pearBoot payload: a stale EFI binary would boot
+# the previous root filesystem even though the image was just updated.
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+EFI=$ROOT/build/pearboot/pearboot.efi
+if [ -f "$EFI" ] && [ "$IMAGE" -nt "$EFI" ]; then
+    echo "stage-pearos-userland-image.sh: note: $IMAGE is newer than $EFI; rebuild pearBoot (scripts/build-pearboot.sh) before building an ISO" >&2
+fi

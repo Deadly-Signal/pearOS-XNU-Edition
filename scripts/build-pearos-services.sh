@@ -136,7 +136,11 @@ patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0006-puredarwin-nsurl-bookmarks.patch"
 patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0007-link-shared-xpc-provider.patch"
+patch --silent --forward -p1 -d "$WORK/LaunchServices" \
+    < "$ROOT/patches/pearOS-LaunchServices/0008-weak-open-application-import.patch"
 sh "$WORK/LaunchServices/build-bsd.sh" "$WORK/out/LaunchServices"
+DARWINATOR="$DARWINATOR" \
+    sh "$WORK/LaunchServices/opentool/build-bsd.sh" "$WORK/out/opentool"
 
 echo "==> pearOS IconServices (upstream BSD cross-build)"
 patch --silent --forward -p1 -d "$WORK/IconServices" \
@@ -181,8 +185,10 @@ mkdir -p "$OUT"
 install -m 0755 "$WORK/out/LaunchServices/lsd" "$OUT/lsd"
 install -m 0755 "$WORK/out/LaunchServices/launchservicesd" "$OUT/launchservicesd"
 install -m 0755 "$WORK/out/LaunchServices/settingspanes" "$OUT/settingspanes"
+install -D -m 0755 "$WORK/out/opentool/open" \
+    "$OUT/launch-services-open/open"
 install -m 0755 "$WORK/out/IconServices/iconservicesagent" "$OUT/iconservicesagent"
 install -m 0755 "$WORK/out/IconServices/iconservicesd" "$OUT/iconservicesd"
 install -m 0755 "$SUPPORT" "$OUT/libLaunchServicesSupport.dylib"
 
-echo "Built all listed LaunchServices and IconServices Mach-O outputs."
+echo "Built LaunchServices, IconServices, and the weak-import-safe open client."

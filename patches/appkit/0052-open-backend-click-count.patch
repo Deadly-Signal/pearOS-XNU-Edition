@@ -1,0 +1,54 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -20,6 +20,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include <stdlib.h>
++#include <math.h>
+ 
+ @interface O2Context (PearOSDebug)
+ + (NSArray *)allContextClasses;
+@@ -408,6 +409,15 @@
+ 
+ static NSView *sMouseView;				/* the view that took the mouse down: it gets the drag and the up */
+ static BOOL sMouseRight;				/* WS_EV_MOUSE_UP reports the remaining buttons, so remember the button that went down */
++/* Click series for double-click handling, matching WindowServer's count_click
++ * and the upstream back-wsd WsdServer.m: the same button in the same window
++ * within 0.5 s and 5 pt increments clickCount; the release inherits the press
++ * count. */
++static NSInteger sClickCount;
++static NSTimeInterval sLastDownTime;
++static CGPoint sLastDownPoint;
++static int sLastDownButton;
++static ws_wid sLastDownWid;
+ extern BOOL OpenMenuKeyEquivalent(int keyCode, BOOL shift);
+ #include "appkit_window_controls.inc"
+ static ws_wid sDragWid;
+@@ -481,6 +491,27 @@
+             ty == NSEventTypeRightMouseDown;
+         BOOL isUp = ty == NSEventTypeLeftMouseUp ||
+             ty == NSEventTypeRightMouseUp;
++        /* Count the press series in the backend so NSEvent.clickCount reaches
++         * controls (e.g. Finder's folder double-click). Release, drag and move
++         * events carry the current press count; a press outside the 0.5 s /
++         * 5 pt / same window / same button window restarts the series. */
++        NSInteger clickCount = 1;
++        if (isDown) {
++            int button = (e->buttons & 2) ? 2 : (e->buttons & 4) ? 4 : 1;
++            if (sClickCount > 0 && t - sLastDownTime <= 0.5 &&
++                sLastDownButton == button && sLastDownWid == e->wid &&
++                fabs(p.x - sLastDownPoint.x) <= 5 &&
++                fabs(p.y - sLastDownPoint.y) <= 5)
++                clickCount = sClickCount + 1;
++            sClickCount = clickCount;
++            sLastDownTime = t;
++            sLastDownPoint = p;
++            sLastDownButton = button;
++            sLastDownWid = e->wid;
++        } else if (sClickCount > 0) {
++            clickCount = sClickCount;
++        }
++        ev = [NSEvent mouseEventWithType:ty location:p modifierFlags:fl timestamp:t windowNumber:e->wid context:nil eventNumber:0 clickCount:clickCount pressure:1];
+         NSView *v = (ty == NSEventTypeLeftMouseDragged ||
+             ty == NSEventTypeRightMouseDragged || isUp) && sMouseView
+             ? sMouseView : [cv hitTest:p];

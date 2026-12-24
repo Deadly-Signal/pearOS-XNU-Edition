@@ -1,0 +1,170 @@
+--- a/src/Frameworks/Foundation/KVC.subproj/NSKeyValueCoding.m
++++ b/src/Frameworks/Foundation/KVC.subproj/NSKeyValueCoding.m
+@@ -30,6 +30,146 @@
+ 
+ NSString *const NSUndefinedKeyException = @"NSUndefinedKeyException";
+ 
++/*
++ * Collection operators belong to Foundation KVC, not to individual apps.
++ * This supports the standard array/set aggregate and union operator family.
++ */
++#define PEAROS_KVC_COLLECTION_OPERATORS_VERSION 2
++
++static NSArray *KVCOperatorItems(id collection)
++{
++    if ([collection isKindOfClass:[NSArray class]])
++        return collection;
++    if ([collection isKindOfClass:[NSSet class]])
++        return [(NSSet *)collection allObjects];
++    [NSException raise:NSInvalidArgumentException
++                format:@"Collection operator requires an array or set, got %@",
++                       NSStringFromClass([collection class])];
++    return nil;
++}
++
++static id KVCCollectionOperator(id collection, NSString *operatorPath)
++{
++    NSArray *items = KVCOperatorItems(collection);
++    NSUInteger separator = [operatorPath rangeOfString:@"."].location;
++    NSString *operatorName = separator == NSNotFound
++        ? operatorPath : [operatorPath substringToIndex:separator];
++    NSString *memberPath = separator == NSNotFound
++        ? nil : [operatorPath substringFromIndex:separator + 1];
++
++    if ([operatorName isEqualToString:@"@count"])
++        return [NSNumber numberWithUnsignedInteger:[items count]];
++    if (memberPath == nil || [memberPath length] == 0) {
++        [NSException raise:NSInvalidArgumentException
++                    format:@"Collection operator %@ requires a key path",
++                           operatorName];
++        return nil;
++    }
++
++    NSMutableArray *values = [NSMutableArray arrayWithCapacity:[items count]];
++    BOOL hasNilValue = NO;
++    for (id item in items) {
++        id value = [item valueForKeyPath:memberPath];
++        hasNilValue |= value == nil;
++        [values addObject:value ?: (id)[NSNull null]];
++    }
++
++    if ([operatorName isEqualToString:@"@unionOfObjects"] ||
++        [operatorName isEqualToString:@"@distinctUnionOfObjects"]) {
++        if (hasNilValue) {
++            [NSException raise:NSInvalidArgumentException
++                        format:@"%@ encountered a nil value", operatorName];
++            return nil;
++        }
++        BOOL distinct = [operatorName isEqualToString:@"@distinctUnionOfObjects"];
++        NSMutableArray *result = [NSMutableArray array];
++        for (id value in values) {
++            if (!distinct || ![result containsObject:value])
++                [result addObject:value];
++        }
++        return result;
++    }
++
++    if ([operatorName isEqualToString:@"@unionOfArrays"] ||
++        [operatorName isEqualToString:@"@distinctUnionOfArrays"]) {
++        if (hasNilValue) {
++            [NSException raise:NSInvalidArgumentException
++                        format:@"%@ encountered a nil value", operatorName];
++            return nil;
++        }
++        BOOL distinct = [operatorName isEqualToString:@"@distinctUnionOfArrays"];
++        NSMutableArray *result = [NSMutableArray array];
++        for (id value in values) {
++            if (![value isKindOfClass:[NSArray class]]) {
++                [NSException raise:NSInvalidArgumentException
++                            format:@"%@ encountered a non-array value",
++                                   operatorName];
++                return nil;
++            }
++            for (id element in value) {
++                if (!distinct || ![result containsObject:element])
++                    [result addObject:element];
++            }
++        }
++        return result;
++    }
++
++    if ([operatorName isEqualToString:@"@distinctUnionOfSets"]) {
++        if (hasNilValue) {
++            [NSException raise:NSInvalidArgumentException
++                        format:@"%@ encountered a nil value", operatorName];
++            return nil;
++        }
++        NSMutableSet *result = [NSMutableSet set];
++        for (id value in values) {
++            if (![value isKindOfClass:[NSSet class]]) {
++                [NSException raise:NSInvalidArgumentException
++                            format:@"%@ encountered a non-set value",
++                                   operatorName];
++                return nil;
++            }
++            [result unionSet:value];
++        }
++        return result;
++    }
++
++    BOOL sum = [operatorName isEqualToString:@"@sum"];
++    BOOL average = [operatorName isEqualToString:@"@avg"];
++    BOOL minimum = [operatorName isEqualToString:@"@min"];
++    BOOL maximum = [operatorName isEqualToString:@"@max"];
++    if (!sum && !average && !minimum && !maximum) {
++        [NSException raise:NSInvalidArgumentException
++                    format:@"Unsupported collection operator %@",
++                           operatorName];
++        return nil;
++    }
++
++    double total = 0;
++    id best = nil;
++    for (id value in values) {
++        if (value == nil || value == [NSNull null])
++            continue;
++        if (sum || average) {
++            if (![value respondsToSelector:@selector(doubleValue)]) {
++                [NSException raise:NSInvalidArgumentException
++                            format:@"%@ encountered a non-numeric value",
++                                   operatorName];
++                return nil;
++            }
++            total += [value doubleValue];
++        } else if (best == nil ||
++                   (minimum && [value compare:best] == NSOrderedAscending) ||
++                   (maximum && [value compare:best] == NSOrderedDescending)) {
++            best = value;
++        }
++    }
++    if (minimum || maximum)
++        return best;
++    if (average)
++        return [NSNumber numberWithDouble:[items count] ? total / [items count] : 0];
++    return [NSNumber numberWithDouble:total];
++}
++
+ /* Getter lookup order matches Apple's: -getKey, -key, -isKey, then the _key
+  * and key instance variables. Only object-typed and the common scalar returns
+  * are handled; a scalar comes back boxed in NSNumber/NSValue. */
+@@ -572,6 +712,20 @@
+ - (id)valueForKeyPath:(NSString *)keyPath {
+     NSArray *components = [keyPath componentsSeparatedByString:@"."];
+     NSUInteger count = [components count];
++    if (count > 0) {
++        NSString *first = [components objectAtIndex:0];
++        if ([first hasPrefix:@"@"]) {
++            if (![self isKindOfClass:[NSArray class]] &&
++                ![self isKindOfClass:[NSSet class]]) {
++                [NSException raise:NSInvalidArgumentException
++                            format:@"Collection operator %@ requires an array or set",
++                                   first];
++                return nil;
++            }
++            return KVCCollectionOperator(self,
++                [components componentsJoinedByString:@"."]);
++        }
++    }
+     id current = self;
+ 
+     for (NSUInteger i = 0; i < count && current != nil; i++) {
