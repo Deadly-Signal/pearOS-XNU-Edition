@@ -1,0 +1,39 @@
+--- a/decompiled/src/NSWorkspace.m
++++ b/decompiled/src/NSWorkspace.m
+@@ -134,12 +134,22 @@
+     return nil;
+ }
+ 
++/* Foundation/AppKit helper from appkit_window_api.m: a CoreGraphics-drawn
++ * macOS-style blue folder, used when IconServices and app resources cannot
++ * supply a directory icon. */
++extern NSImage *PearCreateFolderIcon(CGFloat pointSize);
++
+ static NSImage *WSSystemTypeIcon(NSString *type)
+ {
+     NSString *symbol = @"doc.fill";
+     if ([type isEqualToString:@"public.folder"] ||
+-        [type isEqualToString:@"com.apple.folder"])
++        [type isEqualToString:@"com.apple.folder"]) {
++        /* Folder icons are drawn by CoreGraphics so they keep the blue
++         * CoreTypes appearance; doc.fill remains the last-resort file glyph. */
++        NSImage *folder = PearCreateFolderIcon(64);
++        if (folder) return folder;
+         symbol = @"folder.fill";
++    }
+     else if ([type isEqualToString:@"com.apple.application-bundle"] ||
+              [type isEqualToString:@"public.application"])
+         symbol = @"square.grid.2x2";
+@@ -183,6 +193,12 @@
+ 
+     BOOL isDirectory = NO;
+     [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory];
++    if (isDirectory) {
++        /* Directories always get the CoreTypes blue folder (64 pt) rather
++         * than a white folder.fill SF Symbol silhouette. */
++        NSImage *folder = PearCreateFolderIcon(64);
++        if (folder) return folder;
++    }
+     NSString *type = WSUTIForPath(path, isDirectory);
+     return WSSystemTypeIcon(type);
+ }
