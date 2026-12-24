@@ -243,7 +243,8 @@ for appearance_patch in \
     0053-appearance-aware-colors \
     0054-light-theme-drawing \
     0055-window-chrome-and-toolbar \
-    0056-nsworkspace-folder-icon-fallback; do
+    0056-nsworkspace-folder-icon-fallback \
+    0057-sidebar-material; do
     if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
         patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
             < "$ROOT/patches/appkit/$appearance_patch.patch"
