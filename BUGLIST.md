@@ -485,3 +485,53 @@
   ramdisk/kernel is newer than the EFI binary and
   `scripts/stage-pearos-userland-image.sh` warns when the EFI binary is older
   than the image it just wrote.
+
+- [ ] - BUG-020: Windows render with the dark palette instead of the pearOS light look (Finder, Activity Monitor, all apps)
+- **Issue Details:** The user reported that Finder and Activity Monitor are not
+  visually similar to the pearOS-bsd reference screenshots (theme, overall
+  styling, including toolbars), and clarified the problem is not limited to
+  those two apps. Compare `column-light.webp` (Finder),
+  `activitymonitor-pearos.webp` (Activity Monitor) and `desktop-light.webp`
+  (Dock/desktop). Every window in the live ISO rendered dark (window fill
+  30/255 grey, dark title bar, white text) even though pearOS's WindowServer
+  `GetAppearanceTheme` returns light unless a theme override is set, and the
+  reference images are light.
+- **Root causes (shared layers):**
+  1. `OpenColors.m` returned the dark palette for all semantic NSColor colors;
+     `OpenTheme.m`, `OpenControls.m`, `OpenText.m` hard-coded dark window
+     colors, dark controls and white text. There was no light variant.
+  2. `NSApplication`/`NSWindow`/`NSView` had no `appearance` /
+     `effectiveAppearance` state, so per-app overrides used by Mac apps (e.g.
+     Finder's dark aid, Desk View) did nothing, and drawing never pushed a
+     per-window appearance.
+  3. `OpenBackend.m` filled every window background with the fallback 30/255
+     grey and painted an opaque dark title bar *after* content, hiding unified
+     toolbars/full-size content.
+  4. The SkyLight client shim did not export `SLSGetAppearanceThemeLegacy` /
+     `SLSSetAppearanceThemeLegacy`, so clients could not read or set the
+     WindowServer theme.
+  5. `appkit_toolbar_compat.m` skipped space items, wrapped view items in text
+     buttons, drew a dark strip and a separate wrong toolbar row instead of a
+     unified title+toolbar row; toolbar image items/groups/popups were not
+     rendered.
+  6. `NSVisualEffectView` ignored its material (sidebar looked flat white);
+     sidebar split-view items had no inset rounded material background.
+  7. `OpenMenuBar.m` menu text/separators were hard-coded white for the
+     transparent menu windows.
+  8. Finder file icons: SF Symbol SVG `folder.fill` was filled nonzero
+     (solid blob) and `+[NSImage imageWithSize:flipped:drawingHandler:]`
+     ignored the handler, leaving text thumbnails blank.
+- **Fix/Retest:** Open. Shared fixes in progress:
+  `patches/appkit/0053-appearance-aware-colors.patch` (light/dark NSColor),
+  `0054-light-theme-drawing.patch` (controls, table, text),
+  `0055-window-chrome-and-toolbar.patch` (unified light chrome, toolbar order,
+  title/subtitle drawn by the toolbar host, per-window appearance push),
+  `0056-nsworkspace-folder-icon-fallback.patch`,
+  `0057-sidebar-material.patch` (NSVisualEffectView + split-view sidebar),
+  `src/display/pear_theme.m` + `appkit_appearance.m`,
+  `patches/windowserver/0006-skylight-appearance-theme.patch` (client theme
+  symbols), plus the SVG even-odd/arc and image drawing-handler fixes in
+  `src/display/appkit_window_api.m`. A fresh ISO must show Finder with a light
+  unified toolbar, inset translucent sidebar and blue folder icons, Activity
+  Monitor with the light unified toolbar/segmented tabs and alternating white
+  rows, and the rest of the desktop apps following the light palette.
