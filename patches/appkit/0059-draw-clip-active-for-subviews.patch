@@ -1,0 +1,26 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -168,6 +168,9 @@
+        orientation boundary, including the unflipped window at the root. */
+     BOOL reflect = [v isFlipped] != [[v superview] isFlipped];
+     if (reflect) { CGContextTranslateCTM(cg, 0, fr.size.height); CGContextScaleCTM(cg, 1, -1); }
++    /* Bounds origin is the scroll offset: subviews' frames and drawRect:
++     * coordinates are in the bounds coordinate system, so subtract it. */
++    CGContextTranslateCTM(cg, -b.origin.x, -b.origin.y);
+     NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:cg flipped:[v isFlipped]];
+     NSGraphicsContext *old = [NSGraphicsContext currentContext];
+     [NSGraphicsContext setCurrentContext:gc];
+@@ -175,10 +178,9 @@
+     if (getenv("OPEN_DEBUG") && ([v isKindOfClass:NSClassFromString(@"NSText")] || [v isKindOfClass:NSClassFromString(@"NSScrollView")])) { static int n; if (n++ < 6) { id bc = [v respondsToSelector:@selector(backgroundColor)] ? [v performSelector:@selector(backgroundColor)] : nil; fprintf(stderr, "open: bg %s draws=%d color=%s\n", class_getName([v class]), [v respondsToSelector:@selector(drawsBackground)] ? ((BOOL(*)(id,SEL))objc_msgSend)(v, @selector(drawsBackground)) : -1, bc ? [[bc description] UTF8String] : "nil"); } }
+     [v drawRect:b];
+     [NSGraphicsContext setCurrentContext:old];
+-    CGContextRestoreGState(cg);
+-    CGContextSaveGState(cg);
+-    CGContextTranslateCTM(cg, fr.origin.x, fr.origin.y);
+-    if (reflect) { CGContextTranslateCTM(cg, 0, fr.size.height); CGContextScaleCTM(cg, 1, -1); }
++    /* Keep the view's frame clip active while drawing its subviews: scroll
++     * views rely on their clip view to hide document content (and rows
++     * scrolled above the top) instead of painting it over the toolbar. */
+     for (NSView *s in [v subviews]) OpenDrawView(s, cg);
+     CGContextRestoreGState(cg);
+ }

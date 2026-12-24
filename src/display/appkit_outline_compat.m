@@ -419,6 +419,12 @@ static void PearRecycleCells(NSOutlineView *view)
     }
 
     CGFloat rowHeight = self.rowHeight > 0 ? self.rowHeight : 24;
+    /* Source-list sidebars inset their rows from the leading edge the way
+     * the pearOS reference Finder does (icon 28 pt from the window edge
+     * including the 8 pt material inset; 20 pt here puts the cell icon at
+     * window+20 with the selection pill kept inside the material).  Plain
+     * outline views keep the historical flush layout. */
+    CGFloat leadingInset = state.style == 3 ? 20.0 : 0.0;   /* NSTableViewStyleSourceList = 3 in this SDK */
     id delegate = state.delegate;
     SEL viewSelector = @selector(outlineView:viewForTableColumn:item:);
     NSTableColumn *column = self.outlineTableColumn ?: self.tableColumns.firstObject;
@@ -434,7 +440,16 @@ static void PearRecycleCells(NSOutlineView *view)
         if (!CGRectIntersectsRect(rowFrame, dirty)) continue;
         if ([state.selectedRows containsIndex:row]) {
             [[NSColor colorWithCalibratedWhite:0.55 alpha:0.24] setFill];
-            NSRectFill(CGRectInset(rowFrame, 4, 2));
+            if (leadingInset > 0) {
+                /* source-list pill: inside the material inset, trailing 8 pt */
+                CGRect pill = CGRectMake(CGRectGetMinX(rowFrame) + leadingInset - 8,
+                                         CGRectGetMinY(rowFrame) + 2,
+                                         rowFrame.size.width - (leadingInset - 8) - 8,
+                                         rowFrame.size.height - 4);
+                NSRectFill(pill);
+            } else {
+                NSRectFill(CGRectInset(rowFrame, 4, 2));
+            }
         }
 
         id cell = state.cells[row];
@@ -451,7 +466,8 @@ static void PearRecycleCells(NSOutlineView *view)
 
         CGFloat width = bounds.size.width;
         if (column && column.width > 0 && column.width < width) width = column.width;
-        [(NSView *)cell setFrame:CGRectMake(bounds.origin.x, y, width,
+        [(NSView *)cell setFrame:CGRectMake(bounds.origin.x + leadingInset, y,
+                                            MAX(0.0, width - leadingInset),
                                             rowHeight)];
         SEL layoutSelector = @selector(layout);
         if ([cell respondsToSelector:layoutSelector])

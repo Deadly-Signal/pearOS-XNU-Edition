@@ -22,6 +22,7 @@
 #import <AppKit/NSBitmapImageRep.h>
 #import <CoreGraphics/CGImageSource.h>
 #import <AppKit/NSImageView.h>
+#import <AppKit/NSSearchField.h>
 #import <AppKit/NSToolbarItem.h>
 #import <AppKit/NSToolbarItemGroup.h>
 #import <AppKit/NSSplitViewItem.h>
@@ -703,6 +704,84 @@ static NSMutableDictionary *PearViewDict(id v)
 - (CGSize)cellSizeForBounds:(CGRect)bounds { return CGSizeMake(bounds.size.width, bounds.size.height > 0 ? bounds.size.height : 22); }
 @end
 
+/* Search fields draw the rounded capsule and the leading magnifier glyph in
+ * the shared drawing provider, so Finder's collapsed toolbar item and
+ * Activity Monitor's search field match the pearOS reference in light/dark. */
+extern BOOL PearThemeIsDark(void);
+@interface NSImage (PearOSSearchFieldDrawing)
++ (nullable instancetype)imageWithSystemSymbolName:(NSString *)name
+                         accessibilityDescription:(nullable NSString *)description;
+- (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction;
+@end
+@interface NSSearchField (PearOSSearchFieldDrawing)
+- (void)drawRect:(CGRect)dirty;
+- (nullable NSString *)placeholderString;
+@end
+@implementation NSSearchField (PearOSSearchFieldDrawing)
+- (void)drawRect:(CGRect)dirty
+{
+    (void)dirty;
+    CGRect b = [self bounds];
+    if (CGRectIsEmpty(b)) return;
+    CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+    if (!cg) return;
+    BOOL dark = PearThemeIsDark();
+    BOOL collapsed = b.size.width <= 44.0;
+    if (!collapsed) {
+        /* capsule background: very soft grey fill with a hairline rim in
+         * light, translucent fill in dark (matches reference search fields) */
+        CGFloat r = MIN(b.size.height / 2.0, 9.0);
+        CGRect rr = CGRectInset(b, 1, 1);
+        CGPathRef path = CGPathCreateWithRoundedRect(rr, r, r, NULL);
+        if (dark) CGContextSetRGBFillColor(cg, 1, 1, 1, 0.08);
+        else CGContextSetRGBFillColor(cg, 0, 0, 0, 0.035);
+        CGContextAddPath(cg, path);
+        CGContextFillPath(cg);
+        if (!dark) {
+            CGContextSetRGBStrokeColor(cg, 0, 0, 0, 0.10);
+            CGContextSetLineWidth(cg, 1.0);
+            CGContextAddPath(cg, path);
+            CGContextStrokePath(cg);
+        }
+        CGPathRelease(path);
+    }
+    NSImage *glyph = [NSImage imageWithSystemSymbolName:@"magnifyingglass"
+                                accessibilityDescription:@"Search"];
+    CGFloat side = collapsed ? 16.0 : 14.0;
+    CGFloat gx = collapsed ? b.origin.x + (b.size.width - side) / 2.0 : b.origin.x + 7.0;
+    CGFloat gy = b.origin.y + (b.size.height - side) / 2.0;
+    if (glyph) {
+        CGContextSaveGState(cg);
+        if (!dark) CGContextSetAlpha(cg, 0.55);
+        [glyph drawInRect:NSMakeRect(gx, gy, side, side)
+                 fromRect:CGRectZero operation:2 fraction:1];
+        CGContextRestoreGState(cg);
+    }
+    if (collapsed) return;
+    CGFloat ink = dark ? 1.0 : 0.0;
+    CGFloat x = b.origin.x + 27.0;
+    NSDictionary *attrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:13],
+                             NSForegroundColorAttributeName:
+                                 [NSColor colorWithCalibratedWhite:ink alpha:0.85] };
+    NSString *text = [self stringValue];
+    if (text.length) {
+        CGSize ts = [text sizeWithAttributes:attrs];
+        [text drawAtPoint:CGPointMake(x, b.origin.y + (b.size.height - ts.height) / 2.0)
+           withAttributes:attrs];
+    } else {
+        NSString *ph = [self placeholderString];
+        if (ph.length) {
+            NSDictionary *pa = @{ NSFontAttributeName: [NSFont systemFontOfSize:13],
+                                  NSForegroundColorAttributeName:
+                                      [NSColor colorWithCalibratedWhite:ink alpha:0.36] };
+            CGSize ps = [ph sizeWithAttributes:pa];
+            [ph drawAtPoint:CGPointMake(x, b.origin.y + (b.size.height - ps.height) / 2.0)
+             withAttributes:pa];
+        }
+    }
+}
+@end
+
 @interface NSTextView (PearOSScrollableTextViewAPI)
 + (NSScrollView *)scrollableTextView;
 @end
@@ -721,12 +800,19 @@ static NSMutableDictionary *PearViewDict(id v)
  * NSScrollView core does not implement them, but applications set them
  * through KVC (Finder's icon view runs under the unified toolbar with a top
  * content inset), which throws NSUndefinedKeyException without accessors.
- * Store them as associated NSValues; the clip view already honours negative
- * bounds origins, so scrollToPoint:-style inset scrolling works on top. */
+ * Applying an inset shifts the document view down/right inside the clip
+ * view by the inset delta (top/left), which is how the unified-toolbar
+ * content starts below the chrome; scrolling itself still moves the
+ * clip bounds origin.  The category also owns the slim overlay scroller
+ * thumb the reference windows show on the right edge. */
+extern BOOL PearThemeIsDark(void);
+extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
+
 @interface NSScrollView (PearOSScrollInsetsAPI)
 @property BOOL automaticallyAdjustsContentInsets;
 @property NSEdgeInsets contentInsets;
 @property NSEdgeInsets scrollerInsets;
+- (void)_pearApplyContentInsetsToDocument;
 @end
 @implementation NSScrollView (PearOSScrollInsetsAPI)
 - (BOOL)automaticallyAdjustsContentInsets
@@ -749,6 +835,7 @@ static NSMutableDictionary *PearViewDict(id v)
 {
     PearViewDict(self)[@"contentInsets"] =
         [NSValue valueWithBytes:&insets objCType:@encode(NSEdgeInsets)];
+    [self _pearApplyContentInsetsToDocument];
     [self display];
 }
 - (NSEdgeInsets)scrollerInsets
@@ -763,6 +850,120 @@ static NSMutableDictionary *PearViewDict(id v)
     PearViewDict(self)[@"scrollerInsets"] =
         [NSValue valueWithBytes:&insets objCType:@encode(NSEdgeInsets)];
     [self display];
+}
+/* Shift the clip view's bounds origin by the inset delta since the last
+ * application, so the document content starts below the toolbar.  In a
+ * flipped clip view (flipped document) the visible origin moves up (-y) to
+ * push content down; in an unflipped clip view it moves down (+y).  A unified
+ * toolbar window automatically contributes its 52 pt chrome height unless
+ * the application opted out with automaticallyAdjustsContentInsets = NO
+ * (Finder's browser and Activity Monitor set their own explicit top inset). */
+- (void)_pearApplyContentInsetsToDocument
+{
+    NSView *clip = [self contentView];
+    if (!clip) return;
+    NSEdgeInsets insets = [self contentInsets];
+    CGFloat autoTop = [self automaticallyAdjustsContentInsets]
+        ? PearToolbarHeightForWindow([self window]) : 0.0;
+    CGFloat wantTop = insets.top + autoTop;
+    CGFloat wantLeft = insets.left;
+    CGFloat appliedTop = [PearViewDict(self)[@"appliedInsetTop"] doubleValue];
+    CGFloat appliedLeft = [PearViewDict(self)[@"appliedInsetLeft"] doubleValue];
+    CGFloat dTop = wantTop - appliedTop;
+    CGFloat dLeft = wantLeft - appliedLeft;
+    if (dTop == 0 && dLeft == 0) return;
+    CGRect b = clip.bounds;
+    BOOL flipped = [clip isFlipped];
+    /* An application may already have scrolled to the requested offset
+     * (Finder calls scrollToPoint:(0, -topInset) right after setting the
+     * inset): do not apply the same delta a second time. */
+    CGFloat expectedTop = flipped ? -wantTop : wantTop;
+    if (dTop != 0 && fabs(b.origin.y - expectedTop) > 0.5)
+        b.origin.y += flipped ? -dTop : dTop;
+    if (dLeft != 0)
+        b.origin.x -= dLeft;
+    clip.bounds = b;
+    PearViewDict(self)[@"appliedInsetTop"] = @(wantTop);
+    PearViewDict(self)[@"appliedInsetLeft"] = @(wantLeft);
+    [clip setNeedsDisplay:YES];
+}
+/* Keep the clip view filling the scroll view when the scroll view is resized
+ * (the decompiled NSScrollView has no tiling).  A split-view pane is resized
+ * from its controller's initial 436 pt height to the full window height; a
+ * stale clip height leaves the document starting one 32 pt row too low and
+ * the sidebar material's rows misaligned with the reference. */
+- (void)_pearSyncClipFrame
+{
+    NSView *clip = [self contentView];
+    if (!clip) return;
+    CGRect b = [self bounds];
+    CGFloat scrollerWidth = [self hasVerticalScroller] ? 15.0 : 0.0;
+    CGRect cf = clip.frame;
+    cf.origin = CGPointMake(0, 0);
+    cf.size = CGSizeMake(MAX(0.0, b.size.width - scrollerWidth), b.size.height);
+    if (!CGRectEqualToRect(cf, clip.frame))
+        clip.frame = cf;
+}
+- (void)setFrame:(CGRect)frame
+{
+    [super setFrame:frame];
+    [self _pearSyncClipFrame];
+}
+/* The decompiled setter only forwards to the clip view; applying insets
+ * here covers applications that set contentInsets before the document. */
+- (void)setDocumentView:(NSView *)documentView
+{
+    [[self contentView] setDocumentView:documentView];
+    PearViewDict(self)[@"appliedInsetTop"] = @0;
+    PearViewDict(self)[@"appliedInsetLeft"] = @0;
+    [self _pearApplyContentInsetsToDocument];
+}
+- (void)drawRect:(CGRect)dirty
+{
+    (void)dirty;
+    NSView *clip = [self contentView];
+    NSView *doc = [self documentView];
+    /* Keep the clip narrower than the scroll view by the scroller width so
+     * the thumb (drawn here, before subviews) is not painted over. */
+    CGFloat scrollerWidth = [self hasVerticalScroller] ? 15.0 : 0.0;
+    if (clip && scrollerWidth > 0) {
+        CGRect cf = clip.frame;
+        CGFloat want = MAX(0.0, [self bounds].size.width - scrollerWidth);
+        if (fabs(cf.size.width - want) > 0.5) {
+            cf.size.width = want;
+            clip.frame = cf;
+        }
+    }
+    /* Apply automatic/explicit insets once the scroll view has a window
+     * (unified-toolbar chrome height is only known then). */
+    [self _pearApplyContentInsetsToDocument];
+    if (![self hasVerticalScroller] || !doc || !clip) return;
+    CGFloat clipH = clip.bounds.size.height;
+    CGFloat docH = doc.frame.size.height;
+    if (clipH <= 0 || docH <= clipH + 0.5) return;
+    NSEdgeInsets insets = [self contentInsets];
+    CGFloat autoTop = [self automaticallyAdjustsContentInsets]
+        ? PearToolbarHeightForWindow([self window]) : 0.0;
+    CGFloat insetTop = insets.top + autoTop;
+    CGRect clipBounds = clip.bounds;
+    CGFloat scrolled = [clip isFlipped]
+        ? MAX(0.0, -clipBounds.origin.y - insetTop)
+        : MAX(0.0, clipBounds.origin.y - insetTop);
+    CGFloat range = MAX(1.0, docH - clipH);
+    CGFloat prop = MIN(1.0, scrolled / range);
+    CGFloat thumbH = MAX(24.0, clipH * clipH / docH);
+    CGFloat y = (1.0 - prop) * (clipH - thumbH);
+    CGRect thumb = CGRectMake([self bounds].size.width - 10.0, y + 2.0, 5.0, thumbH - 4.0);
+    CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+    if (!cg) return;
+    CGContextSaveGState(cg);
+    CGFloat ink = PearThemeIsDark() ? 1.0 : 0.0;
+    CGContextSetRGBFillColor(cg, ink, ink, ink, 0.28);
+    CGPathRef path = CGPathCreateWithRoundedRect(thumb, 2.5, 2.5, NULL);
+    CGContextAddPath(cg, path);
+    CGContextFillPath(cg);
+    CGPathRelease(path);
+    CGContextRestoreGState(cg);
 }
 @end
 
@@ -2336,6 +2537,32 @@ static NSBitmapImageRep *PearRenderDrawingHandlerImage(NSImage *image,
 - (void)setLabel:(NSString *)label { PearViewDict(self)[@"label"] = [label copy]; }
 - (NSImage *)image { return PearViewDict(self)[@"image"]; }
 - (void)setImage:(NSImage *)image { PearViewDict(self)[@"image"] = image; }
+@end
+
+/* ------------------------------------------------------------ NSPopUpButton */
+
+/* The open NSPopUpButton core delegates pullsDown/cell state to its cell but
+ * leaves -menu/-setMenu: to NSResponder's no-ops.  AppKit clients (Finder's
+ * Group By and Action toolbar pop-ups) set the menu on the button and put the
+ * glyph on the hidden title item; forward the accessors so both the menu and
+ * its glyph survive. */
+@interface NSPopUpButton (PearOSPopupMenuAPI)
+- (NSMenu *)menu;
+- (void)setMenu:(NSMenu *)menu;
+@end
+@implementation NSPopUpButton (PearOSPopupMenuAPI)
+- (NSMenu *)menu
+{
+    id cell = ((id (*)(id, SEL))objc_msgSend)(self, @selector(cell));
+    return [cell respondsToSelector:@selector(menu)]
+        ? ((id (*)(id, SEL))objc_msgSend)(cell, @selector(menu)) : nil;
+}
+- (void)setMenu:(NSMenu *)menu
+{
+    id cell = ((id (*)(id, SEL))objc_msgSend)(self, @selector(cell));
+    if ([cell respondsToSelector:@selector(setMenu:)])
+        ((void (*)(id, SEL, id))objc_msgSend)(cell, @selector(setMenu:), menu);
+}
 @end
 
 /* ------------------------------------------------------- NSPopUpButtonCell */

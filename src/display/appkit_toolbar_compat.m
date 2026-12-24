@@ -22,6 +22,10 @@
 #import <AppKit/NSPopUpButton.h>
 #import <AppKit/NSSegmentedControl.h>
 #import <AppKit/NSSearchField.h>
+@interface NSImage (PearToolbarSymbolAPI)
++ (nullable instancetype)imageWithSystemSymbolName:(NSString *)name
+                         accessibilityDescription:(nullable NSString *)description;
+@end
 #import <AppKit/NSSearchToolbarItem.h>
 #import <AppKit/NSImage.h>
 #import <objc/message.h>
@@ -126,6 +130,39 @@ CGFloat PearToolbarHeightForWindow(NSWindow *window)
     return PearToolbarWindowIsUnified(window) ? PEAR_UNIFIED_HEIGHT : PEAR_TOOLBAR_HEIGHT;
 }
 
+/* Horizontal origin of the unified window title, in window coordinates.
+ * Finder's sidebar-delimited toolbar starts right of the sidebar with the
+ * navigational Back/Forward group, and the title follows those arrows (as in
+ * the pearOS reference).  Other unified windows keep the title beside the
+ * traffic lights.  The backend draws the title at this x and the host draws
+ * the subtitle there. */
+static const void *kPearTitleOriginKey = &kPearTitleOriginKey;
+CGFloat PearToolbarTitleOriginX(NSWindow *window)
+{
+    NSNumber *stored = window ? objc_getAssociatedObject(window, kPearTitleOriginKey) : nil;
+    return stored ? stored.doubleValue : 82.0;
+}
+
+/* Width of the leading sidebar pane when the window hosts an
+ * NSSplitViewController with a sidebar item; 0 for ordinary windows. */
+static CGFloat PearToolbarSidebarWidth(NSWindow *window)
+{
+    id vc = PearToolbarValue(window, @selector(contentViewController));
+    id items = vc ? PearToolbarValue(vc, @selector(splitViewItems)) : nil;
+    if ([items isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)items) {
+            if (![item respondsToSelector:@selector(behavior)]) continue;
+            NSInteger behavior = ((NSInteger (*)(id, SEL))objc_msgSend)(item, @selector(behavior));
+            if (behavior != 1) continue; /* NSSplitViewItemBehaviorSidebar */
+            id itemVC = PearToolbarValue(item, @selector(viewController));
+            NSView *pane = itemVC ? (NSView *)PearToolbarValue(itemVC, @selector(view)) : nil;
+            if ([pane isKindOfClass:[NSView class]] && pane.frame.size.width > 1)
+                return pane.frame.size.width;
+        }
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------- image drawing */
 
 @interface NSImage (PearToolbarDrawing)
@@ -169,6 +206,10 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
 @property (nonatomic) BOOL pearEnabled;
 @property (nonatomic) BOOL pearSelected;
 @property (nonatomic) BOOL pearPopsMenu;
+@property (nonatomic) BOOL pearShowsChevron;
+@property (nonatomic, weak) id pearInvokeTarget;
+@property (nonatomic) SEL pearInvokeSelector;
+@property (nonatomic, strong) id pearInvokeArgument;
 @property (nonatomic, strong) id pearItem;
 @property (nonatomic, strong) id pearGroup;
 @property (nonatomic) NSInteger pearIndex;
@@ -194,10 +235,20 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
 - (NSImage *)_pearCurrentImage
 {
     /* Query the item first so an app that re-inks a symbol when the
-     * appearance changes (Finder) is reflected without reinstalling. */
+     * appearance changes (Finder) is reflected without reinstalling.
+     * Pop-up toolbar items carry their glyph on the hidden title item of
+     * the pop-up's menu (Finder's Group By / Action), which is updated by
+     * -refreshToolbarInk after the toolbar is installed. */
     if (_pearItem) {
         id image = PearToolbarValue(_pearItem, @selector(image));
         if ([image isKindOfClass:[NSImage class]]) return image;
+        id view = PearToolbarValue(_pearItem, @selector(view));
+        if (view && [view respondsToSelector:@selector(menu)]) {
+            NSMenu *menu = [view menu];
+            NSMenuItem *first = menu.itemArray.firstObject;
+            if (first && [first.image isKindOfClass:[NSImage class]])
+                return first.image;
+        }
     }
     return _pearImage;
 }
@@ -229,7 +280,23 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
     CGFloat alpha = _pearEnabled ? 1.0 : 0.30;
     NSImage *image = [self _pearCurrentImage];
     if (image) {
-        PearToolbarDrawImage(image, CGRectInset(b, 7, 7), alpha);
+        CGRect box = CGRectInset(b, 7, 7);
+        if (_pearShowsChevron) {
+            /* Group By's arrowPosition 2 puts a small disclosure chevron
+             * beside its glyph, matching the pearOS Finder reference. */
+            box.size.width -= 10;
+            PearToolbarDrawImage(image, box, alpha);
+            NSImage *chevron = [NSImage imageWithSystemSymbolName:@"chevron.down"
+                                           accessibilityDescription:nil];
+            if (chevron) {
+                CGRect chevronBox = CGRectMake(CGRectGetMaxX(box) + 1,
+                                               CGRectGetMinY(b) + (b.size.height - 11) / 2.0,
+                                               10, 11);
+                PearToolbarDrawImage(chevron, chevronBox, alpha * 0.75);
+            }
+        } else {
+            PearToolbarDrawImage(image, box, alpha);
+        }
         return;
     }
     NSString *title = _pearTitle ?: @"";
@@ -475,6 +542,9 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     /* Layout elements in toolbar order: an NSArray of NSView (a group of
      * adjacent controls) or an NSNumber (0 fixed space, 1 flexible space). */
     NSMutableArray *_elements;
+    /* Per-element flag: this group holds the window's leading navigational
+     * items (Finder's Back/Forward), which the title follows. */
+    NSMutableIndexSet *_navigationalGroups;
     BOOL _pearUnified;
 }
 @synthesize pearUnified = _pearUnified;
@@ -486,6 +556,7 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     if (self) {
         _toolbarControls = [NSMutableArray array];
         _elements = [NSMutableArray array];
+        _navigationalGroups = [NSMutableIndexSet indexSet];
     }
     return self;
 }
@@ -572,6 +643,18 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         id image = item ? PearToolbarValue(item, @selector(image)) : nil;
         if ([image isKindOfClass:[NSImage class]]) button.pearImage = image;
     }
+    if (!button.pearImage && item) {
+        /* Group By / Action toolbar pop-ups carry their glyph on the hidden
+         * title item of the item's menu; the app may re-ink it after install. */
+        id view = PearToolbarValue(item, @selector(view));
+        if (view && [view respondsToSelector:@selector(menu)]) {
+            NSMenuItem *first = [[view menu] itemArray].firstObject;
+            if ([first.image isKindOfClass:[NSImage class]]) button.pearImage = first.image;
+            id cell = [view valueForKey:@"cell"];
+            NSInteger arrow = [[cell valueForKey:@"arrowPosition"] integerValue];
+            button.pearShowsChevron = (arrow == 2);
+        }
+    }
     button.pearEnabled = enabled;
     button.enabled = enabled;
     button.target = self;
@@ -613,22 +696,28 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     for (NSView *view in _toolbarControls) [view removeFromSuperview];
     [_toolbarControls removeAllObjects];
     [_elements removeAllObjects];
+    [_navigationalGroups removeAllIndexes];
     if (!_toolbar) return;
 
     id rawItems = PearToolbarValue(_toolbar, @selector(items));
     NSArray<NSToolbarItem *> *items = [rawItems isKindOfClass:[NSArray class]]
         ? rawItems : @[];
     NSMutableArray<NSView *> *group = [NSMutableArray array];
+    BOOL groupNavigational = NO;
 
     for (NSToolbarItem *item in items) {
-        if (PearToolbarItemIsFlexibleSpace(item)) {
+        BOOL navigational = [item respondsToSelector:@selector(isNavigational)] &&
+            ((BOOL (*)(id, SEL))objc_msgSend)(item, @selector(isNavigational));
+        if (group.count && navigational != groupNavigational) {
+            if (groupNavigational) [_navigationalGroups addIndex:_elements.count];
             [self _appendGroup:group];
-            [self _appendSpace:1];
-            continue;
         }
-        if (PearToolbarItemIsFixedSpace(item)) {
+        if (!group.count) groupNavigational = navigational;
+        if (PearToolbarItemIsFlexibleSpace(item) || PearToolbarItemIsFixedSpace(item)) {
+            if (group.count && groupNavigational)
+                [_navigationalGroups addIndex:_elements.count];
             [self _appendGroup:group];
-            [self _appendSpace:0];
+            [self _appendSpace:PearToolbarItemIsFlexibleSpace(item) ? 1 : 0];
             continue;
         }
 
@@ -660,9 +749,34 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (searchClass && [item isKindOfClass:searchClass]) {
             view = PearToolbarValue(item, @selector(searchField));
             if (view) {
-                CGFloat width = [self _widthForView:view item:item];
-                [self _addControlView:view width:width];
-                [group addObject:view];
+                /* A bare NSSearchField is invisible: give it the capsule
+                 * bezel and the item's placeholder like AppKit does. */
+                if ([view respondsToSelector:@selector(setBezeled:)])
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(view, @selector(setBezeled:), YES);
+                id placeholder = PearToolbarValue(view, @selector(placeholderString));
+                if (![placeholder isKindOfClass:[NSString class]] || ![placeholder length]) {
+                    if ([view respondsToSelector:@selector(setPlaceholderString:)])
+                        ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setPlaceholderString:),
+                                                             item.label.length ? item.label : @"Search");
+                }
+                /* NSSearchToolbarItem collapses to a magnifier button when
+                 * the window leaves no room for the expanded field (Finder's
+                 * 920 pt window shows the icon, per the pearOS reference). */
+                CGFloat windowWidth = _pearWindow ? [[_pearWindow contentView] bounds].size.width : 0;
+                if (windowWidth > 0 && windowWidth < 1100.0) {
+                    PearToolbarButton *button = [self _newButtonForItem:item index:-1
+                                                                 title:@"" width:34 group:nil];
+                    button.pearImage = [NSImage imageWithSystemSymbolName:@"magnifyingglass"
+                                                 accessibilityDescription:@"Search"];
+                    button.pearInvokeTarget = _pearWindow;
+                    button.pearInvokeSelector = @selector(makeFirstResponder:);
+                    button.pearInvokeArgument = view;
+                    [group addObject:button];
+                } else {
+                    CGFloat width = [self _widthForView:view item:item];
+                    [self _addControlView:view width:width];
+                    [group addObject:view];
+                }
                 continue;
             }
         }
@@ -688,19 +802,62 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             continue;
         }
         if (view && popupClass && [view isKindOfClass:popupClass]) {
+            /* The menu lives on the pop-up cell in this AppKit. */
             id menu = PearToolbarValue(view, @selector(menu));
+            if (![menu isKindOfClass:[NSMenu class]]) {
+                id cell = PearToolbarValue(view, @selector(cell));
+                menu = PearToolbarValue(cell, @selector(menu));
+            }
             if ([menu isKindOfClass:[NSMenu class]]) {
                 /* A pull-down pop-up carrying a menu: present it with a shared
                  * image button that opens the menu (the open NSPopUpButton has
                  * no menu tracking of its own). */
+                id cell = PearToolbarValue(view, @selector(cell));
+                NSInteger arrow = [[cell valueForKey:@"arrowPosition"] integerValue];
+                CGFloat popupWidth = arrow == 2 ? 48.0 : 34.0;
                 PearToolbarButton *button = [self _newButtonForItem:item index:-1
-                                                              title:item.label width:34 group:nil];
+                                                              title:item.label width:popupWidth group:nil];
                 button.pearPopsMenu = YES;
-                for (NSMenuItem *mi in [menu itemArray]) {
-                    if (mi.image && (mi.isHidden || [mi.title length] == 0)) {
-                        button.pearImage = mi.image;
-                        break;
+                button.pearShowsChevron = (arrow == 2);
+                /* The glyph rides on the menu's hidden title item (Finder's
+                 * Group/Action), on the pop-up itself, or on its cell; accept
+                 * the first image found anywhere. */
+                if (!button.pearImage) {
+                    /* Prefer the hidden/empty title item's glyph; fall back to
+                     * any item image (some backends drop the hidden flag). */
+                    for (NSMenuItem *mi in [menu itemArray]) {
+                        id miImage = PearToolbarValue(mi, @selector(image));
+                        if ([miImage isKindOfClass:[NSImage class]] &&
+                            (mi.isHidden || ![mi.title length])) {
+                            button.pearImage = miImage;
+                            break;
+                        }
                     }
+                    if (!button.pearImage) {
+                        for (NSMenuItem *mi in [menu itemArray]) {
+                            id miImage = PearToolbarValue(mi, @selector(image));
+                            if ([miImage isKindOfClass:[NSImage class]]) {
+                                button.pearImage = miImage;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!button.pearImage) {
+                    id viewImage = PearToolbarValue(view, @selector(image));
+                    if (![viewImage isKindOfClass:[NSImage class]]) {
+                        id cell = PearToolbarValue(view, @selector(cell));
+                        viewImage = PearToolbarValue(cell, @selector(image));
+                    }
+                    if ([viewImage isKindOfClass:[NSImage class]])
+                        button.pearImage = viewImage;
+                }
+                if (!button.pearImage && item.label.length) {
+                    /* No glyph anywhere: the button draws its label, so give
+                     * it the label's width instead of letting the text spill
+                     * over its neighbours (Action over the search field). */
+                    CGFloat fit = MAX(34.0, ceil(PearToolbarTextWidth(item.label)) + 20.0);
+                    [self _addControlView:button width:fit];
                 }
                 [group addObject:button];
                 continue;
@@ -722,6 +879,9 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (view && ([view isKindOfClass:[NSSegmentedControl class]] ||
                      [view isKindOfClass:[NSSearchField class]] ||
                      [view isKindOfClass:[NSTextField class]])) {
+            if ([view isKindOfClass:[NSSearchField class]] &&
+                [view respondsToSelector:@selector(setBezeled:)])
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(view, @selector(setBezeled:), YES);
             [self _addControlView:view width:[self _widthForView:view item:item]];
             [group addObject:view];
             continue;
@@ -754,6 +914,8 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                                                       title:label width:width group:nil];
         [group addObject:button];
     }
+    if (group.count && groupNavigational)
+        [_navigationalGroups addIndex:_elements.count];
     [self _appendGroup:group];
 
     for (NSView *view in _toolbarControls) {
@@ -795,9 +957,15 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             else total += PEAR_FIXED_SPACE;
         }
     }
-    /* Unified chrome: the title/subtitle block (x = 82) reserves the leading
-     * space so the first group never overlaps it. */
-    CGFloat leftMargin = PEAR_EDGE_MARGIN;
+    /* Unified chrome geometry.  A split-view window with a sidebar places
+     * its leading toolbar items right of the sidebar material; when the
+     * toolbar starts with navigational items (Finder's Back/Forward), the
+     * title follows them and the remaining groups are right-aligned.  Other
+     * unified windows keep the title beside the traffic lights (x = 82). */
+    BOOL hasNav = _navigationalGroups.count > 0;
+    CGFloat baseMargin = PEAR_EDGE_MARGIN;
+    CGFloat leadingContentEnd = PEAR_EDGE_MARGIN;
+    CGFloat titleOrigin = 82.0;
     if (_pearUnified && _pearWindow) {
         id rawTitle = PearToolbarValue(_pearWindow, @selector(title));
         id rawSubtitle = PearToolbarValue(_pearWindow, @selector(subtitle));
@@ -810,22 +978,63 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             NSDictionary *subAttrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:11] };
             block = MAX(block, [(NSString *)rawSubtitle sizeWithAttributes:subAttrs].width);
         }
-        leftMargin = MAX(PEAR_EDGE_MARGIN, 82.0 + ceil(block) + 12.0);
+        CGFloat sidebarWidth = PearToolbarSidebarWidth(_pearWindow);
+        baseMargin = sidebarWidth > 1 ? sidebarWidth + 14.0 : PEAR_EDGE_MARGIN;
+        if (hasNav) {
+            NSUInteger lastNav = _navigationalGroups.lastIndex;
+            CGFloat navWidth = 0;
+            for (NSUInteger i = 0; i <= lastNav && i < count; i++) {
+                if (kinds[i] == 2) navWidth += widths[i];
+                else if (kinds[i] == 0) navWidth += PEAR_FIXED_SPACE;
+            }
+            titleOrigin = baseMargin + navWidth + 28.0;
+            leadingContentEnd = MAX(baseMargin, titleOrigin + ceil(block) + 12.0);
+        } else {
+            titleOrigin = 82.0;
+            baseMargin = MAX(baseMargin, titleOrigin + ceil(block) + 12.0);
+            leadingContentEnd = baseMargin;
+        }
     }
-    CGFloat available = width - leftMargin - PEAR_EDGE_MARGIN;
-    CGFloat leftover = available - total;
-    if (leftover < 0) leftover = 0;
-    CGFloat flexShare = flex > 0 ? floor(leftover / flex) : 0;
+    objc_setAssociatedObject(_pearWindow, kPearTitleOriginKey, @(titleOrigin),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat leftMargin = hasNav ? baseMargin : leadingContentEnd;
+    CGFloat available, leftover, flexShare = 0, navWidthForLayout = 0;
+    if (hasNav && _pearUnified) {
+        NSUInteger lastNav = _navigationalGroups.lastIndex;
+        for (NSUInteger i = 0; i <= lastNav && i < count; i++) {
+            if (kinds[i] == 2) navWidthForLayout += widths[i];
+            else if (kinds[i] == 0) navWidthForLayout += PEAR_FIXED_SPACE;
+        }
+        CGFloat restWidth = total - navWidthForLayout;
+        CGFloat rightRoom = width - PEAR_EDGE_MARGIN - leadingContentEnd;
+        leftover = MAX(0.0, rightRoom - restWidth);
+        flexShare = flex > 0 ? floor(leftover / flex) : 0;
+    } else {
+        available = width - leftMargin - PEAR_EDGE_MARGIN;
+        leftover = available - total;
+        if (leftover < 0) leftover = 0;
+        flexShare = flex > 0 ? floor(leftover / flex) : 0;
+    }
     /* Without flexible spaces, spare width before the trailing group pushes
      * that last group to the right edge (Finder's fixed-space toolbar). */
     CGFloat trailingExtra = 0;
+    CGFloat navGap = 0;
+    NSInteger extraBeforeGroupIndex = -1;
     if (flex == 0 && leftover > 0 && count >= 2) {
-        NSInteger lastSpace = -1;
-        for (NSUInteger i = count; i-- > 0;) {
-            if (kinds[i] == 0) { lastSpace = (NSInteger)i; break; }
-            if (kinds[i] == 2) break;
+        if (hasNav && _pearUnified) {
+            NSUInteger lastNav = _navigationalGroups.lastIndex;
+            for (NSUInteger i = lastNav + 1; i < count; i++) {
+                if (kinds[i] == 2) { extraBeforeGroupIndex = (NSInteger)i; break; }
+            }
+            if (extraBeforeGroupIndex >= 0) navGap = leftover;
+        } else {
+            NSInteger lastSpace = -1;
+            for (NSUInteger i = count; i-- > 0;) {
+                if (kinds[i] == 0) { lastSpace = (NSInteger)i; break; }
+                if (kinds[i] == 2) break;
+            }
+            if (lastSpace >= 0) trailingExtra = leftover;
         }
-        if (lastSpace >= 0) trailingExtra = leftover;
     }
 
     /* Finder / Activity Monitor layout: [group A] flex [group B] flex [group C]
@@ -889,6 +1098,8 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             if (kinds[i] == 2) break;
         }
     }
+    if (navGap > 0 && extraBeforeGroupIndex >= 0)
+        extraSpaceIndex = -1;
     CGFloat x = leftMargin;
     NSInteger flexSeen = 0;
     for (NSUInteger i = 0; i < count; i++) {
@@ -907,6 +1118,8 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             }
             continue;
         }
+        if ((NSInteger)i == extraBeforeGroupIndex)
+            x = width - PEAR_EDGE_MARGIN - (total - navWidthForLayout);
         NSArray<NSView *> *views = _elements[i];
         for (NSUInteger k = 0; k < views.count; k++) {
             NSView *v = views[k];
@@ -917,6 +1130,14 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                 [v isKindOfClass:[NSTextField class]] ||
                 [v isKindOfClass:[NSSegmentedControl class]])
                 h = PEAR_CONTROL_HEIGHT;
+            /* The search field is elastic (Finder collapses it to a magnifier
+             * on narrow windows): never let it run past the right margin and
+             * over the preceding controls.  The stored preferred width is
+             * kept, so a wider window restores it on the next layout. */
+            if ([v isKindOfClass:[NSSearchField class]]) {
+                CGFloat remaining = width - PEAR_EDGE_MARGIN - x;
+                if (w > remaining) w = MAX(20.0, remaining);
+            }
             CGFloat rowHeight = MIN(PEAR_ITEM_ROW_HEIGHT, height);
             CGFloat y = floor((rowHeight - h) / 2.0);
             [v setFrame:NSMakeRect(round(x), y, w, h)];
@@ -981,13 +1202,17 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     /* Unified row: title/subtitle sit near the top of the 52 pt chrome row
      * (traffic lights are centred at the same height by OpenBackend), the
      * toolbar items are centred vertically in the row. */
+    /* The backend owns the window title text (OpenDrawTitleText); the host
+     * only draws the subtitle below it, at the same block position the
+     * title occupies (titleTop is its baseline in host coordinates).  The
+     * title width still reserves the leading margin in layout. */
     CGFloat inkWhite = dark ? 0.63 : 0.85;
-    NSColor *titleColor = [NSColor colorWithCalibratedWhite:(dark ? 1 : 0) alpha:inkWhite];
+    (void)inkWhite;
     NSColor *subColor = [NSColor colorWithCalibratedWhite:(dark ? 1 : 0) alpha:(dark ? 0.52 : 0.52)];
     NSFont *titleFont = [NSFont boldSystemFontOfSize:13];
     NSFont *subFont = [NSFont systemFontOfSize:11];
     NSDictionary *titleAttrs = @{ NSFontAttributeName: titleFont,
-                                  NSForegroundColorAttributeName: titleColor };
+                                  NSForegroundColorAttributeName: subColor };
     CGSize ts = [title sizeWithAttributes:titleAttrs];
     if (subtitle.length) {
         NSDictionary *subAttrs = @{ NSFontAttributeName: subFont,
@@ -995,11 +1220,8 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         CGSize ss = [subtitle sizeWithAttributes:subAttrs];
         CGFloat titleTop = MAX(0.0, b.size.height - 9.0 - ts.height);
         CGFloat subTop = titleTop - ss.height - 1.0;
-        [subtitle drawAtPoint:CGPointMake(82, subTop) withAttributes:subAttrs];
-        [title drawAtPoint:CGPointMake(82, titleTop) withAttributes:titleAttrs];
-    } else {
-        CGFloat titleTop = MAX(0.0, b.size.height - 9.0 - ts.height);
-        [title drawAtPoint:CGPointMake(82, titleTop) withAttributes:titleAttrs];
+        [subtitle drawAtPoint:CGPointMake(PearToolbarTitleOriginX(_pearWindow), subTop)
+               withAttributes:subAttrs];
     }
 }
 
@@ -1009,6 +1231,16 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     if ([item isKindOfClass:[NSNull class]]) item = nil;
     NSInteger index = [objc_getAssociatedObject(sender, kPearToolbarButtonIndexKey) integerValue];
 
+    if ([sender isKindOfClass:[PearToolbarButton class]]) {
+        PearToolbarButton *pb = (PearToolbarButton *)sender;
+        if (pb.pearInvokeTarget && pb.pearInvokeSelector &&
+            [pb.pearInvokeTarget respondsToSelector:pb.pearInvokeSelector]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(pb.pearInvokeTarget,
+                                                  pb.pearInvokeSelector,
+                                                  pb.pearInvokeArgument);
+            return;
+        }
+    }
     if ([sender isKindOfClass:[PearToolbarButton class]] && [(PearToolbarButton *)sender pearPopsMenu]) {
         NSMenu *menu = PearToolbarValue(item, @selector(menu));
         if (![menu isKindOfClass:[NSMenu class]]) menu = nil;

@@ -244,7 +244,9 @@ for appearance_patch in \
     0054-light-theme-drawing \
     0055-window-chrome-and-toolbar \
     0056-nsworkspace-folder-icon-fallback \
-    0057-sidebar-material; do
+    0057-sidebar-material \
+    0058-clipview-mirrors-document-flip \
+    0059-draw-clip-active-for-subviews; do
     if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
         patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
             < "$ROOT/patches/appkit/$appearance_patch.patch"
@@ -563,9 +565,22 @@ compile_appkit() {
         -o "$OBJ/appkit/pd-NSGlassEffectView.o" >>"$LOG" 2>&1
     objects+=("$OBJ/appkit/pd-NSGlassEffectView.o")
     # The BSD client is the transport adapter used by the AppKit open backend.
-    local ws_source base
+    # Apply the shared transport patch to generated copies: the WindowServer
+    # connection is used from several AppKit threads, so request/reply
+    # exchanges must be serialised and oversized replies must not leave the
+    # stream framing misaligned.
+    local ws_source base ws_source_root=$WS_SRC
+    local ws_patch_dir=$OBJ/ws-source
+    rm -rf "$ws_patch_dir"
+    mkdir -p "$ws_patch_dir/src"
+    cp "$WS_SRC/src/client.c" "$WS_SRC/src/ipc.c" "$ws_patch_dir/src/"
+    patch --silent --forward --fuzz=0 -p1 -d "$ws_patch_dir" \
+        < "$ROOT/patches/windowserver/0007-client-serialize-transport.patch"
     for base in client ipc buffer evrec region compositor_sw; do
         ws_source=$WS_SRC/src/$base.c
+        if [ -f "$ws_patch_dir/src/$base.c" ]; then
+            ws_source=$ws_patch_dir/src/$base.c
+        fi
         echo "==> AppKit WindowServer client $base.c"
         "${compiler[@]}" --target=x86_64-apple-macosx26.5 -mmacosx-version-min=26.5 \
             -isysroot "$SDK" -O2 -fno-stack-protector \

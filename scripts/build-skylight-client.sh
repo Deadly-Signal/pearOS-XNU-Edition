@@ -48,6 +48,7 @@ if [ -f "$OUTPUT" ] &&
     [ "$OUTPUT" -nt "$ROOT/src/display/compat/puredarwin_availability.h" ] &&
     [ "$OUTPUT" -nt "$overlay" ] &&
     [ "$OUTPUT" -nt "$appearance_overlay" ] &&
+    [ "$OUTPUT" -nt "$ROOT/patches/windowserver/0007-client-serialize-transport.patch" ] &&
     [ -z "$(find "$WS/src" "$WS/include" "$SKYLIGHT/client" \
         "$SKYLIGHT/include" -type f -newer "$OUTPUT" -print -quit)" ] &&
     [ "$OUTPUT" -nt "$ROOT/scripts/build-skylight-client.sh" ]; then
@@ -70,6 +71,13 @@ fi
 # the WindowServer's light/dark theme instead of guessing per process.
 patch --silent --forward --fuzz=0 -p1 -d "$SKYLIGHT" \
     < "$appearance_overlay"
+# Keep the WindowServer client transport thread-safe (serialised request/reply
+# exchanges and safe oversized-reply draining) for multi-threaded clients.
+WS_PATCHED=$OBJ/source/ws-src
+mkdir -p "$WS_PATCHED/src"
+cp "$WS/src/client.c" "$WS/src/ipc.c" "$WS_PATCHED/src/"
+patch --silent --forward --fuzz=0 -p1 -d "$WS_PATCHED" \
+    < "$ROOT/patches/windowserver/0007-client-serialize-transport.patch"
 LOG=$OBJ/build.log
 : > "$LOG"
 
@@ -102,10 +110,10 @@ for header_dir in \
 done
 
 SOURCES=(
-	"$WS/src/client.c"
+	"$WS_PATCHED/src/client.c"
 	"$WS/src/compositor_sw.c"
 	"$WS/src/region.c"
-	"$WS/src/ipc.c"
+	"$WS_PATCHED/src/ipc.c"
 	"$WS/src/evrec.c"
 	"$WS/src/buffer.c"
 	"$SKYLIGHT/client/skylight.c"

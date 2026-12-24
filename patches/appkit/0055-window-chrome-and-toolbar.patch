@@ -12,10 +12,13 @@
  #import "NSWindow.h"
  #import "NSView.h"
  #import "NSMenu.h"
-@@ -191,6 +197,26 @@
+@@ -191,6 +197,29 @@
      return [d respondsToSelector:@selector(isDocumentEdited)] && (BOOL)(NSInteger)[d performSelector:@selector(isDocumentEdited)];
  }
  extern void OpenDrawTitleBar(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom);
++extern void OpenDrawUnifiedTitleLights(CGContextRef cg, CGFloat H, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom);
++extern void OpenDrawTitleText(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, CGFloat x);
++extern CGFloat PearToolbarTitleOriginX(NSWindow *window);
 +/* Window chrome geometry shared with appkit_toolbar_compat.m / appkit_window_chrome.m:
 + * a unified toolbar (toolbarStyle unified/unifiedCompact or FullSizeContentView)
 + * is one 52 pt chrome row (traffic lights, title/subtitle and toolbar items)
@@ -39,7 +42,7 @@
  void OpenWindowDisplay(NSWindow *w)
  {
      if (!w) return;
-@@ -207,6 +233,23 @@
+@@ -207,6 +236,23 @@
      static int dumped; if (getenv("OPEN_DEBUG") && dumped++ < 2) OpenDump([w contentView], 0);
      OpenWin *o = OpenWinOf(w, NO);
      if (!o) return;
@@ -63,7 +66,7 @@
      if (o->glassSlots)
          OpenWindowGlassRefresh([w contentView]);
      o->dirty = NO; /* A synchronous display also satisfies pending invalidations. */
-@@ -222,17 +265,66 @@
+@@ -222,17 +268,68 @@
      BOOL slotGlass = o->glassSlots != 0;
      BOOL glass = !slotGlass && !o->tb && [[w contentView] respondsToSelector:@selector(_openGlass)];
      if (glass) { if (!o->glassSet) { ws_win_glass(sConn, &o->win, (ws_rect){ 0, 0, o->win.px->w, o->win.px->h }, 12, 5); o->glassSet = YES; } }
@@ -115,13 +118,15 @@
          NSUInteger sm = [w styleMask];
 -        OpenDrawTitleBar(o->cg, o->win.px->w, o->win.px->h, [w title], sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);
 +        if (unifiedToolbar) {
-+            /* The toolbar host already painted the title row (+ title/subtitle);
-+             * draw only the traffic-light group on top so the unified toolbar
-+             * items stay visible. */
++            /* The toolbar host paints the unified chrome row (items and
++             * subtitle); draw the traffic-light group clipped on top, then
++             * the window title itself (single owner: this backend). */
 +            CGContextSaveGState(o->cg);
-+            CGContextClipToRect(o->cg, CGRectMake(0, o->win.px->h - o->tb, 78, o->tb));
-+            OpenDrawTitleBar(o->cg, o->win.px->w, o->win.px->h, @"", sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);
++            CGContextClipToRect(o->cg, CGRectMake(0, o->win.px->h - 52, 78, 52));
++            OpenDrawUnifiedTitleLights(o->cg, o->win.px->h, sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);
 +            CGContextRestoreGState(o->cg);
++            OpenDrawTitleText(o->cg, o->win.px->w, o->win.px->h, [w title], sKeyWindow == w,
++                              PearToolbarTitleOriginX ? PearToolbarTitleOriginX(w) : 82.0);
 +        } else {
 +            OpenDrawTitleBar(o->cg, o->win.px->w, o->win.px->h, [w title], sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);
 +        }
@@ -132,7 +137,53 @@
      if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display drawing complete\n");
      if (getenv("PEAROS_DESKTOP_TRACE"))
          fprintf(stderr, "pearos trace: window drawing complete\n");
-@@ -910,10 +1002,20 @@
+@@ -871,6 +968,10 @@
+ 
+ /* ---- push button: rounded rectangle, radius 5, 24 pt high centred in the frame, white 8 % over the window (21 % pressed), the accent for the default button (docs/UI-MAC.md) ---- */
+ #import "NSButton.h"
++#import "NSImage.h"
++@interface NSImage (OpenButtonImageDrawing)
++- (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction;
++@end
+ static const void *kOpenPressed = &kOpenPressed;
+ @implementation NSButton (OpenDrawing)
+ - (void)drawRect:(CGRect)dirty
+@@ -882,12 +983,33 @@
+     BOOL down = [objc_getAssociatedObject(self, kOpenPressed) boolValue];
+     if (kind) {		/* check box (1) / radio (2): the 16 pt box of the theme, then the title */
+         OpenDrawCheck(cg, CGRectMake(1, (b.size.height - 16) / 2, 16, 16), kind == 2, [self state] != 0);
+-        NSDictionary *a2 = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:0.85] };
++        CGFloat ink = PearThemeIsDark() ? 1 : 0;
++        NSDictionary *a2 = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:0.85] };
+         CGSize t2 = [[self title] sizeWithAttributes:a2]; [[self title] drawAtPoint:CGPointMake(24, (b.size.height - t2.height) / 2) withAttributes:a2];
+         return;
+     }
+     BOOL def = [self respondsToSelector:@selector(keyEquivalent)] && [[self performSelector:@selector(keyEquivalent)] isEqual:@"\r"];
+     OpenDrawPushButton(cg, CGRectInset(b, 1, 0), [self title], def, YES, down);
++    /* Image-only buttons (toolbar Share/Tags): draw the image centred. */
++    if (![[self title] length] && [self respondsToSelector:@selector(image)]) {
++        id image = ((id (*)(id, SEL))objc_msgSend)(self, @selector(image));
++        if ([image isKindOfClass:[NSImage class]]) {
++            CGSize sz = [image size];
++            if (sz.width > 0 && sz.height > 0 && !CGRectIsEmpty(b)) {
++                CGFloat scale = MIN((b.size.width - 12) / sz.width, (b.size.height - 8) / sz.height);
++                if (scale > 1) scale = 1;
++                if (scale > 0) {
++                    CGRect dest = CGRectMake(round(b.origin.x + (b.size.width - sz.width * scale) / 2),
++                                             round(b.origin.y + (b.size.height - sz.height * scale) / 2),
++                                             sz.width * scale, sz.height * scale);
++                    CGContextSaveGState(cg);
++                    if (![self isEnabled]) CGContextSetAlpha(cg, 0.3);
++                    [image drawInRect:dest fromRect:CGRectZero operation:2 fraction:1];
++                    CGContextRestoreGState(cg);
++                }
++            }
++        }
++    }
+ }
+ - (void)mouseDown:(NSEvent *)e { objc_setAssociatedObject(self, kOpenPressed, @YES, OBJC_ASSOCIATION_RETAIN); [self display]; }
+ - (void)mouseUp:(NSEvent *)e
+@@ -910,10 +1032,20 @@
      if (!cg) return;
      CGRect b = [self bounds];
      if ([self isBezeled]) OpenDrawTextBezel(cg, b);
@@ -155,107 +206,3 @@
      if ([[self window] firstResponder] == self) { CGContextSetRGBFillColor(cg, 0.3, 0.6, 1, 1); CGContextFillRect(cg, CGRectMake(x + ts.width + 1, y, 1.5, ts.height > 0 ? ts.height : 15)); }
  }
  - (void)mouseDown:(NSEvent *)e
---- a/decompiled/src/OpenDocument.m
-+++ b/decompiled/src/OpenDocument.m
-@@ -139,7 +139,14 @@
- + (CGRect)frameRectForContentRect:(CGRect)c styleMask:(NSUInteger)m { return c; }
- + (CGRect)contentRectForFrameRect:(CGRect)f styleMask:(NSUInteger)m { return f; }
- - (void)center { }
--- (CGRect)contentLayoutRect { return [[self contentView] bounds]; }
-+extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
-+- (CGRect)contentLayoutRect
-+{
-+    CGRect b = [[self contentView] bounds];
-+    CGFloat chrome = PearToolbarHeightForWindow ? PearToolbarHeightForWindow(self) : 0;
-+    if (chrome > 0 && b.size.height > chrome) b.size.height -= chrome;
-+    return b;
-+}
- @end
- 
- @implementation NSScrollView (OpenGeometry)
-@@ -290,8 +297,7 @@
- - (void)setOpaque:(BOOL)o { WA(self)[@"opaque"] = @(o); }
- - (BOOL)hasShadow { NSNumber *n = WA(self)[@"shadow"]; return n ? [n boolValue] : YES; }
- - (void)setHasShadow:(BOOL)b { WA(self)[@"shadow"] = @(b); }
--- (id)backgroundColor { return WA(self)[@"bg"]; }
--- (void)setBackgroundColor:(id)c { if (c) WA(self)[@"bg"] = c; }
-+/* backgroundColor/setBackgroundColor: live in appkit_window_chrome.m (appearance-aware default + explicit storage redraw). */
- - (NSUInteger)collectionBehavior { return [WA(self)[@"cb"] unsignedIntegerValue]; }
- - (void)setCollectionBehavior:(NSUInteger)b { WA(self)[@"cb"] = @(b); }
- - (BOOL)isMovableByWindowBackground { return [WA(self)[@"mbwb"] boolValue]; }
---- a/decompiled/src/OpenMenuBar.m
-+++ b/decompiled/src/OpenMenuBar.m
-@@ -14,6 +14,9 @@
- #import "NSFont.h"
- #import "OpenBackend.h"
- #include <string.h>
-+/* Appearance helpers from src/display/pear_theme.m: the application menu bar
-+ * and its pull-down menus follow the system light/dark appearance. */
-+extern BOOL PearThemeIsDark(void);
- 
- @interface NSWindow (OpenFrame3) - (CGRect)_openFrame; - (void)setBackgroundColor:(NSColor *)color; @end
- @interface NSApplication (OpenModalDecl) - (NSInteger)runModalForWindow:(NSWindow *)w; - (void)stopModalWithCode:(NSInteger)c; @end
-@@ -23,6 +26,13 @@
- 
- static void Txt(CGContextRef cg, NSString *t, CGFloat x, CGFloat cy, BOOL bold, CGFloat alpha)
- {
-+    /* ink follows the appearance: dark text on the light menu bar, white in dark */
-+    NSDictionary *at = @{ NSFontAttributeName: bold ? [NSFont boldSystemFontOfSize:13] : [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:(PearThemeIsDark() ? 1 : 0) alpha:alpha] };
-+    CGSize ts = [t sizeWithAttributes:at]; [t drawAtPoint:CGPointMake(x, cy - ts.height / 2) withAttributes:at];
-+}
-+/* white ink over an accent (selected) row, independent of the appearance */
-+static void TxtWhite(CGContextRef cg, NSString *t, CGFloat x, CGFloat cy, BOOL bold, CGFloat alpha)
-+{
-     NSDictionary *at = @{ NSFontAttributeName: bold ? [NSFont boldSystemFontOfSize:13] : [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:alpha] };
-     CGSize ts = [t sizeWithAttributes:at]; [t drawAtPoint:CGPointMake(x, cy - ts.height / 2) withAttributes:at];
- }
-@@ -61,14 +71,22 @@
-     for (NSInteger i = 0; i < (NSInteger)[items count]; i++) {
-         NSMenuItem *it = items[i]; CGFloat top = [self _rowY:i], h = [self _rowH:i];
-         CGRect r = CGRectMake(0, b.size.height - top - h, b.size.width, h);
--        if ([it isSeparatorItem]) { CGContextSetRGBFillColor(cg, 1, 1, 1, 0.14); CGContextFillRect(cg, CGRectMake(16, r.origin.y + h / 2 - 0.5, b.size.width - 31, 1)); continue; }
-+        BOOL dark = PearThemeIsDark();
-+        if ([it isSeparatorItem]) {
-+            /* light: black 14 %; dark: white 14 % */
-+            if (dark) CGContextSetRGBFillColor(cg, 1, 1, 1, 0.14);
-+            else CGContextSetRGBFillColor(cg, 0, 0, 0, 0.14);
-+            CGContextFillRect(cg, CGRectMake(16, r.origin.y + h / 2 - 0.5, b.size.width - 31, 1));
-+            continue;
-+        }
-         BOOL en = [it isEnabled], isHot = i == hot && en;
-         if (isHot) { CGPathRef hp = CGPathCreateWithRoundedRect(CGRectInset(r, 5, 0), 8, 8, NULL); CGContextSetRGBFillColor(cg, 0, 122 / 255.0, 1, 1); CGContextAddPath(cg, hp); CGContextFillPath(cg); CGPathRelease(hp); }
-         CGFloat a = en ? (isHot ? 1.0 : 0.85) : 0.25, cy = r.origin.y + h / 2;
--        if ([it state] == 1) Txt(cg, @"✓", 7, cy, NO, a);
--        Txt(cg, [it title] ?: @"", 24, cy, NO, a);
--        NSString *k = [it keyEquivalent]; if ([k length]) { NSString *ks = [@"⌘" stringByAppendingString:[k uppercaseString]]; Txt(cg, ks, b.size.width - 16 - TxtW(ks, NO), cy, NO, a * 0.7); }
--        if ([it submenu]) Txt(cg, @"›", b.size.width - 22, cy, NO, isHot ? 1.0 : (en ? 0.6 : 0.25));
-+        /* selected row: white ink on the accent pill in both appearances */
-+        if ([it state] == 1) { if (isHot) TxtWhite(cg, @"✓", 7, cy, NO, a); else Txt(cg, @"✓", 7, cy, NO, a); }
-+        if (isHot) TxtWhite(cg, [it title] ?: @"", 24, cy, NO, a); else Txt(cg, [it title] ?: @"", 24, cy, NO, a);
-+        NSString *k = [it keyEquivalent]; if ([k length]) { NSString *ks = [@"⌘" stringByAppendingString:[k uppercaseString]]; if (isHot) TxtWhite(cg, ks, b.size.width - 16 - TxtW(ks, NO), cy, NO, a * 0.7); else Txt(cg, ks, b.size.width - 16 - TxtW(ks, NO), cy, NO, a * 0.7); }
-+        if ([it submenu]) { if (isHot) TxtWhite(cg, @"›", b.size.width - 22, cy, NO, isHot ? 1.0 : (en ? 0.6 : 0.25)); else Txt(cg, @"›", b.size.width - 22, cy, NO, isHot ? 1.0 : (en ? 0.6 : 0.25)); }
-     }
- }
- - (NSInteger)_idx:(NSEvent *)e { CGPoint p = [e locationInWindow]; CGFloat y = [self frame].size.height - p.y; for (NSInteger i = 0; i < (NSInteger)[items count]; i++) { CGFloat t = [self _rowY:i]; if (y >= t && y < t + [self _rowH:i]) return [items[i] isSeparatorItem] ? -1 : i; } return -1; }
-@@ -180,11 +198,19 @@
-     CGRect b = [self bounds];
-     sRects = [NSMutableArray new];
-     [sRects addObject:[NSValue valueWithRange:NSMakeRange(10, 34)]];
--    CGContextSetRGBFillColor(cg, 1, 1, 1, 1); CGContextFillEllipseInRect(cg, CGRectMake(21, 9, 11, 12));		/* the logo's place: the window server draws the pear there, in this ink */
-+    BOOL dark = PearThemeIsDark();
-+    /* the logo's place: the window server draws the pear there, in the ink drawn here (light: black, dark: white) */
-+    if (dark) CGContextSetRGBFillColor(cg, 1, 1, 1, 1); else CGContextSetRGBFillColor(cg, 0, 0, 0, 1);
-+    CGContextFillEllipseInRect(cg, CGRectMake(21, 9, 11, 12));
-     CGFloat x = 44; NSInteger i = 0;
-     for (NSMenuItem *it in [sMenu itemArray]) {
-         NSString *t = TopTitle(it); BOOL bold = i == 0; CGFloat w = ceil(TxtW(t, bold)) + 22;
--        if (i + 1 == sHot) { CGPathRef hp = CGPathCreateWithRoundedRect(CGRectMake(x - 5, b.size.height - 27, w + 10, 24), 12, 12, NULL); CGContextSetRGBFillColor(cg, 1, 1, 1, 0.13); CGContextAddPath(cg, hp); CGContextFillPath(cg); CGPathRelease(hp); }
-+        if (i + 1 == sHot) {
-+            /* open title highlight: light black 10 %, dark white 13 % */
-+            CGPathRef hp = CGPathCreateWithRoundedRect(CGRectMake(x - 5, b.size.height - 27, w + 10, 24), 12, 12, NULL);
-+            if (dark) CGContextSetRGBFillColor(cg, 1, 1, 1, 0.13); else CGContextSetRGBFillColor(cg, 0, 0, 0, 0.10);
-+            CGContextAddPath(cg, hp); CGContextFillPath(cg); CGPathRelease(hp);
-+        }
-         [sRects addObject:[NSValue valueWithRange:NSMakeRange((NSUInteger)x, (NSUInteger)w)]];
-         Txt(cg, t, x + 11, b.size.height / 2, bold, 1.0); x += w; i++;
-     }

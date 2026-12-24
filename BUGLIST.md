@@ -521,6 +521,35 @@
   8. Finder file icons: SF Symbol SVG `folder.fill` was filled nonzero
      (solid blob) and `+[NSImage imageWithSize:flipped:drawingHandler:]`
      ignored the handler, leaving text thumbnails blank.
+  9. Apparent ghost title in Finder (a faint second "Recents" above the real
+     title) plus sidebar rows hidden under the toolbar: the split-view
+     sidebar pane was laid out at full height because
+     `setContentViewController:` sizes the controller view *before* wiring
+     its window, so `[_splitView window]` was nil and the toolbar chrome
+     measured 0. The first sidebar row ("Recents") therefore sat under the
+     transparent title row and showed through next to the traffic lights.
+     Fixed by rechecking pane height against bounds-minus-chrome in the
+     split content view's `drawRect:` (0057) and relayouting when it
+     differs; sidebar rows now start below the chrome. Separately, the
+     user reported sidebar items (iCloud Drive, root, `/`, tags) sitting
+     too close to the window's leading edge: source-list outline rows are
+     now inset 20 pt from the leading edge in
+     `appkit_outline_compat.m` (icon at window+20, pill inside the
+     material), matching the measured reference geometry (icon ~28 pt from
+     the window edge including the 8 pt material inset).
+  10. Activity Monitor's table header overlapped the toolbar segmented
+      tabs and its vertical scroll indicator was missing: `contentInsets`
+      was stored but never applied, and the decompiled scroll view drew no
+      scroller thumb. Fixed in `appkit_window_api.m` by shifting the
+      document view by the inset delta (covering apps that set insets
+      before the document view), narrowing the clip view by the scroller
+      width, and drawing the slim overlay thumb on the right edge.
+  11. Finder Group/Action toolbar pop-ups drew their text labels overflowing
+      a 34 pt box over the search field: the glyph search only accepted a
+      hidden/empty menu item's image. The shared toolbar host now also
+      accepts any menu-item, pop-up, or cell image, fits the button width
+      to the label when no glyph exists, and clamps the elastic search
+      field to the remaining toolbar width.
 - **Fix/Retest:** Open. Shared fixes in progress:
   `patches/appkit/0053-appearance-aware-colors.patch` (light/dark NSColor),
   `0054-light-theme-drawing.patch` (controls, table, text),

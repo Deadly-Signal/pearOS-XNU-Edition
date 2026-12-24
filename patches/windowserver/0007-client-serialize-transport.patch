@@ -1,0 +1,101 @@
+--- a/src/client.c
++++ b/src/client.c
+@@ -12,11 +12,12 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include <poll.h>
++#include <pthread.h>
+ 
+ #define DEFAULT_SOCKET ws_default_socket_path()
+ 
+ typedef struct { uint32_t type, len; uint8_t data[768]; } ws_notif;
+-struct ws_conn { int fd; int efd; int cid; ws_event evq[64]; int evh, evt; ws_notif nq[64]; int nh, nt; };   /* messages read from the event channel while waiting for the other kind are queued */
++struct ws_conn { int fd; int efd; int cid; pthread_mutex_t lock; ws_event evq[64]; int evh, evt; ws_notif nq[64]; int nh, nt; };   /* messages read from the event channel while waiting for the other kind are queued */
+ 
+ static uint32_t f2bits(float f) { uint32_t v; memcpy(&v, &f, sizeof v); return v; }
+ 
+@@ -30,8 +31,16 @@
+ static ssize_t call(ws_conn *c, const struct iovec *iov, int n, void *rep, size_t cap, int *fds, int *nfds)
+ {
+ 	int dummy[WS_IPC_MAX_FDS], dn = 0;
+-	if (ws_ipc_send(c->fd, iov, n, NULL, 0)) return -1;
+-	return ws_ipc_recv(c->fd, rep, cap, fds ? fds : dummy, nfds ? nfds : &dn);
++	/* AppKit shares one WindowServer connection across threads (for example
++	 * NSDistributedNotificationCenter delivers notifications on a dispatch
++	 * worker while the main thread draws or commits a menu-bar transaction).
++	 * A request and its reply form one stream transaction, so serialise the
++	 * whole exchange; otherwise two threads interleave frames and replies. */
++	pthread_mutex_lock(&c->lock);
++	int sr = ws_ipc_send(c->fd, iov, n, NULL, 0);
++	ssize_t got = sr ? -1 : ws_ipc_recv(c->fd, rep, cap, fds ? fds : dummy, nfds ? nfds : &dn);
++	pthread_mutex_unlock(&c->lock);
++	return got;
+ }
+ 
+ /* simple routine: returns the reply's return code, or -1 on a transport failure */
+@@ -49,9 +58,10 @@
+ 	if (!path) path = getenv("WS_SOCKET") ? getenv("WS_SOCKET") : DEFAULT_SOCKET;
+ 	ws_conn *c = calloc(1, sizeof *c);
+ 	if (!c) return NULL;
++	pthread_mutex_init(&c->lock, NULL);
+ 	c->fd = ws_ipc_connect(path);
+ 	c->efd = -1;
+-	if (c->fd < 0) { free(c); return NULL; }
++	if (c->fd < 0) { pthread_mutex_destroy(&c->lock); free(c); return NULL; }
+ 	/* NewConnectionPort handshake: application name in, connection id and an event channel out */
+ 	const char *app = "wsbsd-client";
+ 	uint32_t n = (uint32_t)strlen(app) + 1, pad = (n + 3) & ~3u, size = pad + 0x54;
+@@ -69,7 +79,7 @@
+ 	if (got != (ssize_t)sizeof r || r.h.msgh_id != SLS_MSG_NewConnectionPort + 100 || r.body.msgh_descriptor_count != 2 ||
+ 	    r.port2.name < 1 || (int)r.port2.name > nfds) {
+ 		for (int i = 0; i < nfds; i++) close(fds[i]);
+-		close(c->fd); free(c); return NULL;
++		close(c->fd); pthread_mutex_destroy(&c->lock); free(c); return NULL;
+ 	}
+ 	c->efd = fds[r.port2.name - 1];
+ 	for (int i = 0; i < nfds; i++) if (i != (int)r.port2.name - 1) close(fds[i]);
+@@ -77,7 +87,7 @@
+ 	return c;
+ }
+ 
+-void ws_disconnect(ws_conn *c) { if (c) { if (c->efd >= 0) close(c->efd); close(c->fd); free(c); } }
++void ws_disconnect(ws_conn *c) { if (c) { if (c->efd >= 0) close(c->efd); close(c->fd); pthread_mutex_destroy(&c->lock); free(c); } }
+ 
+ int ws_conn_event_fd(ws_conn *c) { return c->efd; }
+ 
+@@ -550,10 +560,12 @@
+ 	q.ndr = WS_NDR; q.kind = out->buf.kind; q.width = w; q.height = h; q.fourcc = out->buf.fourcc; q.nplanes = 1;
+ 	q.stride[0] = out->buf.stride[0]; q.offset[0] = out->buf.offset[0]; q.modifier = out->buf.modifier;
+ 	struct iovec v = { &q, sizeof q };
+-	if (ws_ipc_send(c->fd, &v, 1, &out->buf.fd[0], 1)) { ws_buffer_close(&out->buf); return -1; }   /* the descriptor is duplicated by the kernel */
++	pthread_mutex_lock(&c->lock);
++	if (ws_ipc_send(c->fd, &v, 1, &out->buf.fd[0], 1)) { pthread_mutex_unlock(&c->lock); ws_buffer_close(&out->buf); return -1; }   /* the descriptor is duplicated by the kernel */
+ 	sls_value_reply r;
+ 	int fds[WS_IPC_MAX_FDS], nfds = 0;
+ 	ssize_t got = ws_ipc_recv(c->fd, &r, sizeof r, fds, &nfds);
++	pthread_mutex_unlock(&c->lock);
+ 	if (got != (ssize_t)sizeof r || r.retcode || r.h.msgh_id != WSX_BUFFER_IMPORT + 100) { ws_buffer_close(&out->buf); return -1; }
+ 	out->id = (uint32_t)r.value;
+ 	return 0;
+--- a/src/ipc.c
++++ b/src/ipc.c
+@@ -123,7 +123,18 @@
+ 		}
+ 	size_t got = (size_t)r;
+ 	while (got < 4) { ssize_t q = read(sock, (char *)&len + got, 4 - got); if (q <= 0) return -1; got += (size_t)q; }
+-	if (len > cap) return -1;
++	if (len > cap) {
++		/* Consume the whole oversized frame so it cannot leave the stream
++		 * misaligned for the next request/reply on this connection. */
++		uint8_t sink[256]; size_t left = len;
++		while (left) {
++			size_t chunk = left < sizeof sink ? left : sizeof sink;
++			ssize_t q = read(sock, sink, chunk);
++			if (q <= 0) { if (q < 0 && errno == EINTR) continue; return -1; }
++			left -= (size_t)q;
++		}
++		return -1;
++	}
+ 	size_t have = 0;
+ 	while (have < len) { ssize_t q = read(sock, (char *)buf + have, len - have); if (q <= 0) { if (q < 0 && errno == EINTR) continue; return -1; } have += (size_t)q; }
+ 	return (ssize_t)len;

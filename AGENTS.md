@@ -64,7 +64,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 ```
 - Always update build setup step by step in `docs` with good details.
 - Always quick review git diff before commiting.
-- **You MUST use Edit tool call/function; Do NOT use scripted Python/`sed` shell commands to edit source code. Scripted edits may break the code!**
+- **You MUST use Edit tool call/function; You must NEVER use scripted Python/`sed` shell commands to edit source code. Scripted edits may break the code!**
 - Its good to also have automated build scripts (auto download, setup, etc).
 - Always use websearch when unsure or to look up a solution for a problem you are facing.
 - We need to crosscompile the kernel here.

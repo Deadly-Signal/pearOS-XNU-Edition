@@ -1,0 +1,21 @@
+--- a/decompiled/src/NSClipView.m
++++ b/decompiled/src/NSClipView.m
+@@ -11,6 +11,18 @@
+ 
+ - (NSView *)documentView { return _docView; }
+ 
++/* AppKit's NSClipView mirrors the flippedness of its document view (as
++ * GNUstep and macOS do): a flipped document (NSTableView/NSOutlineView,
++ * Finder's grid) has its origin at the top-left, so the clip view must use
++ * the same top-down axis.  Otherwise OpenBackend reflects the flipped
++ * document around its full content height, aligning the *bottom* of the
++ * document with the bottom of the clip view and pushing the first rows above
++ * the visible area (hidden under the toolbar and drawn over the title row). */
++- (BOOL)isFlipped
++{
++    return _docView ? [_docView isFlipped] : NO;
++}
++
+ - (void)setDocumentView:(NSView *)documentView
+ {
+     if (_docView == documentView)
