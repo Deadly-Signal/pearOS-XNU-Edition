@@ -237,6 +237,18 @@ patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0051-open-window-create-diagnostics.patch"
 patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0052-open-backend-click-count.patch"
+# Appearance-aware palette and drawing (light/dark) for the shared AppKit
+# drawing providers: NSColor semantic colors, window chrome, controls/text.
+for appearance_patch in \
+    0053-appearance-aware-colors \
+    0054-light-theme-drawing \
+    0055-window-chrome-and-toolbar \
+    0056-nsworkspace-folder-icon-fallback; do
+    if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
+        patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
+            < "$ROOT/patches/appkit/$appearance_patch.patch"
+    fi
+done
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the
@@ -581,7 +593,8 @@ compile_appkit() {
         -o "$OBJ/appkit/appkit-terminal-compat.o" >>"$LOG" 2>&1
     local appkit_extra=()
     for extra in appkit_window_api appkit_launchservices \
-        appkit_outline_compat appkit_toolbar_compat appkit_filehandle_compat; do
+        appkit_outline_compat appkit_toolbar_compat appkit_filehandle_compat \
+        pear_theme appkit_appearance appkit_window_chrome; do
         if [ -f "$ROOT/src/display/$extra.m" ]; then
             echo "==> AppKit compatibility $extra.m"
             "${compiler[@]}" "${BASE_FLAGS[@]}" "${APPKIT_SOURCE_FLAGS[@]}" \
