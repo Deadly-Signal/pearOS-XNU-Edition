@@ -1,0 +1,278 @@
+--- a/decompiled/src/NSVisualEffectView.m
++++ b/decompiled/src/NSVisualEffectView.m
+@@ -3,8 +3,38 @@
+  * material 0x184f34dc4 ([self+0x140], setter early-out if equal), isEmphasized
+  * 0x184ff6894 (_emphasized @0x144 bit 1), state 0x184f1cc7c ([self+0x148]),
+  * blendingMode 0x184f1cc68 ([self+0x14c]).
++ *
++ * The WindowServer material backdrop of the real framework is not available
++ * to a plain view, so materials paint an appearance-aware translucent fill in
++ * -drawRect: instead of leaving the view blank: light sidebars get the soft
++ * blue-grey material of the pearOS reference, dark ones the dark material.
++ * A configured layer cornerRadius/masksToBounds is honoured with a rounded
++ * clip, matching what apps (Finder's sidebar) request.
+  */
+ #import "NSVisualEffectView.h"
++#import "NSWindow.h"
++#import "NSColor.h"
++#import "NSGraphicsContext.h"
++#import "NSBezierPath.h"
++#include <math.h>
++#import <objc/message.h>
++
++/* Resolved from src/display/pear_theme.m. */
++extern BOOL PearThemeIsDark(void);
++extern BOOL PearThemeWindowIsDark(NSWindow *window);
++
++/* Drawing selectors provided by appkit_window_api.m on these open classes. */
++@interface NSBezierPath (PearVisualEffectDrawing)
++- (void)fill;
++- (void)clip;
++- (void)addClip;
++@end
++@interface NSColor (PearVisualEffectDrawing)
++- (void)setFill;
++@end
++@interface NSView (PearVisualEffectLayer)
++- (id)layer;
++@end
+ 
+ @implementation NSVisualEffectView {
+     NSInteger _material;        /* 0x140 */
+@@ -18,19 +48,91 @@
+ {
+     if (_material == material) return;   /* early-out as the binary does */
+     _material = material;
++    [self setNeedsDisplay:YES];
+ }
+ 
+ - (NSVisualEffectBlendingMode)blendingMode { return (NSVisualEffectBlendingMode)_blendingMode; }
+ - (void)setBlendingMode:(NSVisualEffectBlendingMode)blendingMode { _blendingMode = blendingMode; }
+ 
+ - (NSVisualEffectState)state { return (NSVisualEffectState)_state; }
+-- (void)setState:(NSVisualEffectState)state { _state = state; }
++- (void)setState:(NSVisualEffectState)state { _state = state; [self setNeedsDisplay:YES]; }
+ 
+ - (BOOL)isEmphasized { return (_emphasized >> 1) & 1u; }
+ - (void)setEmphasized:(BOOL)emphasized
+ {
+     if (emphasized) _emphasized |= 0x2;
+     else            _emphasized &= ~0x2;
++    [self setNeedsDisplay:YES];
++}
++
++/* The material color of the view for the current window appearance:
++ * - Sidebar (7): translucent blue-tinted light material on light windows,
++ *   dark grey in dark ones;
++ * - Titlebar/Menu/Popover/HUD: light frosted grey / dark;
++ * - UnderWindowBackground (21) and anything else: a neutral light/dark tint. */
++- (NSColor *)_pearMaterialColor
++{
++    BOOL dark = PearThemeWindowIsDark([self window]);
++    switch ((NSVisualEffectMaterial)_material) {
++    case 7: /* NSVisualEffectMaterialSidebar */
++        if (dark) return [NSColor colorWithCalibratedRed:38 / 255.0 green:41 / 255.0 blue:46 / 255.0 alpha:0.78];
++        /* measured reference sidebar material: (243,249,254) over the window */
++        return [NSColor colorWithCalibratedRed:243 / 255.0 green:249 / 255.0 blue:254 / 255.0 alpha:0.78];
++    case 3: /* Titlebar */
++    case 4: /* Menu */
++    case 6: /* Popover */
++        if (dark) return [NSColor colorWithCalibratedWhite:0.16 alpha:0.80];
++        return [NSColor colorWithCalibratedWhite:0.95 alpha:0.80];
++    case 13: /* HUDWindow */
++        return [NSColor colorWithCalibratedWhite:(dark ? 0.14 : 0.20) alpha:0.85];
++    case 21: /* UnderWindowBackground */
++    default:
++        if (dark) return [NSColor colorWithCalibratedWhite:0.16 alpha:0.80];
++        return [NSColor colorWithCalibratedRed:243 / 255.0 green:246 / 255.0 blue:250 / 255.0 alpha:0.76];
++    }
++}
++
++/* Corner radius and masksToBounds the app set through the minimal layer. */
++- (CGFloat)_pearCornerRadius
++{
++    id layer = [self respondsToSelector:@selector(layer)] ? [self layer] : nil;
++    if (!layer) return 0;
++    SEL radiusSel = @selector(cornerRadius);
++    if ([layer respondsToSelector:radiusSel]) {
++        CGFloat r = ((CGFloat (*)(id, SEL))objc_msgSend)(layer, radiusSel);
++        if (isfinite(r) && r > 0) return MIN(r, MIN(self.bounds.size.width, self.bounds.size.height) / 2.0);
++    }
++    return 0;
++}
++
++- (BOOL)_pearMasksToBounds
++{
++    id layer = [self respondsToSelector:@selector(layer)] ? [self layer] : nil;
++    if (!layer) return NO;
++    SEL sel = @selector(masksToBounds);
++    if ([layer respondsToSelector:sel])
++        return ((BOOL (*)(id, SEL))objc_msgSend)(layer, sel) != NO;
++    return NO;
++}
++
++- (void)drawRect:(CGRect)dirty
++{
++    (void)dirty;
++    NSRect bounds = self.bounds;
++    if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
++    NSColor *material = [self _pearMaterialColor];
++    if (!material) return;
++    CGFloat radius = [self _pearCornerRadius];
++    if (radius > 0) {
++        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:bounds
++                                                              xRadius:radius yRadius:radius];
++        [path addClip];
++        [material setFill];
++        NSRectFill(bounds);
++        return;
++    }
++    [material setFill];
++    NSRectFill(bounds);
+ }
+ 
+ @end
+--- a/decompiled/src/NSSplitViewController.m
++++ b/decompiled/src/NSSplitViewController.m
+@@ -4,12 +4,36 @@
+  * Keeps an ordered list of split view items; each item's view controller is
+  * added as a child view controller on insert and detached on remove, mirroring
+  * AppKit. splitViewItemForViewController: matches by the item's viewController.
+- * The NSSplitView divider layout, inline-sidebar thickness and collapse
+- * animations are stage2.
++ *
++ * Sidebar panes (NSSplitViewItemBehaviorSidebar) paint the inset rounded
++ * material of the pearOS reference behind their content: the split view pane
++ * starts below the window's unified toolbar chrome and the material is inset
++ * by 8 pt with a 16 pt corner radius, in the light or dark window appearance.
+  */
+ #import "NSSplitViewController.h"
+ #import "NSSplitViewItem.h"
+ #import "NSSplitView.h"
++#import "NSColor.h"
++#import "NSGraphicsContext.h"
++#import "NSBezierPath.h"
++#import "NSWindow.h"
++#import <objc/message.h>
++#include <math.h>
++
++/* Resolved from src/display/pear_theme.m. */
++extern BOOL PearThemeIsDark(void);
++extern BOOL PearThemeWindowIsDark(NSWindow *window);
++/* Defined in appkit_toolbar_compat.m: toolbar chrome height at the top of the
++ * content view (0 when the window has no toolbar). */
++extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
++
++/* Drawing selectors provided by appkit_window_api.m on these open classes. */
++@interface NSBezierPath (PearSplitDrawing)
++- (void)fill;
++@end
++@interface NSColor (PearSplitDrawing)
++- (void)setFill;
++@end
+ 
+ @interface NSSplitViewController ()
+ - (void)layoutSplitViewItems;
+@@ -20,9 +44,14 @@
+  * but does not yet provide AppKit's full autoresizing/layout engine. */
+ @interface NSSplitViewControllerContentView : NSSplitView
+ @property (nonatomic, weak) NSSplitViewController *owner;
++@property (nonatomic, strong) NSArray<NSSplitViewItem *> *sidebarItems;
++@property (nonatomic, strong) NSArray<NSValue *> *sidebarFrames;
+ @end
+ 
+ @implementation NSSplitViewControllerContentView
++
++- (BOOL)isFlipped { return NO; }
++
+ - (void)setFrame:(CGRect)frameRect
+ {
+     CGRect oldFrame = self.frame;
+@@ -30,6 +59,39 @@
+     if (!CGRectEqualToRect(oldFrame, frameRect))
+         [self.owner layoutSplitViewItems];
+ }
++
++/* Paint the inset rounded sidebar material of every visible sidebar pane
++ * before the pane subviews draw their own content. */
++- (void)drawRect:(CGRect)dirty
++{
++    (void)dirty;
++    NSArray<NSValue *> *frames = _sidebarFrames;
++    if (!frames.count) return;
++    BOOL dark = PearThemeWindowIsDark([self window]);
++    for (NSValue *value in frames) {
++        CGRect pane = [value rectValue];
++        if (pane.size.width < 2 || pane.size.height < 2) continue;
++        /* inset 8 pt from the window edges (left/bottom/top of the pane) with a
++         * 16 pt radius, rounded material behind the sidebar rows */
++        CGRect material = CGRectInset(pane, 8.0, 8.0);
++        /* keep the sidebar material under the toolbar: extend to the top of
++         * the pane when the pane reaches the window's top edge */
++        if (CGRectGetMaxY(pane) >= CGRectGetHeight(self.bounds) - 1.0)
++            material.size.height = CGRectGetMaxY(pane) - 8.0 - CGRectGetMinY(material);
++        if (material.size.width <= 1 || material.size.height <= 1) continue;
++        CGFloat radius = MIN(16.0, MIN(material.size.width, material.size.height) / 2.0);
++        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:material
++                                                              xRadius:radius yRadius:radius];
++        if (dark) {
++            [[NSColor colorWithCalibratedRed:44 / 255.0 green:47 / 255.0 blue:52 / 255.0 alpha:0.72] setFill];
++        } else {
++            /* reference sidebar material (243,249,254) over the wallpaper */
++            [[NSColor colorWithCalibratedRed:243 / 255.0 green:249 / 255.0 blue:254 / 255.0 alpha:0.86] setFill];
++        }
++        [path fill];
++    }
++}
++
+ @end
+ 
+ @implementation NSSplitViewController {
+@@ -140,7 +202,15 @@
+         else if (item.viewController.isViewLoaded)
+             item.viewController.view.frame = CGRectMake(0, 0, 0, 0);
+     }
+-    if (!visible.count) return;
++    if (!visible.count) {
++        if ([_splitView isKindOfClass:[NSSplitViewControllerContentView class]]) {
++            NSSplitViewControllerContentView *cv = (NSSplitViewControllerContentView *)_splitView;
++            cv.sidebarItems = @[];
++            cv.sidebarFrames = @[];
++            [cv setNeedsDisplay:YES];
++        }
++        return;
++    }
+ 
+     CGFloat width = CGRectGetWidth(_splitView.bounds);
+     CGFloat height = CGRectGetHeight(_splitView.bounds);
+@@ -164,6 +234,8 @@
+         ? MAX(0, available - sidebarWidth) / flexibleCount
+         : available / visible.count;
+     CGFloat x = 0;
++    NSMutableArray<NSSplitViewItem *> *sidebarItems = [NSMutableArray array];
++    NSMutableArray<NSValue *> *sidebarFrames = [NSMutableArray array];
+     for (NSSplitViewItem *item in visible) {
+         NSView *pane = item.viewController.view;
+         if (pane.superview != _splitView) {
+@@ -179,9 +251,20 @@
+                 paneWidth = MIN(paneWidth, item.maximumThickness);
+             paneWidth = MIN(paneWidth, available);
+         }
+-        pane.frame = CGRectMake(x, 0, paneWidth, height);
++        CGRect paneFrame = CGRectMake(x, 0, paneWidth, height);
++        pane.frame = paneFrame;
++        if (item.behavior == NSSplitViewItemBehaviorSidebar) {
++            [sidebarItems addObject:item];
++            [sidebarFrames addObject:[NSValue valueWithRect:paneFrame]];
++        }
+         x += paneWidth + divider;
+     }
++    if ([_splitView isKindOfClass:[NSSplitViewControllerContentView class]]) {
++        NSSplitViewControllerContentView *cv = (NSSplitViewControllerContentView *)_splitView;
++        cv.sidebarItems = sidebarItems;
++        cv.sidebarFrames = sidebarFrames;
++        [cv setNeedsDisplay:YES];
++    }
+ }
+ 
+ @end
