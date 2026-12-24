@@ -39,12 +39,15 @@ done
 
 OUTPUT=$FRAMEWORK/Versions/A/SkyLight
 overlay=$ROOT/patches/windowserver/0002-skylight-client.patch
+appearance_overlay=$ROOT/patches/windowserver/0006-skylight-appearance-theme.patch
 test -f "$overlay" || { echo "Missing SkyLight overlay: $overlay" >&2; exit 1; }
+test -f "$appearance_overlay" || { echo "Missing SkyLight apparatus overlay: $appearance_overlay" >&2; exit 1; }
 if [ -f "$OUTPUT" ] &&
     [ -f "$FRAMEWORK/Headers/SkyLight.h" ] &&
     [ "$OUTPUT" -nt "$ROOT/src/display/libSystem.tbd" ] &&
     [ "$OUTPUT" -nt "$ROOT/src/display/compat/puredarwin_availability.h" ] &&
     [ "$OUTPUT" -nt "$overlay" ] &&
+    [ "$OUTPUT" -nt "$appearance_overlay" ] &&
     [ -z "$(find "$WS/src" "$WS/include" "$SKYLIGHT/client" \
         "$SKYLIGHT/include" -type f -newer "$OUTPUT" -print -quit)" ] &&
     [ "$OUTPUT" -nt "$ROOT/scripts/build-skylight-client.sh" ]; then
@@ -62,6 +65,11 @@ SKYLIGHT=$OBJ/source
 if ! patch --dry-run --silent --fuzz=0 -R -f -p1 -d "$SKYLIGHT" < "$overlay" >/dev/null; then
     patch --silent --forward --fuzz=0 -p1 -d "$SKYLIGHT" < "$overlay"
 fi
+# The appearance theme client symbols (SLSGetAppearanceThemeLegacy /
+# SLSSetAppearanceThemeLegacy) let AppKit, ControlCenter and the Finder share
+# the WindowServer's light/dark theme instead of guessing per process.
+patch --silent --forward --fuzz=0 -p1 -d "$SKYLIGHT" \
+    < "$appearance_overlay"
 LOG=$OBJ/build.log
 : > "$LOG"
 

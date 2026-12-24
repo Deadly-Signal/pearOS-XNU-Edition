@@ -1,0 +1,62 @@
+--- a/client/skylight.c
++++ b/client/skylight.c
+@@ -417,3 +417,49 @@
+ 	(void)ws_raw_simple((ws_conn *)connection, req, sizeof req);
+ 	ws_disconnect((ws_conn *)connection);
+ }
++
++/* Appearance theme (SLSGetAppearanceThemeLegacy / SLSSetAppearanceThemeLegacy,
++ * 30176 / 30175): the window server keeps the theme; SLSSetAppearanceThemeLegacy(x)
++ * is SLSSetAppearanceThemeOptions(x, 1) with the theme int@0x20 and options@0x24.
++ * GetAppearanceTheme replays the server's value reply (layout 0x28: retcode@0x20,
++ * value@0x24).  Before the server answers, default to LIGHT, the pearOS desktop
++ * reference look. */
++static int appearance_cache = -1;
++int SLSGetAppearanceThemeLegacy(void)
++{
++	ws_conn *c = get_conn();
++	if (!c) return appearance_cache >= 0 ? appearance_cache : 0;
++	uint8_t req[0x18]; memset(req, 0, sizeof req);
++	ws_raw_header(req, sizeof req, SLS_MSG_GetAppearanceTheme);
++	uint8_t rep[0x28]; memset(rep, 0, sizeof rep);
++	int32_t ret = ws_raw_call(c, req, sizeof req, rep, sizeof rep);
++	if (ret >= 0) {
++		int32_t rc = 0, value = 0;
++		memcpy(&rc, rep + 0x20, 4); memcpy(&value, rep + 0x24, 4);
++		if (rc == 0) appearance_cache = value;
++	}
++	return appearance_cache >= 0 ? appearance_cache : 0;
++}
++void SLSSetAppearanceThemeLegacy(int dark)
++{
++	ws_conn *c = get_conn();
++	appearance_cache = dark ? 1 : 0;
++	if (!c) return;
++	uint8_t req[0x28]; memset(req, 0, sizeof req);
++	ws_raw_header(req, sizeof req, SLS_MSG_SetAppearanceTheme);
++	memcpy(req + 0x20, &appearance_cache, 4);
++	int32_t options = 1; memcpy(req + 0x24, &options, 4);
++	ws_raw_simple(c, req, sizeof req);
++}
++void SLSSetAppearanceThemeOptions(int dark, int options)
++{
++	ws_conn *c = get_conn();
++	appearance_cache = dark ? 1 : 0;
++	if (!c) return;
++	uint8_t req[0x28]; memset(req, 0, sizeof req);
++	ws_raw_header(req, sizeof req, SLS_MSG_SetAppearanceTheme);
++	memcpy(req + 0x20, &appearance_cache, 4);
++	memcpy(req + 0x24, &options, 4);
++	ws_raw_simple(c, req, sizeof req);
++}
++
+--- a/include/SkyLight.h
++++ b/include/SkyLight.h
+@@ -80,4 +80,7 @@
+ int WSEventTapEnable(void *connection, uint32_t tap_id, bool enable);
+ int WSEventTapIsEnabled(void *connection, uint32_t tap_id, bool *enabled);
+ void WSEventTapDestroy(void *connection, uint32_t tap_id);
++int SLSGetAppearanceThemeLegacy(void);
++void SLSSetAppearanceThemeLegacy(int dark);
++void SLSSetAppearanceThemeOptions(int dark, int options);
+ #endif
