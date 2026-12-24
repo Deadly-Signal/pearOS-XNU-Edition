@@ -1,0 +1,363 @@
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -9,7 +9,9 @@
+ #import "NSFont.h"
+ #import "NSApplication.h"
+ #include "car.h"
++extern BOOL PearThemeIsDark(void);
+ #include <math.h>
++#include <string.h>
+ 
+ static CarFile *CarOpen(const char *name)
+ {
+@@ -47,7 +49,17 @@
+ /* a grey disc: the buttons of a window that is not the key one (until the pointer comes over them) */
+ static void GreyDisc(CGContextRef cg, CGRect r)
+ {
+-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); CGFloat c[12] = { 67 / 255.0, 67 / 255.0, 67 / 255.0, 1, 71 / 255.0, 71 / 255.0, 71 / 255.0, 1, 76 / 255.0, 76 / 255.0, 76 / 255.0, 1 }, loc[3] = { 0, 0.45, 1 };
++    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
++    /* light: a soft neutral disc (223 -> 214 -> 205); dark: the original 67/71/76 gradient */
++    CGFloat c[12];
++    if (PearThemeIsDark()) {
++        CGFloat d[12] = { 67 / 255.0, 67 / 255.0, 67 / 255.0, 1, 71 / 255.0, 71 / 255.0, 71 / 255.0, 1, 76 / 255.0, 76 / 255.0, 76 / 255.0, 1 };
++        memcpy(c, d, sizeof c);
++    } else {
++        CGFloat l[12] = { 223 / 255.0, 223 / 255.0, 223 / 255.0, 1, 214 / 255.0, 214 / 255.0, 214 / 255.0, 1, 205 / 255.0, 205 / 255.0, 205 / 255.0, 1 };
++        memcpy(c, l, sizeof c);
++    }
++    CGFloat loc[3] = { 0, 0.45, 1 };
+     CGGradientRef g = CGGradientCreateWithColorComponents(cs, c, loc, 3);
+     CGContextSaveGState(cg); CGContextAddEllipseInRect(cg, CGRectInset(r, 0.5, 0.5)); CGContextClip(cg);
+     CGContextDrawLinearGradient(cg, g, CGPointMake(0, r.origin.y + r.size.height), CGPointMake(0, r.origin.y), 0); CGContextRestoreGState(cg);
+@@ -171,11 +183,16 @@
+ #define OPEN_TB 32.0
+ void OpenDrawTitleBar(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom)
+ {
+-    int wb = 30, bg = key ? (int)(wb * (1 - 0.035) + 255 * 0.035 + 0.5) : wb + 4;			/* WsdMacTheme.m: dark, windowBG 30 */
++    BOOL dark = PearThemeIsDark();
++    int bg;			/* light: key 249, non-key 246; dark: WsdMacTheme.m windowBG 30 (key) / 34 */
++    if (dark) bg = key ? (int)(30 * (1 - 0.035) + 255 * 0.035 + 0.5) : 34;
++    else bg = key ? 249 : 246;
+     CGContextSetRGBFillColor(cg, bg / 255.0, bg / 255.0, bg / 255.0, 1); CGContextFillRect(cg, CGRectMake(0, H - OPEN_TB, W, OPEN_TB));
+     if ([title length]) {
+-        int tc = key ? 160 : 110;
+-        NSDictionary *at = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:tc / 255.0 alpha:1] };
++        /* light: black 0.78 (key) / 0.40 (non-key); dark: the original 160/110 greys */
++        NSColor *tc = dark ? [NSColor colorWithCalibratedWhite:(key ? 160 : 110) / 255.0 alpha:1]
++                           : [NSColor colorWithCalibratedWhite:0 alpha:(key ? 0.78 : 0.40)];
++        NSDictionary *at = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:13], NSForegroundColorAttributeName: tc };
+         CGSize ts = [title sizeWithAttributes:at]; [title drawAtPoint:CGPointMake(82, H - OPEN_TB + 8 + (16 - ts.height) / 2) withAttributes:at];
+     }
+     BOOL en[3] = { hasClose, hasMini, hasZoom };
+@@ -201,9 +218,9 @@
+     }
+ }
+ 
+-/* ---- the controls, ported from WsdMacTheme.m (dark appearance, window colour 30): every number is the one of the theme ---- */
++/* ---- the controls, ported from WsdMacTheme.m: dark uses the original window colour 30 and white ink; light uses a 255 window base and black ink ---- */
+ static int Mix(int base, int top, double a) { return (int)(base * (1 - a) + top * a + 0.5); }
+-static void OnBG(double a, CGFloat *c) { int v = Mix(30, 255, a); c[0] = c[1] = c[2] = v / 255.0; }
++static void OnBG(double a, CGFloat *c) { BOOL dark = PearThemeIsDark(); int v = Mix(dark ? 30 : 255, dark ? 255 : 0, a); c[0] = c[1] = c[2] = v / 255.0; }
+ static void FillRound(CGContextRef cg, CGRect r, CGFloat rad, CGFloat R, CGFloat G, CGFloat B, CGFloat A)
+ {
+     if (rad * 2 > r.size.height) rad = r.size.height / 2; if (rad * 2 > r.size.width) rad = r.size.width / 2;
+@@ -211,36 +228,49 @@
+ }
+ static void Label(NSString *t, CGPoint left, CGFloat alpha, BOOL bold)
+ {
+-    NSDictionary *at = @{ NSFontAttributeName: bold ? [NSFont boldSystemFontOfSize:13] : [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:alpha] };
++    CGFloat ink = PearThemeIsDark() ? 1 : 0;
++    NSDictionary *at = @{ NSFontAttributeName: bold ? [NSFont boldSystemFontOfSize:13] : [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:alpha] };
+     CGSize ts = [t sizeWithAttributes:at]; [t drawAtPoint:CGPointMake(left.x, left.y - ts.height / 2) withAttributes:at];
+ }
+-/* push button: a rounded rectangle (radius 5) 24 pt high centred in the frame, filled with the window colour lightened by 8 % (17 % pressed), the accent for the default button */
++/* push button: a rounded rectangle (radius 5) 24 pt high centred in the frame, filled with the window colour lightened by 8 % (17 % pressed) in dark or 7.5 % (16.5 % pressed) in light, the accent for the default button */
+ void OpenDrawPushButton(CGContextRef cg, CGRect frame, NSString *title, BOOL isDefault, BOOL enabled, BOOL pressed)
+ {
+     CGRect r = frame; if (r.size.height > 24) { r.origin.y += (r.size.height - 24) / 2; r.size.height = 24; }
++    BOOL dark = PearThemeIsDark();
+     CGFloat c[3];
+     if (isDefault && enabled) { if (pressed) { c[0] = 25 / 255.0; c[1] = 135 / 255.0; c[2] = 1; } else { c[0] = 0; c[1] = 122 / 255.0; c[2] = 1; } }
+-    else { double a = pressed ? 0.17 : 0.08; if (!enabled) a *= 0.5; OnBG(a, c); }
++    else { double a = dark ? (pressed ? 0.17 : 0.08) : (pressed ? 0.165 : 0.075); if (!enabled) a *= 0.5; OnBG(a, c); }
+     FillRound(cg, r, 5, c[0], c[1], c[2], 1);
+-    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:(isDefault && enabled) ? 1 : (enabled ? 0.85 : 0.25)] };
++    if (!dark && !(isDefault && enabled)) {
++        /* a hairline border keeps the light button visible on a white field */
++        CGPathRef p = CGPathCreateWithRoundedRect(CGRectInset(r, 0.5, 0.5), 4.5, 4.5, NULL);
++        CGContextSetRGBStrokeColor(cg, 0, 0, 0, enabled ? 0.16 : 0.08); CGContextSetLineWidth(cg, 1);
++        CGContextAddPath(cg, p); CGContextStrokePath(cg); CGPathRelease(p);
++    }
++    CGFloat ink = (isDefault && enabled) ? 1 : (dark ? 1 : 0);
++    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:(isDefault && enabled) ? 1 : (enabled ? 0.85 : 0.25)] };
+     CGSize ts = [title sizeWithAttributes:at]; [title drawAtPoint:CGPointMake(r.origin.x + (r.size.width - ts.width) / 2, r.origin.y + (r.size.height - ts.height) / 2) withAttributes:at];
+ }
+-/* text field bezel: a 1 px ring (the window colour lightened by 5 %) round a field of the text background (23,24,25), radius 6 */
++/* text field bezel: a 1 px ring (the window colour lightened by 5 %) round a field of the text background (white in light, 23,24,25 in dark), radius 6 */
+ void OpenDrawTextBezel(CGContextRef cg, CGRect frame)
+ {
++    BOOL dark = PearThemeIsDark();
+     CGFloat c[3]; OnBG(0.05, c); FillRound(cg, frame, 6, c[0], c[1], c[2], 1);
+-    FillRound(cg, CGRectInset(frame, 1, 1), 5, 23 / 255.0, 24 / 255.0, 25 / 255.0, 1);
++    if (dark) FillRound(cg, CGRectInset(frame, 1, 1), 5, 23 / 255.0, 24 / 255.0, 25 / 255.0, 1);
++    else FillRound(cg, CGRectInset(frame, 1, 1), 5, 1, 1, 1, 1);
+ }
+ /* slider: a 6 pt capsule track (window colour + 12 %), the part before the knob in the accent colour, a 20 pt knob (218,220,222) with a soft shadow */
+ void OpenDrawSlider(CGContextRef cg, CGRect b, double f, BOOL enabled)
+ {
++    BOOL dark = PearThemeIsDark();
+     CGFloat cy = CGRectGetMidY(b), th = 6, c[3]; OnBG(0.12, c); CGRect track = CGRectMake(b.origin.x + 10, cy - th / 2, b.size.width - 20, th);
+     FillRound(cg, track, th / 2, c[0], c[1], c[2], 1);
+     CGFloat x = track.origin.x + f * track.size.width;
+     if (enabled) FillRound(cg, CGRectMake(track.origin.x, track.origin.y, x - track.origin.x, th), th / 2, 0, 122 / 255.0, 1, 1); else { OnBG(0.28, c); FillRound(cg, CGRectMake(track.origin.x, track.origin.y, x - track.origin.x, th), th / 2, c[0], c[1], c[2], 1); }
+     CGRect k = CGRectMake(x - 9, cy - 9, 18, 18);
+-    CGContextSetRGBFillColor(cg, 0, 0, 0, 0.25); CGContextFillEllipseInRect(cg, CGRectOffset(k, 0, -1));
+-    if (enabled) CGContextSetRGBFillColor(cg, 218 / 255.0, 220 / 255.0, 222 / 255.0, 1); else CGContextSetRGBFillColor(cg, 150 / 255.0, 152 / 255.0, 154 / 255.0, 1);
++    CGContextSetRGBFillColor(cg, 0, 0, 0, dark ? 0.25 : 0.18); CGContextFillEllipseInRect(cg, CGRectOffset(k, 0, -1));
++    if (enabled) { if (dark) CGContextSetRGBFillColor(cg, 218 / 255.0, 220 / 255.0, 222 / 255.0, 1); else CGContextSetRGBFillColor(cg, 1, 1, 1, 1); }
++    else CGContextSetRGBFillColor(cg, 150 / 255.0, 152 / 255.0, 154 / 255.0, 1);
+     CGContextFillEllipseInRect(cg, k);
+ }
+ /* determinate progress bar: an 8 pt capsule (window colour + 10 %), the done part in the accent colour */
+@@ -250,13 +280,20 @@
+     FillRound(cg, t, h / 2, c[0], c[1], c[2], 1);
+     if (f > 0) { CGFloat w = t.size.width * (f > 1 ? 1 : f); if (w < h) w = h; FillRound(cg, CGRectMake(t.origin.x, t.origin.y, w, h), h / 2, 0, 122 / 255.0, 1, 1); }
+ }
+-/* check box (rounded square, radius 4) / radio button (disc) 16 x 16: window colour + 10 % off, the accent on; the mark white (the theme's segments, y down in the picture) */
++/* check box (rounded square, radius 4) / radio button (disc) 16 x 16: window colour + 6 % (light) / 10 % (dark) off with a hairline border in light, the accent on; the mark white */
+ void OpenDrawCheck(CGContextRef cg, CGRect box, BOOL radio, BOOL on)
+ {
+-    CGFloat c[3]; OnBG(0.10, c);
++    BOOL dark = PearThemeIsDark();
++    CGFloat c[3]; OnBG(dark ? 0.10 : 0.06, c);
+     CGRect r = CGRectMake(box.origin.x, box.origin.y, 16, 16);
+-    if (radio) { if (on) CGContextSetRGBFillColor(cg, 0, 122 / 255.0, 1, 1); else CGContextSetRGBFillColor(cg, c[0], c[1], c[2], 1); CGContextFillEllipseInRect(cg, r); }
+-    else FillRound(cg, r, 4, on ? 0 : c[0], on ? 122 / 255.0 : c[1], on ? 1 : c[2], 1);
++    if (radio) {
++        if (on) CGContextSetRGBFillColor(cg, 0, 122 / 255.0, 1, 1); else CGContextSetRGBFillColor(cg, c[0], c[1], c[2], 1);
++        CGContextFillEllipseInRect(cg, r);
++        if (!on && !dark) { CGContextSetRGBStrokeColor(cg, 0, 0, 0, 0.22); CGContextSetLineWidth(cg, 1); CGContextStrokeEllipseInRect(cg, CGRectInset(r, 0.5, 0.5)); }
++    } else {
++        FillRound(cg, r, 4, on ? 0 : c[0], on ? 122 / 255.0 : c[1], on ? 1 : c[2], 1);
++        if (!on && !dark) { CGPathRef p = CGPathCreateWithRoundedRect(CGRectInset(r, 0.5, 0.5), 3.5, 3.5, NULL); CGContextSetRGBStrokeColor(cg, 0, 0, 0, 0.22); CGContextSetLineWidth(cg, 1); CGContextAddPath(cg, p); CGContextStrokePath(cg); CGPathRelease(p); }
++    }
+     if (!on) return;
+     CGContextSetRGBFillColor(cg, 1, 1, 1, 1); CGContextSetRGBStrokeColor(cg, 1, 1, 1, 1);
+     if (radio) CGContextFillEllipseInRect(cg, CGRectMake(r.origin.x + 5, r.origin.y + 5, 6, 6));
+@@ -271,8 +308,8 @@
+     CGRect r = frame; if (r.size.height > 24) { r.origin.y += (r.size.height - 24) / 2; r.size.height = 24; }
+     CGFloat c[3]; OnBG(enabled ? 0.08 : 0.04, c); FillRound(cg, r, 5, c[0], c[1], c[2], 1);
+     Label(title ?: @"", CGPointMake(r.origin.x + 11, CGRectGetMidY(r)), enabled ? 0.85 : 0.25, NO);
+-    CGFloat cx = CGRectGetMaxX(r) - 14;
+-    CGContextSetRGBStrokeColor(cg, 1, 1, 1, enabled ? 0.85 : 0.25); CGContextSetLineWidth(cg, 1.4); CGContextSetLineCap(cg, kCGLineCapRound); CGContextSetLineJoin(cg, kCGLineJoinRound);
++    CGFloat cx = CGRectGetMaxX(r) - 14, ink = PearThemeIsDark() ? 1 : 0;
++    CGContextSetRGBStrokeColor(cg, ink, ink, ink, enabled ? 0.85 : 0.25); CGContextSetLineWidth(cg, 1.4); CGContextSetLineCap(cg, kCGLineCapRound); CGContextSetLineJoin(cg, kCGLineJoinRound);
+     for (int k = 0; k < 2; k++) { CGFloat cy = CGRectGetMidY(r) + (k == 0 ? 3.5 : -3.5), d = k == 0 ? 1 : -1;			/* y up: the upper chevron points up */
+         CGContextMoveToPoint(cg, cx - 3, cy - d * 1.5); CGContextAddLineToPoint(cg, cx, cy + d * 1.5); CGContextAddLineToPoint(cg, cx + 3, cy - d * 1.5); CGContextStrokePath(cg); }
+ }
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -1,7 +1,9 @@
+-/* OpenControls.m — what the controls need to be drawn and used on wsd (look: docs/UI-MAC.md, dark): slider, pop-up, check box and radio, table (rows of the data source) */
++/* OpenControls.m — what the controls need to be drawn and used on wsd (look: docs/UI-MAC.md): slider, pop-up, check box and radio, table (rows of the data source); colors follow PearThemeIsDark() */
+ #import <Foundation/Foundation.h>
+ #import <CoreGraphics/CoreGraphics.h>
+ #import "NSColor.h"
++/* Resolved from src/display/pear_theme.m (see OpenColors.m for the extern). */
++extern BOOL PearThemeIsDark(void);
+ #import "NSGraphicsContext.h"
+ #import "NSEvent.h"
+ #import "NSWindow.h"
+@@ -37,7 +39,8 @@
+ static CGContextRef CG(void) { return [[NSGraphicsContext currentContext] CGContext]; }
+ static void Text(NSString *t, CGPoint p, CGFloat size, CGFloat alpha)
+ {
+-    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:alpha] };
++    /* ink follows the appearance: white in dark, black in light */
++    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:(PearThemeIsDark() ? 1 : 0) alpha:alpha] };
+     CGSize ts = [t sizeWithAttributes:at];
+     [t drawAtPoint:CGPointMake(p.x, p.y - ts.height / 2) withAttributes:at];
+ }
+@@ -150,6 +153,7 @@
+ - (void)drawRect:(CGRect)dirty
+ {
+     CGContextRef cg = CG(); if (!cg) return;
++    BOOL dark = PearThemeIsDark();
+     id<OpenTableDS> ds = [self dataSource]; CGRect b = [self bounds]; CGFloat rh = [self _openRowHeight];
+     NSInteger n = [ds respondsToSelector:@selector(numberOfRowsInTableView:)] ? [ds numberOfRowsInTableView:self] : 0;
+     [self _openDrawHeaderInContext:cg bounds:b rowHeight:rh];
+@@ -159,7 +163,19 @@
+         if (y + rh <= CGRectGetMinY(dirty)) break;
+         if (y >= CGRectGetMaxY(dirty)) continue;
+         if (y + rh <= CGRectGetMinY(b)) break;
+-        CGContextSetRGBFillColor(cg, r == [self selectedRow] ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);
++        BOOL selected = r == [self selectedRow];
++        if (selected) {
++            /* selection: blue accent in light, the original 63/96/130 in dark; white text in both */
++            if (dark) CGContextSetRGBFillColor(cg, 63 / 255.0, 96 / 255.0, 130 / 255.0, 1);
++            else CGContextSetRGBFillColor(cg, 0, 0.3922, 0.8824, 1);
++        } else if (dark) {
++            CGFloat v = (r & 1) ? 38 / 255.0 : 30 / 255.0;
++            CGContextSetRGBFillColor(cg, v, v, v, 1);
++        } else {
++            /* light rows alternate white and 244,245,245 */
++            if (r & 1) CGContextSetRGBFillColor(cg, 0.9569, 0.9608, 0.9608, 1);
++            else CGContextSetRGBFillColor(cg, 1, 1, 1, 1);
++        }
+         CGContextFillRect(cg, CGRectMake(0, y, b.size.width, rh));
+         CGFloat x = 6;
+         for (NSTableColumn *c in [self tableColumns]) {
+@@ -173,7 +189,15 @@
+                         fromRect:NSZeroRect operation:2 fraction:1];
+                 x += side + 8;
+             }
+-            if (value.length) Text(value, CGPointMake(x, y + rh / 2), 13, 0.85);
++            if (value.length) {
++                if (selected) {
++                    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:1] };
++                    CGSize ts = [value sizeWithAttributes:at];
++                    [value drawAtPoint:CGPointMake(x, y + rh / 2 - ts.height / 2) withAttributes:at];
++                } else {
++                    Text(value, CGPointMake(x, y + rh / 2), 13, 0.85);
++                }
++            }
+             x += [c width];
+         }
+     }
+@@ -271,8 +295,14 @@
+ - (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight
+ {
+     CGFloat y = bounds.size.height - rowHeight;
+-    CGContextSetRGBFillColor(cg, 32 / 255.0, 33 / 255.0, 35 / 255.0, 1);
++    BOOL dark = PearThemeIsDark();
++    if (dark) CGContextSetRGBFillColor(cg, 32 / 255.0, 33 / 255.0, 35 / 255.0, 1);
++    else CGContextSetRGBFillColor(cg, 250 / 255.0, 250 / 255.0, 250 / 255.0, 1);
+     CGContextFillRect(cg, CGRectMake(0, y, bounds.size.width, rowHeight));
++    /* a 1 px bottom separator under the header */
++    if (dark) CGContextSetRGBFillColor(cg, 255 / 255.0, 255 / 255.0, 255 / 255.0, 0.10);
++    else CGContextSetRGBFillColor(cg, 0, 0, 0, 0.10);
++    CGContextFillRect(cg, CGRectMake(0, y, bounds.size.width, 1));
+     CGFloat x = 6;
+     for (NSTableColumn *column in [self tableColumns]) {
+         if (column.title.length)
+--- a/decompiled/src/OpenText.m
++++ b/decompiled/src/OpenText.m
+@@ -13,6 +13,9 @@
+ #import "NSTextView.h"
+ #import "NSApplication.h"
+ #import "NSFont.h"
++/* Resolved from src/display/pear_theme.m (see OpenColors.m for the extern). */
++extern BOOL PearThemeIsDark(void);
++extern BOOL PearThemeObjectIsDark(id object);
+ #import "OpenBackend.h"
+ 
+ #define SEL_(s) sel_registerName(s)
+@@ -25,7 +28,7 @@
+ typedef CGPoint (*PtFn)(id, SEL, ...);
+ typedef NSRange (*RangeFn)(id, SEL, ...);
+ 
+-@interface OpenTV : NSObject { @public id ts, lm, tc, tlm; id typing; NSUInteger coloredLen; NSRange sel; NSUInteger anchor; CGFloat off; } @end
++@interface OpenTV : NSObject { @public id ts, lm, tc, tlm; id typing; NSUInteger coloredLen; int coloredDark; NSRange sel; NSUInteger anchor; CGFloat off; } @end
+ @implementation OpenTV @end
+ static char kTV;
+ static const CGFloat kInsetX = 5, kInsetY = 4;
+@@ -34,7 +37,7 @@
+ {
+     OpenTV *o = objc_getAssociatedObject(v, &kTV);
+     if (o) return o;
+-    o = [OpenTV new]; o->sel = NSMakeRange(0, 0);
++    o = [OpenTV new]; o->sel = NSMakeRange(0, 0); o->coloredDark = -1;
+     id c = [v textContainer];
+     id tlm = c ? ((ID0)objc_msgSend)(c, SEL_("textLayoutManager")) : nil, lm = c ? ((ID0)objc_msgSend)(c, SEL_("layoutManager")) : nil;
+     if (tlm) {			/* TextKit 2 stack of the program: layout fragments, drawn by them */
+@@ -87,11 +90,19 @@
+ }
+ static NSUInteger Len(OpenTV *o) { return ((U0)objc_msgSend)(o->ts, SEL_("length")); }
+ static NSString *Str(OpenTV *o) { return ((ID0)objc_msgSend)(o->ts, SEL_("string")); }
+-static NSColor *TextColorFor(NSView *v)		/* white on the dark theme; black on a window whose own background is light (a note) */
++static NSColor *TextColorFor(NSView *v)		/* appearance-aware ink: white 0.85 on dark, black 0.85 on light; an explicit window background (a note) wins */
+ {
+     id bg = [[v window] performSelector:@selector(backgroundColor)]; CGFloat r = 0, g = 0, b = 0, a = 0;
+-    if ([bg respondsToSelector:@selector(getRed:green:blue:alpha:)]) { [bg getRed:&r green:&g blue:&b alpha:&a]; if (a > 0.5 && 0.299 * r + 0.587 * g + 0.114 * b > 0.6) return [NSColor colorWithCalibratedRed:0.1 green:0.1 blue:0.1 alpha:1]; }
+-    return [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:0.85];
++    if ([bg respondsToSelector:@selector(getRed:green:blue:alpha:)]) {
++        [bg getRed:&r green:&g blue:&b alpha:&a];
++        if (a > 0.5) {
++            CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
++            if (lum > 0.6) return [NSColor colorWithCalibratedRed:0.1 green:0.1 blue:0.1 alpha:1];
++            if (lum < 0.35) return [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:0.85];
++        }
++    }
++    if (PearThemeObjectIsDark(v)) return [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:0.85];
++    return [NSColor colorWithCalibratedRed:0 green:0 blue:0 alpha:0.85];
+ }
+ static NSDictionary *AttrsFor(NSView *v) { return @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: TextColorFor(v) }; }
+ 
+@@ -122,24 +133,39 @@
+     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext]; if (!cg) return;
+     OpenTV *o = TV(self); CGRect b = [self bounds];
+     if ([self drawsBackground]) { id bc = [self backgroundColor]; BOOL wbg = [[[self window] performSelector:@selector(backgroundColor)] respondsToSelector:@selector(CGColor)];		/* no colour of its own over a window that has one (a note): the window shows through */
+-        if ([bc respondsToSelector:@selector(CGColor)]) { CGContextSetFillColorWithColor(cg, [bc CGColor]); CGContextFillRect(cg, b); } else if (!wbg) { CGContextSetRGBFillColor(cg, 23 / 255.0, 24 / 255.0, 25 / 255.0, 1); CGContextFillRect(cg, b); } }
++        if ([bc respondsToSelector:@selector(CGColor)]) { CGContextSetFillColorWithColor(cg, [bc CGColor]); CGContextFillRect(cg, b); } else if (!wbg) {
++            if (PearThemeObjectIsDark(self)) CGContextSetRGBFillColor(cg, 23 / 255.0, 24 / 255.0, 25 / 255.0, 1);
++            else CGContextSetRGBFillColor(cg, 1, 1, 1, 1);
++            CGContextFillRect(cg, b);
++        } }
+     CGContextSaveGState(cg); CGContextClipToRect(cg, b); CGContextTranslateCTM(cg, 0, -o->off);
+     CGSize sz = CGSizeMake(b.size.width - 2 * kInsetX, 1e7);
+     if (!o->tlm) ((void(*)(id, SEL, CGSize))objc_msgSend)(o->tc, SEL_("setSize:"), sz);
+     CGPoint org = CGPointMake(kInsetX, kInsetY);
+-    if (o->ts && Len(o) != o->coloredLen) {			/* text without a colour attribute (a file just read) gets the text colour of the appearance: AppKit draws it with the text view's colour */
+-        o->coloredLen = Len(o);
+-        NSColor *tc = TextColorFor(self);
+-        ((void(*)(id, SEL))objc_msgSend)(o->ts, SEL_("beginEditing"));
+-        ((void(*)(id, SEL, id, NSRange, NSUInteger, id))objc_msgSend)(o->ts, SEL_("enumerateAttribute:inRange:options:usingBlock:"), NSForegroundColorAttributeName, NSMakeRange(0, Len(o)), 0, ^(id v, NSRange r, BOOL *stop) { if (!v) ((void(*)(id, SEL, id, id, NSRange))objc_msgSend)(o->ts, SEL_("addAttribute:value:range:"), NSForegroundColorAttributeName, tc, r); });
+-        ((void(*)(id, SEL))objc_msgSend)(o->ts, SEL_("endEditing"));
++    {			/* text without a colour attribute (a file just read) gets the text colour of the appearance; re-tint when the appearance flips */
++        int dark = PearThemeObjectIsDark(self) ? 1 : 0;
++        if (o->ts && (Len(o) != o->coloredLen || dark != o->coloredDark) && Len(o)) {
++            NSColor *tc = TextColorFor(self);
++            BOOL retint = o->coloredDark >= 0 && o->coloredDark != dark && Len(o) == o->coloredLen;
++            o->coloredLen = Len(o);
++            o->coloredDark = dark;
++            ((void(*)(id, SEL))objc_msgSend)(o->ts, SEL_("beginEditing"));
++            if (retint) {
++                NSColor *prev = dark ? [NSColor colorWithCalibratedRed:0 green:0 blue:0 alpha:0.85] : [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:0.85];
++                ((void(*)(id, SEL, id, NSRange, NSUInteger, id))objc_msgSend)(o->ts, SEL_("enumerateAttribute:inRange:options:usingBlock:"), NSForegroundColorAttributeName, NSMakeRange(0, Len(o)), 0, ^(id v, NSRange r, BOOL *stop) { if (!v || [v isEqual:prev]) ((void(*)(id, SEL, id, id, NSRange))objc_msgSend)(o->ts, SEL_("addAttribute:value:range:"), NSForegroundColorAttributeName, tc, r); });
++            } else {
++                ((void(*)(id, SEL, id, NSRange, NSUInteger, id))objc_msgSend)(o->ts, SEL_("enumerateAttribute:inRange:options:usingBlock:"), NSForegroundColorAttributeName, NSMakeRange(0, Len(o)), 0, ^(id v, NSRange r, BOOL *stop) { if (!v) ((void(*)(id, SEL, id, id, NSRange))objc_msgSend)(o->ts, SEL_("addAttribute:value:range:"), NSForegroundColorAttributeName, tc, r); });
++            }
++            ((void(*)(id, SEL))objc_msgSend)(o->ts, SEL_("endEditing"));
++        }
+     }
+     if (o->tlm) {			/* TextKit 2: every layout fragment draws itself */
+         id cm = ((ID0)objc_msgSend)(o->tlm, SEL_("textContentManager")); id dr = ((ID0)objc_msgSend)(cm, SEL_("documentRange")); id loc = ((ID0)objc_msgSend)(dr, SEL_("location"));
+         CGContextTranslateCTM(cg, org.x, org.y);
+         if (getenv("OPEN_DEBUG") && Len(o)) { id fg = ((id(*)(id, SEL, id, NSUInteger, NSRange *))objc_msgSend)(o->ts, SEL_("attribute:atIndex:effectiveRange:"), @"NSColor", 0, NULL); fprintf(stderr, "open: first char colour attr %s %s; textColor %s\n", fg ? class_getName([fg class]) : "none", fg ? [[fg description] UTF8String] : "", [[[NSColor performSelector:@selector(textColor)] description] UTF8String]); }
+-        CGContextSetRGBFillColor(cg, 1, 1, 1, 0.85); CGContextSetRGBStrokeColor(cg, 1, 1, 1, 0.85);		/* text without a colour attribute is drawn with the fill colour of the context: the text colour of the dark appearance */
+-        if (o->sel.length) { CGContextSetRGBFillColor(cg, 63 / 255.0, 96 / 255.0, 130 / 255.0, 1); for (NSValue *v in TK2Rects(o, o->sel, 1)) { CGRect r; [v getValue:&r]; CGContextFillRect(cg, r); } }
++        { BOOL dark = PearThemeObjectIsDark(self); CGFloat ink = dark ? 1 : 0;
++          CGContextSetRGBFillColor(cg, ink, ink, ink, 0.85); CGContextSetRGBStrokeColor(cg, ink, ink, ink, 0.85); }		/* text without a colour attribute is drawn with the fill colour of the context: the text colour of the appearance */
++        if (o->sel.length) { BOOL dark = PearThemeObjectIsDark(self); if (dark) CGContextSetRGBFillColor(cg, 63 / 255.0, 96 / 255.0, 130 / 255.0, 1); else CGContextSetRGBFillColor(cg, 0, 0.3922, 0.8824, 1); for (NSValue *v in TK2Rects(o, o->sel, 1)) { CGRect r; [v getValue:&r]; CGContextFillRect(cg, r); } }
+         __block CGFloat ycur = 0;
+         BOOL (^blk)(id) = ^BOOL(id frag) { CGRect fr = ((RectFn)objc_msgSend_stret)(frag, SEL_("layoutFragmentFrame")); if (getenv("OPEN_DEBUG")) { fprintf(stderr, "open: fragment %g,%g %gx%g\n", fr.origin.x, fr.origin.y, fr.size.width, fr.size.height); id el = ((ID0)objc_msgSend)(frag, SEL_("textElement")); id as = [el respondsToSelector:SEL_("attributedString")] ? ((ID0)objc_msgSend)(el, SEL_("attributedString")) : nil; if ([as length]) fprintf(stderr, "open: attrs %s\n", [[[as attributesAtIndex:0 effectiveRange:NULL] description] UTF8String]); } CGFloat y = fr.origin.y < ycur ? ycur : fr.origin.y; ((void(*)(id, SEL, CGPoint, CGContextRef))objc_msgSend)(frag, SEL_("drawAtPoint:inContext:"), CGPointMake(fr.origin.x, y), cg); ycur = y + fr.size.height; return YES; };	/* a fragment whose frame says y = 0 under an earlier one is put below it */
+         ((id(*)(id, SEL, id, NSUInteger, id))objc_msgSend)(o->tlm, SEL_("enumerateTextLayoutFragmentsFromLocation:options:usingBlock:"), loc, 2 /* ensures layout */, blk);
+@@ -151,7 +177,8 @@
+     if (o->sel.length) {		/* the selection: one rectangle per line */
+         NSUInteger n = 0;
+         CGRect *rects = ((CGRect *(*)(id, SEL, NSRange, NSRange, id, NSUInteger *))objc_msgSend)(o->lm, SEL_("rectArrayForCharacterRange:withinSelectedCharacterRange:inTextContainer:rectCount:"), o->sel, NSMakeRange(NSNotFound, 0), o->tc, &n);
+-        CGContextSetRGBFillColor(cg, 63 / 255.0, 96 / 255.0, 130 / 255.0, 1);
++        if (PearThemeObjectIsDark(self)) CGContextSetRGBFillColor(cg, 63 / 255.0, 96 / 255.0, 130 / 255.0, 1);
++        else CGContextSetRGBFillColor(cg, 0, 0.3922, 0.8824, 1);
+         for (NSUInteger i = 0; rects && i < n; i++) CGContextFillRect(cg, CGRectOffset(rects[i], org.x, org.y));
+     }
+     ((void(*)(id, SEL, NSRange, CGPoint))objc_msgSend)(o->lm, SEL_("drawGlyphsForGlyphRange:atPoint:"), gr, org);
+@@ -161,7 +188,7 @@
+     }
+     CGContextRestoreGState(cg);
+     CGFloat ch = [self _openContentHeight], vh = b.size.height;		/* scroller: a thin thumb on the right */
+-    if (ch > vh) { CGFloat th = vh * vh / ch, ty = (vh - th) * (o->off / (ch - vh)); CGContextSetRGBFillColor(cg, 1, 1, 1, 0.3); CGPathRef sp = CGPathCreateWithRoundedRect(CGRectMake(b.size.width - 8, ty + 2, 5, th - 4), 2.5, 2.5, NULL); CGContextAddPath(cg, sp); CGContextFillPath(cg); CGPathRelease(sp); }
++    if (ch > vh) { CGFloat th = vh * vh / ch, ty = (vh - th) * (o->off / (ch - vh)); CGFloat ink = PearThemeObjectIsDark(self) ? 1 : 0; CGContextSetRGBFillColor(cg, ink, ink, ink, 0.3); CGPathRef sp = CGPathCreateWithRoundedRect(CGRectMake(b.size.width - 8, ty + 2, 5, th - 4), 2.5, 2.5, NULL); CGContextAddPath(cg, sp); CGContextFillPath(cg); CGPathRelease(sp); }
+ }
+ - (CGFloat)_openContentHeight
+ {
