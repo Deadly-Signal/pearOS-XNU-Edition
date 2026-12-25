@@ -78,6 +78,10 @@ patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
 # remains owned here; there is no GLES atlas to invalidate.
 patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
     < "$ROOT/patches/coregraphics/0026-puredarwin-font-software-atlas-cleanup.patch"
+# PNG decoding returns straight alpha; the image is tagged premultiplied, so
+# multiply the colour by alpha instead of only clamping it.
+patch --silent --forward --fuzz=0 -p1 -d "$WORK/source" \
+    < "$ROOT/patches/coregraphics/0028-onyx2d-png-premultiply.patch"
 
 mkdir -p "$WORK/staged/Onyx2D" "$WORK/cf-headers"
 cp "$WORK/source"/*.h "$WORK/staged/Onyx2D/"

@@ -9,11 +9,15 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always push directly to the default branch.
 - Use meson build (and cargo for rust subprojects).
 - Fix rust warnings when possible.
+- Always add the `SPDX-License-Identifier: MIT` to our own code.
 - Don't track user reports to `todo.md` unless explicitly asked to.
 - All risky implementations are accepted.
 - All QEMU-related tests should be off by default and instead use a variable(s)/preprocessor(s) to toggle them on.
 - All QEMU-related tests should use the .iso from now on.
 - Instead of creating more tests, use your QEMU MCP to interact with the VM directly if available.
+- **QEMU MCP boot recipe** (pearOS desktop ISO):
+  - Copy the OVMF vars template to a fresh temp file first (e.g. `cp /usr/share/OVMF/OVMF_VARS_4M.fd "$TMPDIR/pearos-ovmf-vars.fd"`), then call `qemu_boot` with `name`, `iso="build/pearos-appearance-live.iso"`, `memory_mb=2048`, `smp=2`, `machine="q35"`, `cpu="Haswell"`, and `extra_args="-drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,unit=1,file=$TMPDIR/pearos-ovmf-vars.fd -device virtio-gpu-pci,disable-legacy=on -device virtio-tablet-pci -vga none"`. Do not add `-accel kvm` unconditionally.
+  - Wait for `WindowServer` on the serial log, then `qemu_wait_screen`; Dock icons load asynchronously under emulation, so allow extra time and keep a `qemu_qmp` `screendump` PPM of each desktop attempt under `$TMPDIR`.
 - Avoid hardcoding anything that is meant to change later; it also applies to the OS desktop shell (it should never own other apps in the same binary for instance); **You should use upstream pearOS-bsd implementations instead of inventing custom ones whenever possible.**
 - GitHub CLI is available.
 - There are no time constraints.

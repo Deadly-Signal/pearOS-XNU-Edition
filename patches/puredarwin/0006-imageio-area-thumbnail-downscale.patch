@@ -1,0 +1,186 @@
+--- a/Frameworks/ImageIO/ImageIOSource.c
++++ b/Frameworks/ImageIO/ImageIOSource.c
+@@ -8,6 +8,7 @@
+ #include <CoreGraphics/CoreGraphics.h>
+ #include <CoreGraphics/CGImageSource.h>
+ #include <math.h>
++#include <stdlib.h>
+ 
+ extern const CFStringRef kCGImageSourceThumbnailMaxPixelSize;
+ 
+@@ -27,6 +28,143 @@
+ 
+ void CGImageSourceRemoveCacheAtIndex(CGImageSourceRef isrc, size_t index) { }
+ 
++// One axis of an area (box) filter: output pixel i averages the source pixels
++// whose spans overlap [i * src / dst, (i + 1) * src / dst), weighted by the
++// overlapping fraction. Onyx2D's "high" interpolation is only a bilinear
++// point sampler, so drawing a 1024 px icon into a 47 px context skips most
++// source pixels and aliases; averaging every covered pixel keeps fine detail.
++typedef struct {
++    size_t *offset;  // index into weight where output i's span starts
++    size_t *count;   // number of source pixels output i averages
++    size_t *first;   // first source pixel output i covers
++    double *weight;  // per-source-pixel overlap fraction
++} PearOSThumbAxis;
++
++static void PearOSThumbAxisFree(PearOSThumbAxis *axis)
++{
++    free(axis->offset);
++    free(axis->count);
++    free(axis->first);
++    free(axis->weight);
++    axis->offset = axis->count = axis->first = NULL;
++    axis->weight = NULL;
++}
++
++static int PearOSThumbAxisBuild(size_t src, size_t dst, PearOSThumbAxis *axis)
++{
++    axis->offset = calloc(dst + 1, sizeof(size_t));
++    axis->count = calloc(dst, sizeof(size_t));
++    axis->first = calloc(dst, sizeof(size_t));
++    if (axis->offset == NULL || axis->count == NULL || axis->first == NULL) {
++        PearOSThumbAxisFree(axis);
++        return 0;
++    }
++    double ratio = (double)src / (double)dst;
++    size_t total = 0;
++    for (size_t i = 0; i < dst; i++) {
++        double start = (double)i * ratio, end = (double)(i + 1) * ratio;
++        size_t first = (size_t)floor(start);
++        size_t last = (size_t)ceil(end);
++        if (last > src)
++            last = src;
++        axis->offset[i] = total;
++        axis->first[i] = first;
++        axis->count[i] = last > first ? last - first : 0;
++        total += axis->count[i];
++    }
++    axis->offset[dst] = total;
++    axis->weight = calloc(total ? total : 1, sizeof(double));
++    if (axis->weight == NULL) {
++        PearOSThumbAxisFree(axis);
++        return 0;
++    }
++    for (size_t i = 0; i < dst; i++) {
++        double start = (double)i * ratio, end = (double)(i + 1) * ratio;
++        for (size_t k = 0; k < axis->count[i]; k++) {
++            size_t s = axis->first[i] + k;
++            double lo = fmax(start, (double)s), hi = fmin(end, (double)(s + 1));
++            axis->weight[axis->offset[i] + k] = hi > lo ? (hi - lo) / (end - start) : 0.0;
++        }
++    }
++    return 1;
++}
++
++static inline uint8_t PearOSThumbClamp(double v)
++{
++    if (!(v > 0.0))
++        return 0;
++    if (v >= 255.0)
++        return 255;
++    return (uint8_t)(v + 0.5);
++}
++
++// Area-filter src (sw x sh RGBA8 premultiplied, top-down rows) into dst.
++static int PearOSThumbAreaResample(const uint8_t *src, size_t srcStride, size_t sw, size_t sh,
++    uint8_t *dst, size_t dstStride, size_t dw, size_t dh)
++{
++    PearOSThumbAxis ax = {0}, ay = {0};
++    double *tmp = NULL;
++    int ok = 0;
++    if (!PearOSThumbAxisBuild(sw, dw, &ax) || !PearOSThumbAxisBuild(sh, dh, &ay))
++        goto out;
++    tmp = calloc(sh * dw * 4, sizeof(double));
++    if (tmp == NULL)
++        goto out;
++    // Horizontal pass: every source row becomes dw averaged pixels.
++    for (size_t y = 0; y < sh; y++) {
++        const uint8_t *row = src + y * srcStride;
++        double *out = tmp + y * dw * 4;
++        for (size_t x = 0; x < dw; x++) {
++            double r = 0, g = 0, b = 0, a = 0;
++            size_t off = ax.offset[x], first = ax.first[x];
++            for (size_t k = 0; k < ax.count[x]; k++) {
++                const uint8_t *p = row + (first + k) * 4;
++                double w = ax.weight[off + k];
++                r += p[0] * w;
++                g += p[1] * w;
++                b += p[2] * w;
++                a += p[3] * w;
++            }
++            out[x * 4 + 0] = r;
++            out[x * 4 + 1] = g;
++            out[x * 4 + 2] = b;
++            out[x * 4 + 3] = a;
++        }
++    }
++    // Vertical pass: average the intermediate rows into the thumbnail.
++    for (size_t y = 0; y < dh; y++) {
++        uint8_t *outRow = dst + y * dstStride;
++        size_t off = ay.offset[y], first = ay.first[y];
++        for (size_t x = 0; x < dw; x++) {
++            double r = 0, g = 0, b = 0, a = 0;
++            for (size_t k = 0; k < ay.count[y]; k++) {
++                const double *p = tmp + (first + k) * dw * 4 + x * 4;
++                double w = ay.weight[off + k];
++                r += p[0] * w;
++                g += p[1] * w;
++                b += p[2] * w;
++                a += p[3] * w;
++            }
++            uint8_t av = PearOSThumbClamp(a);
++            uint8_t rv = PearOSThumbClamp(r), gv = PearOSThumbClamp(g), bv = PearOSThumbClamp(b);
++            // Keep premultiplied colour channels at or below alpha.
++            if (rv > av) rv = av;
++            if (gv > av) gv = av;
++            if (bv > av) bv = av;
++            outRow[x * 4 + 0] = rv;
++            outRow[x * 4 + 1] = gv;
++            outRow[x * 4 + 2] = bv;
++            outRow[x * 4 + 3] = av;
++        }
++    }
++    ok = 1;
++out:
++    free(tmp);
++    PearOSThumbAxisFree(&ax);
++    PearOSThumbAxisFree(&ay);
++    return ok;
++}
++
+ // the image scaled so its longer side is at most the requested size, the full image when no size is given
+ CGImageRef CGImageSourceCreateThumbnailAtIndex(CGImageSourceRef isrc, size_t index, CFDictionaryRef options)
+ {
+@@ -41,12 +179,27 @@
+         return image;
+     size_t tw = (size_t)fmax(1, round(w * scale)), th = (size_t)fmax(1, round(h * scale));
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGContextRef ctx = CGBitmapContextCreate(NULL, tw, th, 8, 0, space, kCGImageAlphaPremultipliedLast);
++    // Normalise the decoded image into a top-down RGBA8 premultiplied buffer
++    // so the area filter can work on plain bytes regardless of source format.
++    CGContextRef source = CGBitmapContextCreate(NULL, w, h, 8, 0, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
++    CGContextRef ctx = CGBitmapContextCreate(NULL, tw, th, 8, 0, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+     CGColorSpaceRelease(space);
+-    if (ctx == NULL)
++    if (source == NULL || ctx == NULL) {
++        if (source) CGContextRelease(source);
++        if (ctx) CGContextRelease(ctx);
+         return image;
+-    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+-    CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), image);
++    }
++    CGContextDrawImage(source, CGRectMake(0, 0, w, h), image);
++    uint8_t *srcData = CGBitmapContextGetData(source);
++    uint8_t *dstData = CGBitmapContextGetData(ctx);
++    if (srcData == NULL || dstData == NULL ||
++        !PearOSThumbAreaResample(srcData, CGBitmapContextGetBytesPerRow(source), w, h,
++            dstData, CGBitmapContextGetBytesPerRow(ctx), tw, th)) {
++        // Fall back to the context's own interpolation when allocation fails.
++        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
++        CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), image);
++    }
++    CGContextRelease(source);
+     CGImageRef thumb = CGBitmapContextCreateImage(ctx);
+     CGContextRelease(ctx);
+     CGImageRelease(image);

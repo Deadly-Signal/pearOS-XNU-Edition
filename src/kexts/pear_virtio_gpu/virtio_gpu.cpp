@@ -135,6 +135,7 @@ static constexpr uint16_t kQueueSize = 8;
  */
 static constexpr PearFBMode kModes[] = {
 	{1280, 800, {0, 0}},
+	{1280, 720, {0, 0}},
 	{1024, 768, {0, 0}},
 	{800, 600, {0, 0}},
 	{640, 480, {0, 0}},
@@ -1618,14 +1619,17 @@ PearFBTest::start(IOService *provider)
 	}
 	uint32_t wantWidth = 0;
 	uint32_t wantHeight = 0;
+	/* Boot the desktop at 720p: a wide 16:9 mode that stays light enough for
+	 * the software compositor under emulation, unlike 1920x1080. */
 	for (uint32_t index = 0; index < count; ++index) {
-		if (modes[index].width == 1024 && modes[index].height == 768) {
+		if (modes[index].width == 1280 && modes[index].height == 720) {
 			wantWidth = modes[index].width;
 			wantHeight = modes[index].height;
+			break;
 		}
 	}
 	if (wantWidth == 0) {
-		IOLog("PearFBTest: 1024x768 is not advertised\n");
+		IOLog("PearFBTest: 1280x720 is not advertised\n");
 		provider->close(this);
 		return false;
 	}

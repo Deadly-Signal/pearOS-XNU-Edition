@@ -60,6 +60,12 @@ patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
 cp "$WS/src/server.c" "$OBJ/server.c"
 patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
     < "$ROOT/patches/windowserver/0005-stationary-cursor.patch"
+# The scene painter blends premultiplied layer images with the premultiplied
+# source-over path; straight colour there darkened the antialiased edges of
+# every native-size icon and image a second time.
+cp "$WS/src/ca_scene.c" "$OBJ/ca_scene.c"
+patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
+    < "$ROOT/patches/windowserver/0008-premultiplied-image-blend.patch"
 
 # Use the headers from the exact PureDarwin and XNU submodule revisions. This
 # avoids requiring Apple's SDK or a host-installed SDK package for a cross-build.
@@ -127,7 +133,7 @@ SOURCES=(
 	"$WS/src/bplist.c"
 	"$WS/src/sandbox.c"
 	"$WS/src/vnc.c"
-	"$WS/src/ca_scene.c"
+	"$OBJ/ca_scene.c"
 	"$WS/src/indicator.c"
 	"$OBJ/wsd.c"
 	"$ROOT/src/display/ws_pear_platform_backend.c"

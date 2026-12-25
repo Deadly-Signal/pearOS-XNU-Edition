@@ -12,6 +12,13 @@ _Static_assert(sizeof(CGEventTapCreateRunLoopSource(NULL, NULL, 0)) ==
 #import <CoreServices/CoreServices.h>
 /* PureDarwin keeps window-list declarations in a private component header. */
 #import <CoreGraphics/CGWindowList.h>
+/* PureDarwin's ImageIO implements thumbnails, but the CoreGraphics header it
+ * ships predates the declarations; the Dock decodes icons at the tile size. */
+extern const CFStringRef kCGImageSourceCreateThumbnailFromImageAlways,
+    kCGImageSourceCreateThumbnailWithTransform,
+    kCGImageSourceThumbnailMaxPixelSize;
+CGImageRef CGImageSourceCreateThumbnailAtIndex(CGImageSourceRef isrc,
+    size_t index, CFDictionaryRef options);
 
 @interface NSNumber (PearOSDockUnsignedIntValue)
 @property(nonatomic, readonly) unsigned int unsignedIntValue;

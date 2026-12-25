@@ -564,3 +564,63 @@
   unified toolbar, inset translucent sidebar and blue folder icons, Activity
   Monitor with the light unified toolbar/segmented tabs and alternating white
   rows, and the rest of the desktop apps following the light palette.
+
+- [x] - BUG-021: Dock icons load slowly and gain dark outlines after decoding at tile size
+- **Issue Details:** Pinning 17 vector-recreated apps in the Dock took roughly
+  two minutes to finish loading: upstream patches `0024`/`0026` decoded each
+  bundle's `AppIcon.png` at 1024x1024 and handed that CGImage to a 47 pt
+  CALayer, so the software compositor downscaled 17 megapixel images on every
+  composite (4-9 s per icon, 1024-era Dock about 100 s after boot).
+- **First fix (decode at tile size):** Added
+  `patches/pearOS-apps/0065-dock-decode-icons-at-tile-size.patch` so
+  `DockIcons.m` requests `CGImageSourceCreateThumbnailAtIndex` with
+  `kCGImageSourceThumbnailMaxPixelSize = ceil(points * scale)` (47 px for the
+  47 pt Dock tile) and added the ImageIO declarations to
+  `src/display/compat/pearos-dock-compat.h`. PureDarwin's
+  `CGImageSourceCreateThumbnailAtIndex` used Onyx2D's bilinear sampler at
+  1024->47, which aliases; replaced it with a two-pass area (box) filter in
+  `patches/puredarwin/0006-imageio-area-thumbnail-downscale.patch` (explicit
+  RGBA 32-bit big-endian contexts) and wired it into
+  `scripts/build-desktop-dependencies.sh`. Icons then arrived at 47x47 and
+  applied in about 2 s total, but the rendered icons showed thin dark outlines
+  and looked lower quality than the previous 1024-era run.
+- **Root cause of the dark outlines:** Pixel-level instrumentation showed the
+  ImageIO thumbnail contained the expected premultiplied pixel
+  `(64,144,223,229)` at the Finder tile edge, but the WindowServer canvas
+  composited it as `(75,145,215)` instead of the premultiplied-over-background
+  result `(83,160,238)`, i.e. RGB was multiplied by alpha a second time.
+  `third_party/pearOS-WindowServer/src/ca_scene.c` paints native-size layer
+  images through the straight-alpha `blend()` helper, while the scaled path
+  (`box_px`/`lanczos_resize`/`mips`) uses the premultiplied `blend_pm()`.
+  Added `patches/windowserver/0008-premultiplied-image-blend.patch` to use
+  `blend_pm()` for 4-byte BGRA and 8-byte RGBAh layer surfaces (and premultiply
+  straight RGBA `order == 1` images while converting them to BGRA), wired into
+  `scripts/build-windowserver.sh`.
+- **Related decoder fix:** Onyx2D's PNG decoder stored straight RGB clamped to
+  alpha while tagging the image premultiplied, so semi-transparent pixels were
+  too bright and would show a light fringe once blended as premultiplied. Added
+  `patches/coregraphics/0028-onyx2d-png-premultiply.patch` (multiply colour by
+  alpha) applied by `scripts/build-onyx2d.sh`.
+- **Verification:** Fresh ISO boot at 1280x720: all pinned Dock tiles plus the
+  Trash type icon arrived at 47x47 and applied in about 2 s total
+  (`dock: icon ... applied` timestamps 00:01:58.9 to 00:02:01.1); zoomed PPM
+  captures confirmed crisp icons matching the earlier 1024-era quality with no
+  dark outlines or light halos.
+
+- [x] - BUG-022: Default desktop resolution was 1024x768 instead of a 16:9 desktop mode
+- **Issue Details:** `PearVirtIOGpu` advertised a fixed mode set without a 720p
+  mode and the in-bundle `PearFBTest` client always switched the scanout to
+  1024x768 during boot; WindowServer adopted the console mode, so the desktop
+  booted at 1024x768. 1920x1080 is too heavy for the software compositor under
+  TCG emulation.
+- **Fix:** Added `{1280, 720}` to the advertised `kModes` in
+  `src/kexts/pear_virtio_gpu/virtio_gpu.cpp` and made `PearFBTest` select
+  1280x720 as the boot desktop mode. Updated the VirtIO GPU test expectations
+  (`scripts/test-virtio-gpu-qemu.sh`, `scripts/test-darwin-shell-qemu.sh`,
+  `scripts/check-virtio-gpu-scanout.py`) and docs for the 720p default.
+- **Verification:** Fresh ISO serial log shows
+  `PearFBTest: 5 modes advertised, switching to 1280x720`,
+  `PearVirtIOGpu: mode change active 1280x720`,
+  `WindowServer: PearFramebuffer 1280x720, stride 5120` and
+  `WindowServer: 1280x720, backend kms`; the 1280x720 PPM capture shows the
+  full desktop, wallpaper, menu bar and Dock correctly laid out.

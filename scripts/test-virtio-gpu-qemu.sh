@@ -170,8 +170,8 @@ if ! grep -q "PearFBTest: framebuffer service verified" "$LOG"; then
     fi
     exit 1
 fi
-if ! grep -q "PearVirtIOGpu: mode change active 1024x768" "$LOG"; then
-    echo "FAIL: the display service did not switch to 1024x768" >&2
+if ! grep -q "PearVirtIOGpu: mode change active 1280x720" "$LOG"; then
+    echo "FAIL: the display service did not switch to 1280x720" >&2
     tail -40 "$LOG" >&2
     exit 1
 fi
@@ -413,8 +413,8 @@ if [ "${PEAROS_DESKTOP_QEMU_TEST:-0}" = 1 ]; then
         tail -80 "$LOG" >&2
         exit 1
     fi
-    if [ "$DESKTOP_WIDTH" -ne 1024 ] || [ "$DESKTOP_HEIGHT" -ne 768 ]; then
-        echo "FAIL: expected a 1024x768 desktop, got ${DESKTOP_WIDTH}x${DESKTOP_HEIGHT}" >&2
+    if [ "$DESKTOP_WIDTH" -ne 1280 ] || [ "$DESKTOP_HEIGHT" -ne 720 ]; then
+        echo "FAIL: expected a 1280x720 desktop, got ${DESKTOP_WIDTH}x${DESKTOP_HEIGHT}" >&2
         tail -80 "$LOG" >&2
         exit 1
     fi

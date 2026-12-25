@@ -153,6 +153,11 @@ compile_dock() {
         < "$ROOT/patches/pearOS-apps/0024-dock-local-png-icons.patch"
     patch --silent --forward --fuzz=0 -p1 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0026-dock-prefer-bundled-png-icons.patch"
+    # Decode local icon artwork once at the tile's pixel size. The previous
+    # pass held 1024 px CGImages in every Dock/CALayer tile, which made each
+    # software composite of the Dock rescale a megapixel image in emulation.
+    patch --silent --forward --fuzz=0 -p1 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0065-dock-decode-icons-at-tile-size.patch"
     patch --silent --forward -p1 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0005-dock-use-staged-pearos-wallpaper.patch"
     patch --silent --forward -p1 -d "$work" \
@@ -224,6 +229,12 @@ compile_dock() {
     cp -R "$src/Resources/en.lproj" "$OUT/Dock.app/Contents/Resources/"
     cp "$ROOT/scripts/lib/pearos-dock-default.plist" \
         "$OUT/Dock.app/Contents/Resources/default.plist"
+    # Keep the standalone build products in sync too (the staging pass copies
+    # $WINDOWSERVER_OUT/Dock.app, not the apps/ mirror).
+    if [ -d "$OUT/apps/dock-cocoa/Dock.app" ]; then
+        cp "$ROOT/scripts/lib/pearos-dock-default.plist" \
+            "$OUT/apps/dock-cocoa/Dock.app/Contents/Resources/default.plist"
+    fi
 }
 
 compile_finder() {

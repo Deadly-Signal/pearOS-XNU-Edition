@@ -478,7 +478,7 @@ WindowServer's launchd job owns the display only after its first scene is
 presented; the QEMU check confirms that the kernel console marker is gone from
 the wallpaper. The direct-client smoke test also exercises SkyLight connection,
 window, bounds, level, ordering, and PearHID keyboard delivery. The desktop
-test uses a 1024x768 VirtIO GPU mode.
+test uses a 1280x720 VirtIO GPU mode.
 
 ## Reading captured boot logs
 

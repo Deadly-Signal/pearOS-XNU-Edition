@@ -154,14 +154,26 @@ build_coreservices() {
 
 build_imageio() {
     local source=$PD_SRC/Frameworks/ImageIO
-    local name
+    local name work
     local -a objects=()
+
+    # The thumbnail path is an area (box) filter so 1024 px artwork downscales
+    # to a 47 px Dock tile without the aliasing of Onyx2D's bilinear sampler.
+    work=$(mktemp -d "${TMPDIR:-/tmp}/pearos-imageio.XXXXXX")
+    cp -R "$source/." "$work/"
+    patch --silent --forward --fuzz=0 -p3 -d "$work" \
+        < "$ROOT/patches/puredarwin/0006-imageio-area-thumbnail-downscale.patch" || {
+            echo "build-desktop-dependencies.sh: ImageIO thumbnail patch failed to apply" >&2
+            rm -rf "$work"
+            return 1
+        }
 
     for name in ImageIOKeys ImageIOMetadata ImageIOSource; do
         echo "==> ImageIO $name.c"
-        "$CC" "${BASE_FLAGS[@]}" -I"$source" \
-            -c "$source/$name.c" -o "$OBJ/imageio/$name.o" >>"$LOG" 2>&1 || {
+        "$CC" "${BASE_FLAGS[@]}" -I"$work" \
+            -c "$work/$name.c" -o "$OBJ/imageio/$name.o" >>"$LOG" 2>&1 || {
                 echo "build-desktop-dependencies.sh: ImageIO failed compiling $name.c; see $LOG" >&2
+                rm -rf "$work"
                 return 1
             }
         objects+=("$OBJ/imageio/$name.o")
@@ -176,6 +188,7 @@ build_imageio() {
         -lCoreGraphics -lCoreFoundation -lSystem \
         -o "$OBJ/imageio/ImageIO" >>"$LOG" 2>&1 || {
             echo "build-desktop-dependencies.sh: ImageIO link failed; see $LOG" >&2
+            rm -rf "$work"
             return 1
         }
     # Link CoreGraphics as one ordinary dependency. ld64.lld emitted both a
@@ -184,9 +197,11 @@ build_imageio() {
     if [ "$(llvm-objdump --macho --dylibs-used "$OBJ/imageio/ImageIO" |
             grep -Fc '/usr/lib/libCoreGraphicsObjC.dylib')" -ne 1 ]; then
         echo "build-desktop-dependencies.sh: ImageIO must load CoreGraphics exactly once" >&2
+        rm -rf "$work"
         return 1
     fi
     install_framework ImageIO "$OBJ/imageio/ImageIO" 26.5 "$source"
+    rm -rf "$work"
 }
 
 build_uniform_type_identifiers() {

@@ -89,13 +89,14 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
      kernel tree this project boots, so the driver publishes `PearFramebuffer`
      instead: a child display service that owns mode policy. `PearFBGetInfo`
      describes width/height/stride/depth/format/base, `PearFBGetModes` lists the
-     advertised set (1280x800, 1024x768, 800x600, 640x480), `PearFBSetMode`
+     advertised set (1280x800, 1280x720, 1024x768, 800x600, 640x480), `PearFBSetMode`
      rebuilds the 2D resource and switches `SET_SCANOUT` before retiring the old
      resource, and `PearFBMapPixels`/`PearFBPresent` hand a kernel client the
      mapped backing and push a rectangle with `TRANSFER_TO_HOST_2D` followed by
-     `RESOURCE_FLUSH`. An in-bundle `PearFBTest` client negotiates 1024x768
-     and verifies the mapped-pixel and presentation contract; on a primary GPU
-     it also verifies visible console text.
+     `RESOURCE_FLUSH`. An in-bundle `PearFBTest` client negotiates 1280x720
+     (the light 16:9 desktop default for the software compositor under
+     emulation) and verifies the mapped-pixel and presentation contract; on a
+     primary GPU it also verifies visible console text.
 
      The primary VirtIO scanout also carries a text console. XNU's console has one active sink,
      so the fork adds a mirror hook in `_cnputc` and a helper that points the
@@ -140,7 +141,7 @@ by the block, network and 2D GPU drivers. They use MSI-X on q35.
       and Linux's `vmwgfx` legacy update path. 3D acceleration, modesetting and
       cursor support are not implemented.
       `scripts/test-virtio-gpu-qemu.sh` boots the GPU as the only display,
-      requires text pixels and the refresh marker at 1024x768, then waits for the
+      requires text pixels and the refresh marker at 1280x720, then waits for the
       shell prompt and requires the text area to grow. The display-server path
       is also exposed through `PearFramebufferUserClient`: the C API in
       `src/display/pear_framebuffer_client.h` discovers the service, queries

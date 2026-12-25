@@ -10,7 +10,7 @@
 				<key>file-data</key>
 				<dict>
 					<key>_CFURLString</key>
-					<string>/Applications/Terminal.app</string>
+					<string>/Applications/pearOS/launchers/System/Applications/Apps.app</string>
 					<key>_CFURLStringType</key>
 					<integer>0</integer>
 				</dict>
@@ -24,7 +24,7 @@
 				<key>file-data</key>
 				<dict>
 					<key>_CFURLString</key>
-					<string>/Applications/pearOS/calculator/Calculator.app</string>
+					<string>/Applications/pearOS/messages/Messages.app</string>
 					<key>_CFURLStringType</key>
 					<integer>0</integer>
 				</dict>
@@ -38,7 +38,7 @@
 				<key>file-data</key>
 				<dict>
 					<key>_CFURLString</key>
-					<string>/Applications/pearOS/textedit/TextEdit.app</string>
+					<string>/Applications/pearOS/mail/Mail.app</string>
 					<key>_CFURLStringType</key>
 					<integer>0</integer>
 				</dict>
@@ -52,7 +52,7 @@
 				<key>file-data</key>
 				<dict>
 					<key>_CFURLString</key>
-					<string>/Applications/pearOS/activitymonitor/Activity Monitor.app</string>
+					<string>/Applications/pearOS/maps/Maps.app</string>
 					<key>_CFURLStringType</key>
 					<integer>0</integer>
 				</dict>
@@ -66,7 +66,7 @@
 				<key>file-data</key>
 				<dict>
 					<key>_CFURLString</key>
-					<string>/Applications/pearOS/console/Console.app</string>
+					<string>/Applications/pearOS/photos/Photos.app</string>
 					<key>_CFURLStringType</key>
 					<integer>0</integer>
 				</dict>
@@ -80,7 +80,147 @@
 				<key>file-data</key>
 				<dict>
 					<key>_CFURLString</key>
-					<string>/Applications/pearOS/scripteditor/Script Editor.app</string>
+					<string>/Applications/pearOS/faketime/FakeTime.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/phone/Phone.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/calendar/Calendar.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/contacts/Contacts.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/reminders/Reminders.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/notes/Notes.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/tv/TV.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/music/Music.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/games/Pames.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/appstore/Pear Store.app</string>
+					<key>_CFURLStringType</key>
+					<integer>0</integer>
+				</dict>
+				<key>file-type</key>
+				<integer>41</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>tile-data</key>
+			<dict>
+				<key>file-data</key>
+				<dict>
+					<key>_CFURLString</key>
+					<string>/Applications/pearOS/settings-cocoa/System Settings.app</string>
 					<key>_CFURLStringType</key>
 					<integer>0</integer>
 				</dict>

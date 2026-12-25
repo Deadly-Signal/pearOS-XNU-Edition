@@ -445,7 +445,7 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       24 TAP UDP echoes and 24 framed-socket UDP round trips.
 - [x] Publish the VirtIO GPU scanout as the `PearFramebuffer` display service
       with mode enumeration/switching, mapped pixel access and rect
-      presentation; QEMU verifies a 1024x768 mode switch and its pixels.
+      presentation; QEMU verifies a 1280x720 mode switch and its pixels.
 - [x] Mirror the kernel console (kernel log, panics and the BSD console tty, so
       the shell) onto the VirtIO GPU scanout through the kernel video console;
       QEMU verifies text before and after the shell prompt.

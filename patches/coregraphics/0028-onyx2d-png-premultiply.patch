@@ -1,0 +1,27 @@
+--- a/O2ImageSource_PNG.m
++++ b/O2ImageSource_PNG.m
+@@ -697,7 +697,10 @@
+    if(pixels==NULL)
+     return nil;
+     
+-// clamp premultiplied data, this should probably be moved into the O2Image init
++// the image is tagged premultiplied, and the PNG decoder returns straight
++   // alpha: multiply the colour channels by alpha instead of only clamping
++   // them (clamping left semi-transparent pixels too bright, which showed as
++   // a light fringe once the compositor blended them as premultiplied)
+    int i;
+    for(i=0;i<bytesPerRow*height;i+=4){
+        unsigned char a=pixels[i+3];
+@@ -706,9 +709,9 @@
+            unsigned char g=pixels[i+1];
+            unsigned char b=pixels[i+2];
+            
+-           pixels[i+0]=MIN(r,a);
+-           pixels[i+1]=MIN(g,a);
+-           pixels[i+2]=MIN(b,a);
++           pixels[i+0]=(unsigned char)((r*a+127)/255);
++           pixels[i+1]=(unsigned char)((g*a+127)/255);
++           pixels[i+2]=(unsigned char)((b*a+127)/255);
+        }
+    }
+ 

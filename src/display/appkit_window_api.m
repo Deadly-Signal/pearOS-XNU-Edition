@@ -2195,9 +2195,28 @@ static NSBitmapImageRep *PearRenderDrawingHandlerImage(NSImage *image,
     CGContextRestoreGState(cg);
     CGImageRelease(cropped);
 }
+
+/* AppKit's -drawInRect:...respectFlipped:hints: orients the image to match
+ * the view when respectFlipped is YES.  The open backend flips the CGContext
+ * for flipped views, so a CGImage drawn directly would appear upside down
+ * (observed on the Terminal.app bundle icon in Finder's flipped icon grid).
+ * Reflect the destination around its horizontal centre to keep the image
+ * upright, leaving respectFlipped:NO untouched. */
 - (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction respectFlipped:(BOOL)respectFlipped hints:(NSDictionary *)hints
 {
-    (void)respectFlipped; (void)hints;
+    (void)hints;
+    NSGraphicsContext *graphicsContext = [NSGraphicsContext currentContext];
+    if (respectFlipped && [graphicsContext isFlipped]) {
+        CGContextRef cg = [graphicsContext CGContext];
+        if (cg) {
+            CGContextSaveGState(cg);
+            CGContextTranslateCTM(cg, 0, 2 * CGRectGetMinY(rect) + CGRectGetHeight(rect));
+            CGContextScaleCTM(cg, 1, -1);
+            [self drawInRect:rect fromRect:fromRect operation:op fraction:fraction];
+            CGContextRestoreGState(cg);
+            return;
+        }
+    }
     [self drawInRect:rect fromRect:fromRect operation:op fraction:fraction];
 }
 - (void)drawInRect:(CGRect)rect { [self drawInRect:rect fromRect:CGRectZero operation:2 fraction:1]; }

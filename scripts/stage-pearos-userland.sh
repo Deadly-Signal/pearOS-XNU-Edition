@@ -417,6 +417,12 @@ if [ -d "$OUT/apps" ]; then
             find "$OUT/apps" -type f -print0
         fi
     )
+    # Many upstream bundles declare CFBundleIconFile but ship no artwork;
+    # draw AppIcon.icns/png for those (Dock/Finder tiles would be blank).
+    if [ -f "$ROOT/scripts/build-app-icons.py" ]; then
+        python3 "$ROOT/scripts/build-app-icons.py" "$DEST/Applications" \
+            "$DEST/System/Library/CoreServices" || true
+    fi
 fi
 
 # Keep focused framework regression clients in the guest so the desktop ISO

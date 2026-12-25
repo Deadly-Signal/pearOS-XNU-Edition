@@ -246,7 +246,9 @@ for appearance_patch in \
     0056-nsworkspace-folder-icon-fallback \
     0057-sidebar-material \
     0058-clipview-mirrors-document-flip \
-    0059-draw-clip-active-for-subviews; do
+    0059-draw-clip-active-for-subviews \
+    0060-content-layout-rect-chrome \
+    0061-paragraph-style-in-draw-with-rect; do
     if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
         patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
             < "$ROOT/patches/appkit/$appearance_patch.patch"

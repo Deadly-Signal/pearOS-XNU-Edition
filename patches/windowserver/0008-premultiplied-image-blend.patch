@@ -1,0 +1,21 @@
+--- ca_scene.c
++++ ca_scene.c
+@@ -241,7 +241,8 @@
+ 		uint8_t *q = im->px + (size_t)y * im->stride;
+ 		for (int x = 0; x < im->w; x++, q += 4) {
+ 			uint8_t a = q[0], b = q[1], c = q[2], d = q[3];
+-			if (order == 1) { q[0] = c; q[2] = a; }				/* RGBA -> BGRA */
++			/* the painter blends premultiplied pixels, so formats carrying straight RGBA (the alpha last, order 1) are premultiplied here as they become BGRA; orders 0, 2 and 3 already are (or have alpha 255) */
++			if (order == 1) { q[0] = (uint8_t)((c * d + 127) / 255); q[1] = (uint8_t)((b * d + 127) / 255); q[2] = (uint8_t)((a * d + 127) / 255); q[3] = d; }		/* RGBA -> premultiplied BGRA */
+ 			else { q[0] = d; q[1] = c; q[2] = b; q[3] = order == 3 ? 255 : a; }		/* ARGB, XRGB -> BGRA */
+ 		}
+ 	}
+@@ -1766,7 +1767,7 @@
+ 					const uint8_t *s = im->px + (size_t)sy * im->stride + (size_t)sx * 4;
+ 					b = s[0]; g = s[1]; r = s[2]; al = s[3];
+ 				}
+-				if (is_tinted) blend_pm(win, bx + i, by + j, r / 255.0 * op2, g / 255.0 * op2, b / 255.0 * op2, al / 255.0 * op2);	/* the copy is premultiplied */
++				if (is_tinted || im->bpp == 4 || im->bpp == 8) blend_pm(win, bx + i, by + j, r / 255.0 * op2, g / 255.0 * op2, b / 255.0 * op2, al / 255.0 * op2);	/* the copy and BGRA/RGBAh surfaces are premultiplied: blending them as straight colour darkened their antialiased edges once more */
+ 				else blend(win, bx + i, by + j, r, g, b, (int)(al * op2));
+ 			}
+ 			if (lz) free(lz); else if (use_mip) mips_free(&mp);

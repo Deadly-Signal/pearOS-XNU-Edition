@@ -1,0 +1,19 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -923,8 +923,14 @@
+     else { r = [color redComponent]; g = [color greenComponent]; b = [color blueComponent]; }
+     CGColorRef foreground = CGColorCreateSRGB(r, g, b, a);
+     if (!foreground) return;
+-    NSDictionary *ctAttrs = @{ (id)kCTFontAttributeName: (id)font,
+-                              (id)kCTForegroundColorAttributeName: (__bridge id)foreground };
++    NSMutableDictionary *ctAttrs = [@{ (id)kCTFontAttributeName: (id)font,
++                                      (id)kCTForegroundColorAttributeName: (__bridge id)foreground } mutableCopy];
++    /* Paragraph alignment and line-break mode come from the AppKit paragraph
++     * style: CoreText's attribute reader accepts the NSParagraphStyle object
++     * under kCTParagraphStyleAttributeName. Without it centered labels (Finder
++     * icon captions, centered text fields) render flush left. */
++    id paragraphStyle = attrs[NSParagraphStyleAttributeName];
++    if (paragraphStyle) ctAttrs[(id)kCTParagraphStyleAttributeName] = paragraphStyle;
+     CFAttributedStringRef string = CFAttributedStringCreate(kCFAllocatorDefault,
+         (__bridge CFStringRef)self, (__bridge CFDictionaryRef)ctAttrs);
+     CGColorRelease(foreground);

@@ -5,7 +5,7 @@
 The kernel video console renders kernel log and shell text into the scanout the
 VirtIO GPU driver attached, and the driver refreshes the host with
 TRANSFER_TO_HOST_2D + RESOURCE_FLUSH. This tool asks QEMU for a screendump and
-verifies that the 1024x768 scanout carries text and the console's solid marker,
+verifies that the 1280x720 scanout carries text and the console's solid marker,
 so a broken attach or present fails the boot test instead of only appearing on
 a screen nobody watches.
 """
@@ -14,7 +14,7 @@ import socket
 import sys
 import time
 
-EXPECTED = (1024, 768)
+EXPECTED = (1280, 720)
 MARKER = 16  # solid white square the console paints in the bottom-left corner
 # Text must be visible: the boot log and the console banner fill the top rows.
 MIN_LIT = 200
@@ -93,7 +93,7 @@ def console_window_visible(width, height, pixels):
     other windows in this regression sequence do not have this two-pane
     signature.
     """
-    if width < 1024 or height < 768:
+    if width < 1024 or height < 720:
         return False
 
     sidebar_rows = 0

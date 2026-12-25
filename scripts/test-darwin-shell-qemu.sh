@@ -706,7 +706,7 @@ if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 1} {
         "a display client could not describe the framebuffer service"
     wait_for_text {PearVirtIOGpu: keeping the firmware text console} \
         "the secondary GPU took over the primary VGA text console"
-    wait_for_text {PearVirtIOGpu: mode change active 1024x768} \
+    wait_for_text {PearVirtIOGpu: mode change active 1280x720} \
         "the display service did not switch the scanout mode"
     wait_for_text {PearFBTest: secondary display mapping verified} \
         "the secondary display did not expose its mapped framebuffer"

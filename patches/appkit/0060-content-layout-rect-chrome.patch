@@ -1,0 +1,31 @@
+--- a/decompiled/src/OpenDocument.m
++++ b/decompiled/src/OpenDocument.m
+@@ -127,6 +127,7 @@
+ @end
+ 
+ /* ---- window geometry the programs ask for (the frame includes the title bar of 32 pt for titled windows) ---- */
++extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
+ @interface NSWindow (OpenGeom) - (CGRect)_openFrame; - (void)_openSetFrame:(CGRect)f; @end
+ @implementation NSWindow (OpenGeometry)
+ - (CGRect)frame { return [self _openFrame]; }
+@@ -139,7 +140,19 @@
+ + (CGRect)frameRectForContentRect:(CGRect)c styleMask:(NSUInteger)m { return c; }
+ + (CGRect)contentRectForFrameRect:(CGRect)f styleMask:(NSUInteger)m { return f; }
+ - (void)center { }
+-- (CGRect)contentLayoutRect { return [[self contentView] bounds]; }
++- (CGRect)contentLayoutRect
++{
++    /* The unified window backend lets the content view span the whole window
++     * bitmap; report the area below the toolbar chrome so applications that
++     * lay out against contentLayoutRect (Finder's icon/list views) start
++     * their first row below the toolbar instead of over its buttons. */
++    CGRect b = [[self contentView] bounds];
++    CGFloat chrome = PearToolbarHeightForWindow(self);
++    if (chrome > 0 && b.size.height > chrome) {
++        b.size.height -= chrome;
++    }
++    return b;
++}
+ @end
+ 
+ @implementation NSScrollView (OpenGeometry)
