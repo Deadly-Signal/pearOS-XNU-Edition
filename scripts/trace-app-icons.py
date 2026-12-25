@@ -40,6 +40,7 @@ from scipy.ndimage import (distance_transform_edt, find_objects,
 
 # reference file stem -> (JSON key, k-means k, merge residual, trace scale)
 ICON_SPECS = [
+    # Dock / core apps
     ("Finder", "Finder", 30, 7.0, 2),
     ("Apps", "Apps", 30, 7.0, 2),
     ("Messages", "Messages", 30, 7.0, 2),
@@ -59,6 +60,81 @@ ICON_SPECS = [
     # Settings has fine metallic detail; fewer colour clusters keep the gear
     # contours clean and avoid tiny fragmented layers.
     ("System Settings", "SystemSettings", 12, 12.0, 2),
+    # macOS system apps
+    ("Automator", "Automator", 30, 7.0, 2),
+    ("Books", "Books", 30, 7.0, 2),
+    ("Calculator", "Calculator", 30, 7.0, 2),
+    ("Chess", "Chess", 30, 7.0, 2),
+    ("Clock", "Clock", 30, 7.0, 2),
+    ("Dictionary", "Dictionary", 30, 7.0, 2),
+    ("Find My", "FindMy", 30, 7.0, 2),
+    ("Font Book", "FontBook", 30, 7.0, 2),
+    ("Freeform", "Freeform", 30, 7.0, 2),
+    ("Game Center", "GameCenter", 30, 7.0, 2),
+    ("Home", "Home", 30, 7.0, 2),
+    ("Image Capture", "ImageCapture", 30, 7.0, 2),
+    ("Journal", "Journal", 30, 7.0, 2),
+    ("Mission Control", "MissionControl", 30, 7.0, 2),
+    ("News", "News", 30, 7.0, 2),
+    ("Passwords", "Passwords", 30, 7.0, 2),
+    ("Photo Booth", "PhotoBooth", 30, 7.0, 2),
+    ("Podcasts", "Podcasts", 30, 7.0, 2),
+    ("Preview", "Preview", 30, 7.0, 2),
+    ("QuickTime Player", "QuickTimePlayer", 30, 7.0, 2),
+    ("Safari", "Safari", 30, 7.0, 2),
+    ("Shortcuts", "Shortcuts", 30, 7.0, 2),
+    ("Siri", "Siri", 30, 7.0, 2),
+    ("Stickies", "Stickies", 30, 7.0, 2),
+    ("Stocks", "Stocks", 30, 7.0, 2),
+    ("TestFlight", "TestFlight", 30, 7.0, 2),
+    ("TextEdit", "TextEdit", 30, 7.0, 2),
+    ("Time Machine", "TimeMachine", 30, 7.0, 2),
+    ("Tips", "Tips", 30, 7.0, 2),
+    ("Voice Memos", "VoiceMemos", 30, 7.0, 2),
+    ("Weather", "Weather", 30, 7.0, 2),
+    ("iPhone Mirroring", "IPhoneMirroring", 30, 7.0, 2),
+    # Utilities
+    ("Utilities/Activity Monitor", "ActivityMonitor", 30, 7.0, 2),
+    ("Utilities/AirPort Utility", "AirPortUtility", 30, 7.0, 2),
+    ("Utilities/Audio MIDI Setup", "AudioMIDISetup", 30, 7.0, 2),
+    ("Utilities/Bluetooth File Exchange", "BluetoothFileExchange", 30, 7.0, 2),
+    ("Utilities/ColorSync Utility", "ColorSyncUtility", 30, 7.0, 2),
+    ("Utilities/Console", "Console", 30, 7.0, 2),
+    ("Utilities/Digital Color Meter", "DigitalColorMeter", 30, 7.0, 2),
+    ("Utilities/Disk Utility", "DiskUtility", 30, 7.0, 2),
+    ("Utilities/Grapher", "Grapher", 30, 7.0, 2),
+    ("Utilities/Magnifier", "Magnifier", 30, 7.0, 2),
+    ("Utilities/Migration Assistant", "MigrationAssistant", 30, 7.0, 2),
+    ("Utilities/Print Center", "PrintCenter", 30, 7.0, 2),
+    ("Utilities/Screen Sharing", "ScreenSharing", 30, 7.0, 2),
+    ("Utilities/Screenshot", "Screenshot", 30, 7.0, 2),
+    ("Utilities/Script Editor", "ScriptEditor", 30, 7.0, 2),
+    ("Utilities/System Information", "SystemInformation", 30, 7.0, 2),
+    ("Utilities/Terminal", "Terminal", 30, 7.0, 2),
+    ("Utilities/VoiceOver Utility", "VoiceOverUtility", 30, 7.0, 2),
+    # CoreServices applications and helpers
+    ("CoreServices/Applications/About This Mac", "AboutThisMac", 30, 7.0, 2),
+    ("CoreServices/Applications/Archive Utility", "ArchiveUtility", 30, 7.0, 2),
+    ("CoreServices/Applications/DVD Player", "DVDPlayer", 30, 7.0, 2),
+    ("CoreServices/Applications/Desk View", "DeskView", 30, 7.0, 2),
+    ("CoreServices/Applications/Directory Utility", "DirectoryUtility", 30, 7.0, 2),
+    ("CoreServices/Applications/Expansion Slot Utility", "ExpansionSlotUtility", 30, 7.0, 2),
+    ("CoreServices/Applications/Feedback Assistant", "FeedbackAssistant", 30, 7.0, 2),
+    ("CoreServices/Applications/Folder Actions Setup", "FolderActionsSetup", 30, 7.0, 2),
+    ("CoreServices/Applications/Keychain Access", "KeychainAccess", 30, 7.0, 2),
+    ("CoreServices/Applications/Ticket Viewer", "TicketViewer", 30, 7.0, 2),
+    ("CoreServices/Applications/Wireless Diagnostics", "WirelessDiagnostics", 30, 7.0, 2),
+    ("CoreServices/Applications/iOS App Installer", "IOSAppInstaller", 30, 7.0, 2),
+    ("CoreServices/Automator Application Stub", "AutomatorStub", 30, 7.0, 2),
+    ("CoreServices/Batteries", "Batteries", 30, 7.0, 2),
+    ("CoreServices/Control Center", "ControlCenter", 30, 7.0, 2),
+    ("CoreServices/Dock", "Dock", 30, 7.0, 2),
+    ("CoreServices/Erase Assistant", "EraseAssistant", 30, 7.0, 2),
+    ("CoreServices/Installer", "Installer", 30, 7.0, 2),
+    ("CoreServices/Pro Display Calibrator", "ProDisplayCalibrator", 30, 7.0, 2),
+    ("CoreServices/Setup Assistant", "SetupAssistant", 30, 7.0, 2),
+    ("CoreServices/Spotlight", "Spotlight", 30, 7.0, 2),
+    ("CoreServices/WidgetKit Simulator", "WidgetKitSimulator", 30, 7.0, 2),
 ]
 
 
@@ -66,8 +142,14 @@ def trace_mask(mask, ox=0.0, oy=0.0, scale=1.0, turd=4, opttol=0.45):
     """Trace a boolean mask into our compact curve form with Potrace."""
     # potracer traces the inverted bitmap as foreground
     bitmap = potrace.Bitmap(~mask, blacklevel=0.5)
-    plist = bitmap.trace(turdsize=turd, alphamax=1.0, opticurve=True,
-                         opttolerance=opttol)
+    try:
+        plist = bitmap.trace(turdsize=turd, alphamax=1.0, opticurve=True,
+                             opttolerance=opttol)
+    except ValueError:
+        # potracer's curve optimizer can hit a domain error on nearly
+        # degenerate contours; trace without curve optimization instead.
+        plist = bitmap.trace(turdsize=turd, alphamax=1.0, opticurve=False,
+                             opttolerance=opttol)
     curves = []
     for curve in plist:
         segs = []

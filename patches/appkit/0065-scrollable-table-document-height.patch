@@ -1,0 +1,33 @@
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -248,7 +248,29 @@
+     if (descriptors) PUT(self, kTSort, [descriptors copy]);
+     else objc_setAssociatedObject(self, &kTSort, nil, OBJC_ASSOCIATION_RETAIN);
+ }
+-- (void)reloadData { [self display]; }
++- (void)_pearFitDocumentHeight
++{
++    id<OpenTableDS> source = [self dataSource];
++    NSInteger rows = [source respondsToSelector:@selector(numberOfRowsInTableView:)] ?
++        [source numberOfRowsInTableView:self] : 0;
++    CGFloat contentH = (CGFloat)(rows + 1) * [self _openRowHeight];
++    NSView *clip = [self superview];
++    CGFloat minH = contentH;
++    if (clip && [clip isKindOfClass:NSClassFromString(@"NSClipView")])
++        minH = MAX(minH, [clip bounds].size.height);
++    NSRect f = [self frame];
++    if (f.size.height < minH - 0.5 || f.size.height > minH + 0.5) {
++        f.size.height = minH;
++        [self setFrame:f];
++        NSView *scroll = [clip superview];
++        SEL sync = NSSelectorFromString(@"_pearApplyContentInsetsToDocument");
++        if (scroll && [scroll respondsToSelector:sync])
++            [scroll performSelector:sync];
++        /* The scrollbar thumb is painted by NSScrollView itself. */
++        if (scroll) [scroll setNeedsDisplay:YES];
++    }
++}
++- (void)reloadData { [self _pearFitDocumentHeight]; [self display]; }
+ - (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row
+ {
+     id<OpenTableDS> source = [self dataSource];

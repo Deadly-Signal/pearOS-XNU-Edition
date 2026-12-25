@@ -1,0 +1,77 @@
+--- a/DockView.m
++++ b/DockView.m
+@@ -6,8 +6,45 @@
+ #import <ImageIO/ImageIO.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++/* Icon completions arrive together (all local artwork is decoded synchronously
++ * during DockBuildLayers). Apply them in one CATransaction and flush once:
++ * committing and flushing per tile issued ~19 full compositor round trips on
++ * every launch/quit rebuild, which under software/TGC emulation took seconds
++ * and left the Dock blank in between. */
++static NSMutableArray<void (^)(void)> *sPendingIconApplies;
++static BOOL sIconFlushScheduled;
++static BOOL sBuildingDockLayers;
++static void DockQueueIconApply(void (^op)(void))
++{
++	/* Local artwork completes synchronously while the layer tree is being
++	 * built: apply it directly so the setRootLayer flush already carries
++	 * every icon and no extra compositor flush is needed. */
++	if ([NSThread isMainThread] && sBuildingDockLayers) {
++		op();
++		return;
++	}
++	void (^enqueue)(void) = ^{
++		if (!sPendingIconApplies) sPendingIconApplies = [NSMutableArray array];
++		[sPendingIconApplies addObject: [op copy]];
++		if (sIconFlushScheduled) return;
++		sIconFlushScheduled = YES;
++		dispatch_async(dispatch_get_main_queue(), ^{
++			sIconFlushScheduled = NO;
++			NSArray<void (^)(void)> *ops = [sPendingIconApplies copy];
++			[sPendingIconApplies removeAllObjects];
++			[CATransaction begin];
++			[CATransaction setDisableActions: YES];
++			for (void (^apply)(void) in ops) apply();
++			[CATransaction commit];
++			[CATransaction flush];
++		});
++	};
++	if ([NSThread isMainThread]) enqueue();
++	else dispatch_async(dispatch_get_main_queue(), enqueue);
++}
+ CALayer *DockBuildLayers(DockModel *model, CGSize display)
+ {
++	sBuildingDockLayers = YES;
+ 	/* the backing scale of the display: the icons are asked for at that scale (2x images squeezed into 1x pixels look jagged) */
+ 	CGDirectDisplayID did = CGMainDisplayID(); CGFloat scale = CGDisplayBounds(did).size.width > 0 ? (CGFloat)CGDisplayPixelsWide(did) / CGDisplayBounds(did).size.width : 1; if (scale < 1) scale = 1;
+ 	CALayer *root = [CALayer layer]; root.frame = CGRectMake(0, 0, display.width, display.height); root.geometryFlipped = YES;       /* top-left origin like SkyLight */
+@@ -72,12 +109,14 @@
+ 				if (dst) { CGImageDestinationAddImage(dst, im, NULL); CGImageDestinationFinalize(dst); CFRelease(dst); }
+ 				NSLog(@"dock: icon %@ is %zux%zu, asked %.2f points at scale %.1f, layer %.0f", t.path.lastPathComponent, CGImageGetWidth(im), CGImageGetHeight(im), (double)model.tileSize, (double)scale, (double)a);
+ 			}
+-			CGImageRetain(im);
+-			dispatch_async(dispatch_get_main_queue(), ^{
+-				[CATransaction begin]; [CATransaction setDisableActions: YES];
+-				l.contentsScale = scale; l.minificationFilter = kCAFilterTrilinear; l.magnificationFilter = kCAFilterLinear; l.contents = (__bridge id)im; l.backgroundColor = NULL; l.cornerRadius = 0; l.contentsGravity = kCAGravityResizeAspect;      /* the placeholder stays where IconServices gives nothing */
+-				[CATransaction commit]; [CATransaction flush]; CGImageRelease(im);
+-				if (getenv("DOCK_LOG")) NSLog(@"dock: icon %@ applied", t.path ?: @"(type)");
++			CGImageRef held = im;
++			CGImageRetain(held);
++			CGFloat contentsScale = scale;
++			NSString *logPath = t.path ?: @"(type)";
++			DockQueueIconApply(^{
++				l.contentsScale = contentsScale; l.minificationFilter = kCAFilterTrilinear; l.magnificationFilter = kCAFilterLinear; l.contents = (__bridge id)held; l.backgroundColor = NULL; l.cornerRadius = 0; l.contentsGravity = kCAGravityResizeAspect;      /* the placeholder stays where IconServices gives nothing */
++				CGImageRelease(held);
++				if (getenv("DOCK_LOG")) NSLog(@"dock: icon %@ applied", logPath);
+ 			});
+ 		};
+ 		/* the Trash and the Downloads folder: icns of CoreTypes.bundle (ISTypeIcon with a trash type gives a "?" document: tried com.apple.trash and com.apple.trash-empty on 26.7.2); other folders: ISTypeIcon public.folder */
+@@ -107,5 +146,7 @@
+ 			CGColorRef w = CGColorCreateGenericRGB(1, 1, 1, 0.85); dot.backgroundColor = w; CGColorRelease(w); [root addSublayer: dot]; t.dotLayer = dot;
+ 		}
+ 	}
++	sBuildingDockLayers = NO;
+ 	return root;
+ }
++

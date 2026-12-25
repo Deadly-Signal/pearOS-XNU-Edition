@@ -862,30 +862,92 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
 {
     NSView *clip = [self contentView];
     if (!clip) return;
+    NSView *doc = [self documentView];
     NSEdgeInsets insets = [self contentInsets];
     CGFloat autoTop = [self automaticallyAdjustsContentInsets]
         ? PearToolbarHeightForWindow([self window]) : 0.0;
     CGFloat wantTop = insets.top + autoTop;
     CGFloat wantLeft = insets.left;
-    CGFloat appliedTop = [PearViewDict(self)[@"appliedInsetTop"] doubleValue];
-    CGFloat appliedLeft = [PearViewDict(self)[@"appliedInsetLeft"] doubleValue];
-    CGFloat dTop = wantTop - appliedTop;
-    CGFloat dLeft = wantLeft - appliedLeft;
-    if (dTop == 0 && dLeft == 0) return;
+    NSMutableDictionary *state = PearViewDict(self);
+    BOOL haveState = state[@"appliedInsetTop"] != nil;
+    CGFloat prevTop = haveState ? [state[@"appliedInsetTop"] doubleValue] : 0.0;
+    CGFloat prevLeft = haveState ? [state[@"appliedInsetLeft"] doubleValue] : 0.0;
+    CGFloat prevDocH = haveState ? [state[@"appliedDocHeight"] doubleValue] : 0.0;
+    CGFloat prevClipH = haveState ? [state[@"appliedClipHeight"] doubleValue] : 0.0;
+    CGFloat prevOriginY = haveState ? [state[@"appliedOriginY"] doubleValue] : 0.0;
+    CGFloat offset = haveState ? [state[@"scrollOffset"] doubleValue] : 0.0;
     CGRect b = clip.bounds;
+    CGFloat clipH = b.size.height;
+    CGFloat docH = doc ? CGRectGetHeight(doc.frame) : clipH;
     BOOL flipped = [clip isFlipped];
-    /* An application may already have scrolled to the requested offset
-     * (Finder calls scrollToPoint:(0, -topInset) right after setting the
-     * inset): do not apply the same delta a second time. */
-    CGFloat expectedTop = flipped ? -wantTop : wantTop;
-    if (dTop != 0 && fabs(b.origin.y - expectedTop) > 0.5)
-        b.origin.y += flipped ? -dTop : dTop;
-    if (dLeft != 0)
-        b.origin.x -= dLeft;
-    clip.bounds = b;
-    PearViewDict(self)[@"appliedInsetTop"] = @(wantTop);
-    PearViewDict(self)[@"appliedInsetLeft"] = @(wantLeft);
-    [clip setNeedsDisplay:YES];
+    if (haveState && fabs(b.origin.y - prevOriginY) > 0.5) {
+        /* The application, or our own scroll handler, moved the clip since
+         * the last inset application: recover the logical scroll offset
+         * (distance from the top of the document) using the old metrics. */
+        CGFloat oldBase = flipped ? -prevTop : (prevDocH - prevClipH + prevTop);
+        offset = flipped ? (b.origin.y - oldBase) : (oldBase - b.origin.y);
+        if (offset < 0) offset = 0;
+    }
+    if (!haveState) {
+        prevDocH = docH;
+        prevClipH = clipH;
+        prevTop = 0;
+        offset = 0;
+    }
+    /* Keep the document top at wantTop below the clip top at offset 0.  For
+     * unflipped documents (tables) the clip bounds origin must also account
+     * for the document height; for flipped documents (lists/grids) it stays
+     * -wantTop plus the scroll offset. */
+    CGFloat maxOffset = docH - clipH + wantTop;
+    if (maxOffset < 0) maxOffset = 0;
+    if (offset > maxOffset) offset = maxOffset;
+    CGFloat base = flipped ? -wantTop : (docH - clipH + wantTop);
+    CGFloat newOriginY = flipped ? (base + offset) : (base - offset);
+    if (fabs(b.origin.y - newOriginY) > 0.01) b.origin.y = newOriginY;
+    if (wantLeft != prevLeft) b.origin.x -= (wantLeft - prevLeft);
+    if (!CGRectEqualToRect(clip.bounds, b)) {
+        clip.bounds = b;
+        [clip setNeedsDisplay:YES];
+    }
+    state[@"appliedInsetTop"] = @(wantTop);
+    state[@"appliedInsetLeft"] = @(wantLeft);
+    state[@"appliedDocHeight"] = @(docH);
+    state[@"appliedClipHeight"] = @(clipH);
+    state[@"appliedOriginY"] = @(newOriginY);
+    state[@"scrollOffset"] = @(offset);
+}
+/* Mouse-wheel / trackpad scrolling for any scroll view (tables, lists,
+ * WebViews, ...).  OpenText has its own handler for text views. */
+- (void)_openScrollBy:(NSNumber *)dy
+{
+    NSView *clip = [self contentView];
+    NSView *doc = [self documentView];
+    if (!clip || !doc) return;
+    [self _pearApplyContentInsetsToDocument];
+    NSEdgeInsets insets = [self contentInsets];
+    CGFloat autoTop = [self automaticallyAdjustsContentInsets]
+        ? PearToolbarHeightForWindow([self window]) : 0.0;
+    CGFloat top = insets.top + autoTop;
+    CGFloat clipH = clip.bounds.size.height;
+    CGFloat docH = CGRectGetHeight(doc.frame);
+    CGFloat maxOffset = docH - clipH + top;
+    if (maxOffset < 0) maxOffset = 0;
+    NSMutableDictionary *state = PearViewDict(self);
+    CGFloat offset = [state[@"scrollOffset"] doubleValue] - [dy doubleValue];
+    if (offset < 0) offset = 0;
+    if (offset > maxOffset) offset = maxOffset;
+    BOOL flipped = [clip isFlipped];
+    CGFloat base = flipped ? -top : (docH - clipH + top);
+    CGFloat originY = flipped ? (base + offset) : (base - offset);
+    CGRect b = clip.bounds;
+    if (fabs(b.origin.y - originY) > 0.01) {
+        b.origin.y = originY;
+        clip.bounds = b;
+        state[@"appliedOriginY"] = @(originY);
+        state[@"scrollOffset"] = @(offset);
+        [clip setNeedsDisplay:YES];
+        [self setNeedsDisplay:YES];
+    }
 }
 /* Keep the clip view filling the scroll view when the scroll view is resized
  * (the decompiled NSScrollView has no tiling).  A split-view pane is resized
@@ -914,8 +976,13 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
 - (void)setDocumentView:(NSView *)documentView
 {
     [[self contentView] setDocumentView:documentView];
-    PearViewDict(self)[@"appliedInsetTop"] = @0;
-    PearViewDict(self)[@"appliedInsetLeft"] = @0;
+    NSMutableDictionary *state = PearViewDict(self);
+    [state removeObjectForKey:@"appliedInsetTop"];
+    [state removeObjectForKey:@"appliedInsetLeft"];
+    [state removeObjectForKey:@"appliedDocHeight"];
+    [state removeObjectForKey:@"appliedClipHeight"];
+    [state removeObjectForKey:@"appliedOriginY"];
+    state[@"scrollOffset"] = @0;
     [self _pearApplyContentInsetsToDocument];
 }
 - (void)drawRect:(CGRect)dirty
@@ -940,19 +1007,21 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     if (![self hasVerticalScroller] || !doc || !clip) return;
     CGFloat clipH = clip.bounds.size.height;
     CGFloat docH = doc.frame.size.height;
-    if (clipH <= 0 || docH <= clipH + 0.5) return;
     NSEdgeInsets insets = [self contentInsets];
     CGFloat autoTop = [self automaticallyAdjustsContentInsets]
         ? PearToolbarHeightForWindow([self window]) : 0.0;
     CGFloat insetTop = insets.top + autoTop;
-    CGRect clipBounds = clip.bounds;
-    CGFloat scrolled = [clip isFlipped]
-        ? MAX(0.0, -clipBounds.origin.y - insetTop)
-        : MAX(0.0, clipBounds.origin.y - insetTop);
-    CGFloat range = MAX(1.0, docH - clipH);
-    CGFloat prop = MIN(1.0, scrolled / range);
-    CGFloat thumbH = MAX(24.0, clipH * clipH / docH);
-    CGFloat y = (1.0 - prop) * (clipH - thumbH);
+    CGFloat maxOffset = docH - clipH + insetTop;
+    if (clipH <= 0 || maxOffset <= 0.5) return;
+    CGFloat scrolled = [PearViewDict(self)[@"scrollOffset"] doubleValue];
+    if (scrolled < 0) scrolled = 0;
+    if (scrolled > maxOffset) scrolled = maxOffset;
+    CGFloat prop = MIN(1.0, scrolled / maxOffset);
+    /* The track starts below the toolbar/inset area: overlay scrollers must
+     * never paint over the window's unified toolbar. */
+    CGFloat trackH = MAX(1.0, clipH - insetTop);
+    CGFloat thumbH = MAX(24.0, trackH * MIN(1.0, trackH / MAX(1.0, docH)));
+    CGFloat y = (1.0 - prop) * (trackH - thumbH);
     CGRect thumb = CGRectMake([self bounds].size.width - 10.0, y + 2.0, 5.0, thumbH - 4.0);
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
     if (!cg) return;

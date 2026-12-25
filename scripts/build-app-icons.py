@@ -488,7 +488,10 @@ def _oc_traced(name):
 
 
 # name/id -> (gradient top, bottom, glyph fn)
+# Every entry draws from the traced macOS 26 vector set in
+# lib/app-icon-vectors.json (see trace-app-icons.py).
 ICONS = {
+    # Dock / core apps
     "Finder": (None, None, _oc_traced("Finder")),
     "Apps": (None, None, _oc_traced("Apps")),
     "com.apple.apps.launcher": (None, None, _oc_traced("Apps")),
@@ -526,16 +529,172 @@ ICONS = {
     "AppStore": (None, None, _oc_traced("AppStore")),
     "System Settings": (None, None, _oc_traced("SystemSettings")),
     "com.apple.systempreferences": (None, None, _oc_traced("SystemSettings")),
+    # macOS system apps (including pearOS's renamed bundles)
+    "Automator": (None, None, _oc_traced("Automator")),
+    "com.apple.Automator": (None, None, _oc_traced("Automator")),
+    "Books": (None, None, _oc_traced("Books")),
+    "com.apple.iBooksX": (None, None, _oc_traced("Books")),
+    "Calculator": (None, None, _oc_traced("Calculator")),
+    "com.apple.calculator": (None, None, _oc_traced("Calculator")),
+    "Chess": (None, None, _oc_traced("Chess")),
+    "com.apple.Chess": (None, None, _oc_traced("Chess")),
+    "Clock": (None, None, _oc_traced("Clock")),
+    "com.apple.clock": (None, None, _oc_traced("Clock")),
+    "Dictionary": (None, None, _oc_traced("Dictionary")),
+    "com.apple.Dictionary": (None, None, _oc_traced("Dictionary")),
+    "FindIt": (None, None, _oc_traced("FindMy")),
+    "Find My": (None, None, _oc_traced("FindMy")),
+    "com.apple.findmy": (None, None, _oc_traced("FindMy")),
+    "Font Book": (None, None, _oc_traced("FontBook")),
+    "com.apple.FontBook": (None, None, _oc_traced("FontBook")),
+    "Peeform": (None, None, _oc_traced("Freeform")),
+    "Freeform": (None, None, _oc_traced("Freeform")),
+    "com.apple.freeform": (None, None, _oc_traced("Freeform")),
+    "Game Center": (None, None, _oc_traced("GameCenter")),
+    "com.apple.GameCenter": (None, None, _oc_traced("GameCenter")),
+    "Home": (None, None, _oc_traced("Home")),
+    "com.apple.Home": (None, None, _oc_traced("Home")),
+    "Image Capture": (None, None, _oc_traced("ImageCapture")),
+    "com.apple.Image_Capture": (None, None, _oc_traced("ImageCapture")),
+    "Journal": (None, None, _oc_traced("Journal")),
+    "com.apple.journal": (None, None, _oc_traced("Journal")),
+    "Mission Control": (None, None, _oc_traced("MissionControl")),
+    "Pear Control": (None, None, _oc_traced("MissionControl")),
+    "com.apple.exposelauncher": (None, None, _oc_traced("MissionControl")),
+    "News": (None, None, _oc_traced("News")),
+    "com.apple.news": (None, None, _oc_traced("News")),
+    "Passwords": (None, None, _oc_traced("Passwords")),
+    "com.apple.Passwords": (None, None, _oc_traced("Passwords")),
+    "Photo Booth": (None, None, _oc_traced("PhotoBooth")),
+    "com.apple.PhotoBooth": (None, None, _oc_traced("PhotoBooth")),
+    "Podcasts": (None, None, _oc_traced("Podcasts")),
+    "com.apple.podcasts": (None, None, _oc_traced("Podcasts")),
+    "Preview": (None, None, _oc_traced("Preview")),
+    "com.apple.Preview": (None, None, _oc_traced("Preview")),
+    "QuickTime Player": (None, None, _oc_traced("QuickTimePlayer")),
+    "com.apple.QuickTimePlayerX": (None, None, _oc_traced("QuickTimePlayer")),
+    "Pafari": (None, None, _oc_traced("Safari")),
+    "Safari": (None, None, _oc_traced("Safari")),
+    "com.apple.Safari": (None, None, _oc_traced("Safari")),
+    "Shortcuts": (None, None, _oc_traced("Shortcuts")),
+    "com.apple.shortcuts": (None, None, _oc_traced("Shortcuts")),
+    "Piri": (None, None, _oc_traced("Siri")),
+    "Siri": (None, None, _oc_traced("Siri")),
+    "com.apple.siri.launcher": (None, None, _oc_traced("Siri")),
+    "Stickies": (None, None, _oc_traced("Stickies")),
+    "com.apple.Stickies": (None, None, _oc_traced("Stickies")),
+    "Stocks": (None, None, _oc_traced("Stocks")),
+    "com.apple.stocks": (None, None, _oc_traced("Stocks")),
+    "TestFlight": (None, None, _oc_traced("TestFlight")),
+    "com.apple.TestFlight": (None, None, _oc_traced("TestFlight")),
+    "TextEdit": (None, None, _oc_traced("TextEdit")),
+    "com.apple.TextEdit": (None, None, _oc_traced("TextEdit")),
+    "Pime Machine": (None, None, _oc_traced("TimeMachine")),
+    "Time Machine": (None, None, _oc_traced("TimeMachine")),
+    "com.apple.backup.launcher": (None, None, _oc_traced("TimeMachine")),
+    "Tips": (None, None, _oc_traced("Tips")),
+    "com.apple.helpviewer": (None, None, _oc_traced("Tips")),
+    "Voice Memos": (None, None, _oc_traced("VoiceMemos")),
+    "VoiceMemos": (None, None, _oc_traced("VoiceMemos")),
+    "com.apple.VoiceMemos": (None, None, _oc_traced("VoiceMemos")),
+    "Weather": (None, None, _oc_traced("Weather")),
+    "com.apple.weather": (None, None, _oc_traced("Weather")),
+    "com.apple.weather.menu": (None, None, _oc_traced("Weather")),
+    "Phone Mirroring": (None, None, _oc_traced("IPhoneMirroring")),
+    "iPhone Mirroring": (None, None, _oc_traced("IPhoneMirroring")),
+    "com.apple.ScreenContinuity": (None, None, _oc_traced("IPhoneMirroring")),
+    # Utilities
+    "Activity Monitor": (None, None, _oc_traced("ActivityMonitor")),
+    "com.apple.ActivityMonitor": (None, None, _oc_traced("ActivityMonitor")),
+    "AirPort Utility": (None, None, _oc_traced("AirPortUtility")),
+    "com.apple.airport.airportutility": (None, None, _oc_traced("AirPortUtility")),
+    "Audio MIDI Setup": (None, None, _oc_traced("AudioMIDISetup")),
+    "com.apple.audio.AudioMIDISetup": (None, None, _oc_traced("AudioMIDISetup")),
+    "Bluetooth File Exchange": (None, None, _oc_traced("BluetoothFileExchange")),
+    "com.apple.BluetoothFileExchange": (None, None, _oc_traced("BluetoothFileExchange")),
+    "ColorPink Utility": (None, None, _oc_traced("ColorSyncUtility")),
+    "ColorSync Utility": (None, None, _oc_traced("ColorSyncUtility")),
+    "com.apple.ColorSyncUtility": (None, None, _oc_traced("ColorSyncUtility")),
+    "Console": (None, None, _oc_traced("Console")),
+    "com.apple.Console": (None, None, _oc_traced("Console")),
+    "Digital Color Meter": (None, None, _oc_traced("DigitalColorMeter")),
+    "com.apple.DigitalColorMeter": (None, None, _oc_traced("DigitalColorMeter")),
+    "Disk Utility": (None, None, _oc_traced("DiskUtility")),
+    "com.apple.DiskUtility": (None, None, _oc_traced("DiskUtility")),
+    "Grapher": (None, None, _oc_traced("Grapher")),
+    "com.apple.grapher": (None, None, _oc_traced("Grapher")),
+    "Magnifier": (None, None, _oc_traced("Magnifier")),
+    "com.apple.Magnifier": (None, None, _oc_traced("Magnifier")),
+    "Migration Assistant": (None, None, _oc_traced("MigrationAssistant")),
+    "com.apple.MigrateAssistant": (None, None, _oc_traced("MigrationAssistant")),
+    "Print Center": (None, None, _oc_traced("PrintCenter")),
+    "com.apple.printcenter": (None, None, _oc_traced("PrintCenter")),
+    "Screen Sharing": (None, None, _oc_traced("ScreenSharing")),
+    "com.apple.ScreenSharing": (None, None, _oc_traced("ScreenSharing")),
+    "Screenshot": (None, None, _oc_traced("Screenshot")),
+    "com.apple.screenshot.launcher": (None, None, _oc_traced("Screenshot")),
+    "PearScript Utility": (None, None, _oc_traced("ScriptEditor")),
+    "Script Editor": (None, None, _oc_traced("ScriptEditor")),
+    "com.apple.AppleScriptUtility": (None, None, _oc_traced("ScriptEditor")),
+    "com.apple.ScriptEditor2": (None, None, _oc_traced("ScriptEditor")),
+    "System Information": (None, None, _oc_traced("SystemInformation")),
+    "com.apple.SystemProfiler": (None, None, _oc_traced("SystemInformation")),
+    "Terminal": (None, None, _oc_traced("Terminal")),
+    "org.pearos.Terminal": (None, None, _oc_traced("Terminal")),
+    "VoiceOver Utility": (None, None, _oc_traced("VoiceOverUtility")),
+    "com.apple.VoiceOverUtility": (None, None, _oc_traced("VoiceOverUtility")),
+    # CoreServices applications and helpers
+    "About This Mac": (None, None, _oc_traced("AboutThisMac")),
+    "com.apple.AboutThisMacLauncher": (None, None, _oc_traced("AboutThisMac")),
+    "Archive Utility": (None, None, _oc_traced("ArchiveUtility")),
+    "com.apple.archiveutility": (None, None, _oc_traced("ArchiveUtility")),
+    "DVD Player": (None, None, _oc_traced("DVDPlayer")),
+    "com.apple.DVDPlayer": (None, None, _oc_traced("DVDPlayer")),
+    "Desk View": (None, None, _oc_traced("DeskView")),
+    "com.apple.DeskCam": (None, None, _oc_traced("DeskView")),
+    "Directory Utility": (None, None, _oc_traced("DirectoryUtility")),
+    "com.apple.DirectoryUtility": (None, None, _oc_traced("DirectoryUtility")),
+    "Expansion Slot Utility": (None, None, _oc_traced("ExpansionSlotUtility")),
+    "com.apple.ExpansionSlotUtility": (None, None, _oc_traced("ExpansionSlotUtility")),
+    "Feedback Assistant": (None, None, _oc_traced("FeedbackAssistant")),
+    "com.apple.appleseed.FeedbackAssistant": (None, None, _oc_traced("FeedbackAssistant")),
+    "Folder Actions Setup": (None, None, _oc_traced("FolderActionsSetup")),
+    "com.apple.FolderActionsSetup": (None, None, _oc_traced("FolderActionsSetup")),
+    "Keychain Access": (None, None, _oc_traced("KeychainAccess")),
+    "com.apple.keychainaccess": (None, None, _oc_traced("KeychainAccess")),
+    "Ticket Viewer": (None, None, _oc_traced("TicketViewer")),
+    "com.apple.Ticket-Viewer": (None, None, _oc_traced("TicketViewer")),
+    "Wireless Diagnostics": (None, None, _oc_traced("WirelessDiagnostics")),
+    "iOS App Installer": (None, None, _oc_traced("IOSAppInstaller")),
+    "Automator Application Stub": (None, None, _oc_traced("AutomatorStub")),
+    "com.apple.Automator.Automator-Application-Stub": (None, None, _oc_traced("AutomatorStub")),
+    "Batteries": (None, None, _oc_traced("Batteries")),
+    "com.apple.Batteries": (None, None, _oc_traced("Batteries")),
+    "ControlCenter": (None, None, _oc_traced("ControlCenter")),
+    "Control Center": (None, None, _oc_traced("ControlCenter")),
+    "com.apple.controlcenter": (None, None, _oc_traced("ControlCenter")),
+    "Dock": (None, None, _oc_traced("Dock")),
+    "Erase Assistant": (None, None, _oc_traced("EraseAssistant")),
+    "com.apple.EraseAssistant": (None, None, _oc_traced("EraseAssistant")),
+    "Installer": (None, None, _oc_traced("Installer")),
+    "com.apple.installer": (None, None, _oc_traced("Installer")),
+    "Pro Display Calibrator": (None, None, _oc_traced("ProDisplayCalibrator")),
+    "Pear Display Calibrator": (None, None, _oc_traced("ProDisplayCalibrator")),
+    "Display Calibrator": (None, None, _oc_traced("ProDisplayCalibrator")),
+    "com.apple.displaycalibrator": (None, None, _oc_traced("ProDisplayCalibrator")),
+    "com.apple.ColorSyncCalibrator": (None, None, _oc_traced("ProDisplayCalibrator")),
+    "Setup Assistant": (None, None, _oc_traced("SetupAssistant")),
+    "com.apple.SetupAssistant": (None, None, _oc_traced("SetupAssistant")),
+    "Spotlight": (None, None, _oc_traced("Spotlight")),
+    "com.apple.Spotlight": (None, None, _oc_traced("Spotlight")),
+    "WidgetKit Simulator": (None, None, _oc_traced("WidgetKitSimulator")),
+    "com.apple.widgetkit.simulator": (None, None, _oc_traced("WidgetKitSimulator")),
 }
 
-# Bundles whose icon should always be regenerated (some ship a placeholder
-# or outdated icon; the vector recreations match the modern reference icons).
-FORCE_REGENERATE = {
-    "Finder.app", "Apps.app", "Phone.app", "Messages.app", "Mail.app",
-    "Maps.app", "Photos.app", "FakeTime.app", "Calendar.app", "Contacts.app",
-    "Reminders.app", "Notes.app", "TV.app", "Music.app", "Pames.app",
-    "Pear Store.app", "System Settings.app",
-}
+# Bundles whose icon should always be regenerated: the vector recreations are
+# the preferred system icon art.  Bundles without a vector spec keep whatever
+# artwork they shipped (and are reported when they have none).
+FORCE_REGENERATE = {}
 
 ELEMENTS = [("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic11", 32),
             ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256),
@@ -605,31 +764,37 @@ def main():
         roots = [Path(".")]
     missing = []
     made = 0
+    cache = {}
     for root in roots:
         for bundle in sorted(root.rglob("*.app")):
-            # Icons listed in FORCE_REGENERATE ship placeholders or outdated
-            # artwork; redraw them from our vector recreations.
-            if has_icon(bundle) and bundle.name not in FORCE_REGENERATE:
-                continue
             spec = None
             for key in bundle_keys(bundle):
                 if key in ICONS:
                     spec = ICONS[key]
                     break
+            # Recognised system apps always use our vector recreation: the
+            # upstream bundles' placeholder icns/icons are far below modern
+            # macOS 26 quality. Unknown apps keep their own icon if present.
             if spec is None:
+                if has_icon(bundle) and bundle.name not in FORCE_REGENERATE:
+                    continue
                 missing.append(str(bundle))
                 continue
             if check:
                 missing.append(str(bundle) + " (would generate)")
                 continue
             top, bottom, glyph = spec
-            png = render(top, bottom, glyph, size=1024)
+            cache_key = getattr(glyph, "_vector_name", None) or id(glyph)
+            if cache_key not in cache:
+                png = render(top, bottom, glyph, size=1024)
+                cache[cache_key] = (png, make_icns(png))
+            png, icns = cache[cache_key]
             res = bundle / "Contents" / "Resources"
             res.mkdir(parents=True, exist_ok=True)
             (res / "AppIcon.png").write_bytes(png)
-            (res / "AppIcon.icns").write_bytes(make_icns(png))
+            (res / "AppIcon.icns").write_bytes(icns)
             made += 1
-            print(f"icon: {bundle.name} -> AppIcon.icns/png")
+            print(f"icon: {bundle.name} -> AppIcon.icns/png ({cache_key})")
     if check and missing:
         for m in missing:
             print("no icon:", m)

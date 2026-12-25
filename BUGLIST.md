@@ -696,3 +696,68 @@
   toolbar hairline at y~111 and table header immediately below it at y~112
   (header text rows at y=116..127), matching the reference alignment with no
   gap. Recorded in PPM `/tmp/verify51-am.ppm`.
+
+- [x] - BUG-026: Activity Monitor has no visible scrollbar and the table cannot scroll
+- **Issue Details:** Activity Monitor asks for `hasVerticalScroller` and a top
+  content inset of 52 pt, but the table document view stayed at the clip view's
+  initial 540 pt height, so the row list was clipped and NSScrollView never
+  drew a scroller thumb. The first scroll-thumb implementation also painted
+  the thumb from the top of the scroll view over the unified toolbar.
+- **Fix (shared AppKit, `src/display/appkit_window_api.m`):**
+  1. Generalised NSScrollView's `contentInsets` scroll model: track the logical
+     scroll offset from the document top, apply the top inset below the chrome,
+     compute the document viewport from the actual document height, and add
+     `_openScrollBy:` for wheel/trackpad scrolling of any scroll view
+     (`OpenBackend` already routes `WS_EV_SCROLL` to that selector).
+  2. Scrollbar thumb metrics now use the content track height
+     (`clipHeight - contentInsetTop`) and clamp the thumb inside that track, so
+     it never paints over the toolbar.
+  3. Added `patches/appkit/0065-scrollable-table-document-height.patch`:
+     `NSTableView -reloadData` sizes the document view to
+     `(rows + 1) * rowHeight` (header + rows, at least the clip height), so
+     the scroll view knows the content is taller than the viewport.
+- **Verification:** Fresh 1280x720 ISO (`/tmp/verify56-am.ppm`): Activity
+  Monitor's table shows a slim scrollbar thumb at x=1110..1114 starting at
+  y=114, below the toolbar hairline (window top y=60, chrome bottom y=112),
+  and ending at y=506; the thumb no longer overlaps the toolbar.
+
+- [x] - BUG-027: Dock reloads/redecodes every icon whenever an app launches or quits
+- **Issue Details:** DockController rebuilds the whole layer tree whenever the
+  running-app signature changes. `DockBuildLayers` then called ImageIO for all
+  19 tiles synchronously, so every launch/quit re-decoded and area-filtered
+  every 1024 px AppIcon again (17 cached icons took ~13 s at boot and again on
+  launch under TCG) and committed/flushed each tile in its own
+  `CATransaction` (~19 compositor round trips; the second reload took ~50 s
+  while Activity Monitor was drawing).
+- **Fix:** Added `patches/pearOS-apps/0066-dock-cache-decoded-icons.patch`:
+  `DockIcons.m` caches the 47 px decoded `CGImage` per `(bundle/UTI, pixel
+  side)` for the lifetime of the Dock, so only newly running apps are decoded.
+  Added `patches/pearOS-apps/0067-dock-batch-icon-applies.patch`:
+  `DockQueueIconApply` applies local icon completions directly while the layer
+  tree is being built and coalesces any asynchronous completions into one
+  `CATransaction` flush, instead of committing and flushing per tile.
+- **Verification:** Fresh ISO log: on launching Activity Monitor, all 17
+  cached tiles returned `47x47` within ~70 ms (00:01:50.567..50.676), only the
+  new Activity Monitor icon decoded (00:01:51.525, ~0.85 s), and all 19 tile
+  updates applied together by 00:01:51.533 (~2 s after window creation vs
+  ~50 s before); the Activity Monitor and Trash icons are now visible in the
+  Dock instead of staying as placeholder squares.
+
+- [x] - BUG-028: Missing/inconsistent system app icons; expand vector icon set to all system apps
+- **Issue Details:** Only 17 Dock apps had replaced icons; Activity Monitor
+  shipped a 16 px `AppIcon.icns` with no PNG (Dock showed a blank placeholder
+  tile), and most other system/utility/CoreServices apps had tiny placeholder
+  icons or no artwork.
+- **Fix:** Extended `scripts/trace-app-icons.py` to trace 89 macOS 26 system
+  icons (dock apps, macOS apps, Utilities, CoreServices applications/helpers)
+  into `scripts/lib/app-icon-vectors.json` (12.5 MB of cubic-Bezier geometry +
+  gradients; no reference rasters committed). Updated
+  `scripts/build-app-icons.py` with name/display-name/bundle-ID aliases for
+  all staged apps, regenerating every recognised system bundle and caching
+  rendered PNG/ICNS per icon key. Added a falback in the tracer for Potrace's
+  degenerate-contour `ValueError` (Console). Generated a review contact sheet
+  at `/tmp/opencode/icon-sheet-all.png` (89 icons).
+- **Verification:** Full stage generated 89 icons
+  (`build-app-icons: generated 89`), fresh 1280x720 ISO boots with all Dock
+  icons visible, Activity Monitor's pulse icon in the running-app slot and
+  the Trash icon intact (`/tmp/verify56-am.ppm`, `/tmp/verify56-desktop.ppm`).

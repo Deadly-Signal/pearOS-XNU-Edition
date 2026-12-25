@@ -251,7 +251,8 @@ for appearance_patch in \
     0061-paragraph-style-in-draw-with-rect \
     0062-unified-title-subtitle-stacking \
     0063-light-theme-table-drawing \
-    0064-fullsize-content-no-extra-titlebar; do
+    0064-fullsize-content-no-extra-titlebar \
+    0065-scrollable-table-document-height; do
     if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
         patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
             < "$ROOT/patches/appkit/$appearance_patch.patch"

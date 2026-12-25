@@ -158,6 +158,12 @@ compile_dock() {
     # software composite of the Dock rescale a megapixel image in emulation.
     patch --silent --forward --fuzz=0 -p1 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0065-dock-decode-icons-at-tile-size.patch"
+    # Reuse decoded thumbnails across Dock layer rebuilds on app launch/quit.
+    patch --silent --forward --fuzz=0 -p1 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0066-dock-cache-decoded-icons.patch"
+    # Coalesce all tile icon commits into a single compositor flush per batch.
+    patch --silent --forward --fuzz=0 -p1 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0067-dock-batch-icon-applies.patch"
     patch --silent --forward -p1 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0005-dock-use-staged-pearos-wallpaper.patch"
     patch --silent --forward -p1 -d "$work" \

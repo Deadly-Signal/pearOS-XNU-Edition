@@ -1,0 +1,74 @@
+--- a/DockIcons.m
++++ b/DockIcons.m
+@@ -97,17 +97,50 @@
+ 	return best;
+ }
+ 
++/* Decoded thumbnails are immutable per (artwork path/UTI, pixel side). Keep
++ * them for the lifetime of the Dock so rebuilding the layer tree when an app
++ * launches or quits reuses the already-downscaled images instead of decoding
++ * and area-filtering every bundle again (a full reload used to take seconds
++ * under emulation and left tiles blank while it ran). */
++static NSMutableDictionary *gIconCache;
++static NSObject *gIconCacheLock;
++static void cacheInit(void)
++{
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{
++		gIconCache = [NSMutableDictionary dictionary];
++		gIconCacheLock = [NSObject new];
++	});
++}
++static CGImageRef copyCachedImage(NSString *key, CGImageRef (^create)(void))
++{
++	cacheInit();
++	@synchronized (gIconCacheLock) {
++		id cached = gIconCache[key];
++		if (cached) return CGImageRetain((__bridge CGImageRef)cached);
++	}
++	CGImageRef image = create();
++	if (!image) return NULL;
++	@synchronized (gIconCacheLock) {
++		gIconCache[key] = (__bridge id)image;
++	}
++	return image;	/* +1 retained for the caller, the cache holds another reference */
++}
++
+ static CGImageRef copyBundleArtwork(NSString *bundle, CGFloat points, CGFloat scale)
+ {
+ 	if (!bundle.length) return NULL;
+ 	size_t side = iconPixelSide(points, scale);
+-	CGImageRef png = copyPNG([bundle stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"], side);
+-	if (png) return png;
+-	NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile: [bundle stringByAppendingPathComponent: @"Contents/Info.plist"]];
+-	NSString *name = info[@"CFBundleIconFile"];
+-	if (!name.length) return NULL;
+-	if (!name.pathExtension.length) name = [name stringByAppendingPathExtension: @"icns"];
+-	return copyIcns([bundle stringByAppendingPathComponent: [@"Contents/Resources" stringByAppendingPathComponent: name]], side);
++	NSString *cacheKey = [NSString stringWithFormat: @"bundle|%@|%zu", bundle, side];
++	return copyCachedImage(cacheKey, ^CGImageRef {
++		CGImageRef png = copyPNG([bundle stringByAppendingPathComponent: @"Contents/Resources/AppIcon.png"], side);
++		if (png) return png;
++		NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile: [bundle stringByAppendingPathComponent: @"Contents/Info.plist"]];
++		NSString *name = info[@"CFBundleIconFile"];
++		if (!name.length) return NULL;
++		if (!name.pathExtension.length) name = [name stringByAppendingPathExtension: @"icns"];
++		return copyIcns([bundle stringByAppendingPathComponent: [@"Contents/Resources" stringByAppendingPathComponent: name]], side);
++	});
+ }
+ 
+ /* Prefer the artwork shipped with these apps to an unavailable agent's
+@@ -122,7 +155,12 @@
+ static CGImageRef copyLocalTypeIcon(NSString *uti, CGFloat points, CGFloat scale)
+ {
+ 	NSString *name = localTypeIconName(uti);
+-	return name ? copyPNG([[NSBundle mainBundle] pathForResource: name ofType: @"png"], iconPixelSide(points, scale)) : NULL;
++	if (!name) return NULL;
++	size_t side = iconPixelSide(points, scale);
++	NSString *cacheKey = [NSString stringWithFormat: @"type|%@|%zu", uti, side];
++	return copyCachedImage(cacheKey, ^CGImageRef {
++		return copyPNG([[NSBundle mainBundle] pathForResource: name ofType: @"png"], side);
++	});
+ }
+ 
+ CGImageRef DockCopyBundleIcon(NSString *path, CGFloat points, CGFloat scale)
