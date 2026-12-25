@@ -673,3 +673,26 @@
   the original palette. Verified on a fresh 1280x720 ISO: Activity Monitor's
   table shows white/light-grey alternating rows, dark text and a light header
   matching the reference, with the stacked title/subtitle from 0062 intact.
+
+- [x] - BUG-025: Activity Monitor table sits 26 pt below the unified toolbar
+- **Issue Details:** After the light-theme table fix, Activity Monitor's table
+  header still started ~26 px below the toolbar hairline, leaving a visible
+  blank white band. Reference has the table directly under the toolbar.
+- **Root cause:** `OpenBackend.m` added the 32 pt `OPEN_TITLEBAR` strip to
+  every titled window's WindowServer bitmap, including
+  `NSWindowStyleMaskFullSizeContentView` windows. Activity Monitor requested a
+  960x640 full-size content rect, but its WindowServer bitmap became 666 pt
+  tall while its root view stayed at the requested 640 pt layout, leaving
+  666 - 640 = 26 pt of unoccupied space at the top. (The 26 also matched
+  PureDarwin's in-window menu strip constant, but the actual offset came from
+  the extra titlebar band.)
+- **Fix:** Added `patches/appkit/0064-fullsize-content-no-extra-titlebar.patch`:
+  `OpenWinOf` now keeps `o->tb` for chrome/event handling but uses
+  `frameTB = 0` when `NSWindowStyleMaskFullSizeContentView` is set, so the
+  WindowServer bitmap height equals the requested content rect. Guarded the
+  glass path against unified toolbars and let unified chrome draw when
+  `o->tb == 0`.
+- **Verification:** Fresh 1280x720 ISO: Activity Monitor window top at y=60,
+  toolbar hairline at y~111 and table header immediately below it at y~112
+  (header text rows at y=116..127), matching the reference alignment with no
+  gap. Recorded in PPM `/tmp/verify51-am.ppm`.

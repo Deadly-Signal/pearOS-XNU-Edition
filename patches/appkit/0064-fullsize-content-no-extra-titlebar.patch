@@ -1,0 +1,72 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -81,8 +81,17 @@
+         fprintf(stderr, "pearos trace: OpenWinOf connected screen=%dx%d\n",
+             sScreenW, sScreenH);
+     CGRect f = [w _openFrame];
+-    int tb = (([w styleMask] & 1) ? OPEN_TITLEBAR : 0);
+-    int top = sScreenH - (int)(f.origin.y + f.size.height) - tb;
++    NSUInteger styleMask = [w styleMask];
++    int tb = ((styleMask & 1) ? OPEN_TITLEBAR : 0);
++    /* NSWindowStyleMaskFullSizeContentView: the requested content rect already
++     * spans the whole window including the titlebar, so the WindowServer
++     * bitmap must not add the 32 pt titlebar strip on top of it. Adding it
++     * expanded the window past the app's root view height (e.g. Activity
++     * Monitor's 640 pt root in a 666 pt window left a 26 px gap between the
++     * toolbar and the table). o->tb still describes the chrome strip for
++     * drawing and event handling. */
++    int frameTB = (styleMask & (1u << 15)) != 0 ? 0 : tb;
++    int top = sScreenH - (int)(f.origin.y + f.size.height) - frameTB;
+     /*
+      * Clamp only titled app windows. Borderless menu and popup windows use
+      * intentional off-screen/source geometry for the WindowServer menu-bar
+@@ -92,24 +101,24 @@
+         CGFloat screenW = OpenScreenWidth();
+         CGFloat screenH = OpenScreenHeight();
+         f.size.width = MIN(f.size.width, MAX(1, screenW - 24));
+-        f.size.height = MIN(f.size.height, MAX(1, screenH - 54 - tb));
++        f.size.height = MIN(f.size.height, MAX(1, screenH - 54 - frameTB));
+         f.origin.x = MIN(MAX(f.origin.x, 12), MAX(12, screenW - f.size.width - 12));
+-        top = (int)(screenH - (f.origin.y + f.size.height) - tb);
+-        int maxTop = MAX(30, (int)screenH - (int)f.size.height - tb);
++        top = (int)(screenH - (f.origin.y + f.size.height) - frameTB);
++        int maxTop = MAX(30, (int)screenH - (int)f.size.height - frameTB);
+         if (top < 30 || top > maxTop)
+             top = MIN(MAX(60 + (int)([[sWindows keyEnumerator] allObjects].count % 8) * 24, 30), maxTop);
+-        f.origin.y = screenH - top - f.size.height - tb;
++        f.origin.y = screenH - top - f.size.height - frameTB;
+         ((void (*)(id, SEL, CGRect))objc_msgSend)(w, sel_registerName("_openSetFrame:"), f);
+         [[w contentView] setFrame:CGRectMake(0, 0, f.size.width, f.size.height)];
+     }
+     o = [OpenWin new]; o->pressed = -1;
+     o->tb = tb;
+-    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: create window frame=%d,%d %dx%d\n", (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb);
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: create window frame=%d,%d %dx%d\n", (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + frameTB);
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: WindowServer create begin frame=%d,%d %dx%d\n",
+-            (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb);
++            (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + frameTB);
+     NSLog(@"open: win_create frame=%.0f,%.0f %.0fx%.0f top=%d tb=%d level=%d", f.origin.x, f.origin.y, f.size.width, f.size.height, top, tb, (int)[w level]);
+-    if (ws_win_create(c, (ws_rect){ (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + tb }, (int)[w level], &o->win)) { NSLog(@"open: cannot create the window"); return nil; }
++    if (ws_win_create(c, (ws_rect){ (int)f.origin.x, top, (int)f.size.width, (int)f.size.height + frameTB }, (int)[w level], &o->win)) { NSLog(@"open: cannot create the window"); return nil; }
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: created window id=%u pixels=%p\n", o->win.id, (void *)o->win.px);
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: WindowServer create complete id=%u pixels=%p\n",
+@@ -268,7 +277,7 @@
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window clear complete\n");
+     BOOL slotGlass = o->glassSlots != 0;
+-    BOOL glass = !slotGlass && !o->tb && [[w contentView] respondsToSelector:@selector(_openGlass)];
++    BOOL glass = !slotGlass && !o->tb && !unifiedToolbar && [[w contentView] respondsToSelector:@selector(_openGlass)];
+     if (glass) { if (!o->glassSet) { ws_win_glass(sConn, &o->win, (ws_rect){ 0, 0, o->win.px->w, o->win.px->h }, 12, 5); o->glassSet = YES; } }
+     else if (!slotGlass) {
+         /* Appearance-aware window background: an explicitly set color wins
+@@ -311,7 +320,7 @@
+     }
+     NSView *cv = [w contentView];
+     if (cv) { @try { OpenDrawView(cv, o->cg); } @catch (NSException *ex) { fprintf(stderr, "open: exception while drawing: %s: %s\n", [[ex name] UTF8String], [[ex reason] UTF8String]); } }
+-    if (o->tb) {
++    if (o->tb || unifiedToolbar) {
+         NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:o->cg flipped:NO];
+         NSGraphicsContext *old = [NSGraphicsContext currentContext]; [NSGraphicsContext setCurrentContext:gc];
+         NSUInteger sm = [w styleMask];
