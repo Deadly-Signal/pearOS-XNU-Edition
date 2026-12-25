@@ -1,0 +1,88 @@
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -24,6 +24,7 @@
+ extern void OpenDrawProgress(CGContextRef cg, CGRect b, double f);
+ extern void OpenDrawPopUp(CGContextRef cg, CGRect frame, NSString *title, BOOL enabled);
+ extern NSInteger OpenPopupMenu(NSView *anchor, NSArray *titles, NSInteger sel);
++extern BOOL PearThemeIsDark(void);
+ #import "NSApplication.h"
+ @protocol OpenTableDS <NSObject>
+ @optional
+@@ -35,12 +36,16 @@
+ #define STORE(obj, key) objc_getAssociatedObject(obj, &key)
+ #define PUT(obj, key, val) objc_setAssociatedObject(obj, &key, val, OBJC_ASSOCIATION_RETAIN)
+ static CGContextRef CG(void) { return [[NSGraphicsContext currentContext] CGContext]; }
+-static void Text(NSString *t, CGPoint p, CGFloat size, CGFloat alpha)
++static void TextInk(NSString *t, CGPoint p, CGFloat size, CGFloat alpha, BOOL whiteInk)
+ {
+-    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1 alpha:alpha] };
++    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:(whiteInk ? 1 : 0) alpha:alpha] };
+     CGSize ts = [t sizeWithAttributes:at];
+     [t drawAtPoint:CGPointMake(p.x, p.y - ts.height / 2) withAttributes:at];
+ }
++static void Text(NSString *t, CGPoint p, CGFloat size, CGFloat alpha)
++{
++    TextInk(t, p, size, alpha, PearThemeIsDark());
++}
+ static void Round(CGContextRef cg, CGRect r, CGFloat rad) { CGPathRef p = CGPathCreateWithRoundedRect(r, rad, rad, NULL); CGContextAddPath(cg, p); CGPathRelease(p); }
+ 
+ /* ---- slider: 4 pt track, accent up to the knob, white knob 18 pt ---- */
+@@ -153,13 +158,24 @@
+     id<OpenTableDS> ds = [self dataSource]; CGRect b = [self bounds]; CGFloat rh = [self _openRowHeight];
+     NSInteger n = [ds respondsToSelector:@selector(numberOfRowsInTableView:)] ? [ds numberOfRowsInTableView:self] : 0;
+     [self _openDrawHeaderInContext:cg bounds:b rowHeight:rh];
++    BOOL dark = PearThemeIsDark();
+     /* Avoid constructing view-based cells outside the invalidated rows. */
+     for (NSInteger r = 0; r < n; r++) {
+         CGFloat y = b.size.height - (r + 2) * rh;
+         if (y + rh <= CGRectGetMinY(dirty)) break;
+         if (y >= CGRectGetMaxY(dirty)) continue;
+         if (y + rh <= CGRectGetMinY(b)) break;
+-        CGContextSetRGBFillColor(cg, r == [self selectedRow] ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), r == [self selectedRow] ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);
++        BOOL selected = r == [self selectedRow];
++        if (dark)
++            CGContextSetRGBFillColor(cg, selected ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0),
++                selected ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0),
++                selected ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);
++        else if (selected)
++            CGContextSetRGBFillColor(cg, 0, 122 / 255.0, 1, 1);
++        else {
++            CGFloat v = (r & 1) ? 245 / 255.0 : 1.0;
++            CGContextSetRGBFillColor(cg, v, v, v, 1);
++        }
+         CGContextFillRect(cg, CGRectMake(0, y, b.size.width, rh));
+         CGFloat x = 6;
+         for (NSTableColumn *c in [self tableColumns]) {
+@@ -173,7 +189,7 @@
+                         fromRect:NSZeroRect operation:2 fraction:1];
+                 x += side + 8;
+             }
+-            if (value.length) Text(value, CGPointMake(x, y + rh / 2), 13, 0.85);
++            if (value.length) TextInk(value, CGPointMake(x, y + rh / 2), 13, 0.85, dark || selected);
+             x += [c width];
+         }
+     }
+@@ -271,12 +287,21 @@
+ - (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight
+ {
+     CGFloat y = bounds.size.height - rowHeight;
+-    CGContextSetRGBFillColor(cg, 32 / 255.0, 33 / 255.0, 35 / 255.0, 1);
++    BOOL dark = PearThemeIsDark();
++    if (dark)
++        CGContextSetRGBFillColor(cg, 32 / 255.0, 33 / 255.0, 35 / 255.0, 1);
++    else
++        CGContextSetRGBFillColor(cg, 250 / 255.0, 250 / 255.0, 250 / 255.0, 1);
+     CGContextFillRect(cg, CGRectMake(0, y, bounds.size.width, rowHeight));
++    if (!dark) {
++        /* hairline under the light header, as in the reference table */
++        CGContextSetRGBFillColor(cg, 224 / 255.0, 224 / 255.0, 224 / 255.0, 1);
++        CGContextFillRect(cg, CGRectMake(0, y - 1, bounds.size.width, 1));
++    }
+     CGFloat x = 6;
+     for (NSTableColumn *column in [self tableColumns]) {
+         if (column.title.length)
+-            Text(column.title, CGPointMake(x, y + rowHeight / 2), 11, 0.8);
++            TextInk(column.title, CGPointMake(x, y + rowHeight / 2), 11, dark ? 0.8 : 0.78, dark);
+         x += column.width;
+     }
+ }

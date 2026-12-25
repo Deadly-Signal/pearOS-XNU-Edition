@@ -663,3 +663,13 @@
   rows at y=68..79 and subtitle ink rows at y=85..91 below the window top
   (y=54), i.e. title above subtitle with a clear gap, and the zoomed PPM crop
   matches the pearOS reference layout.
+- **Light-theme table follow-up (0063):** Activity Monitor's table still drew
+  hard-coded dark row bands (30/38/63 grey), a dark 32/33/35 header and white
+  text even after the light chrome shipped. Added
+  `patches/appkit/0063-light-theme-table-drawing.patch` to make
+  `OpenControls.m` table drawing appearance-aware: in light appearance rows
+  alternate white and 245-grey, selection is accent blue with white text,
+  header is 250-grey with a 224 hairline and dark text; dark appearance keeps
+  the original palette. Verified on a fresh 1280x720 ISO: Activity Monitor's
+  table shows white/light-grey alternating rows, dark text and a light header
+  matching the reference, with the stacked title/subtitle from 0062 intact.
