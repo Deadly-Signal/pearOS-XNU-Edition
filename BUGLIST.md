@@ -624,3 +624,20 @@
   `WindowServer: PearFramebuffer 1280x720, stride 5120` and
   `WindowServer: 1280x720, backend kms`; the 1280x720 PPM capture shows the
   full desktop, wallpaper, menu bar and Dock correctly laid out.
+
+- [x] - BUG-023: Finder's pearOS folder icon is upside-down
+- **Issue Details:** In Finder's Applications icon grid (Applications -> pearOS),
+  the generated blue folder icon for the `pearOS` directory drew with its tab
+  at the bottom-left, i.e. vertically flipped. The Terminal.app bundle icon was
+  upright after the respectFlipped fix.
+- **Root cause:** `PearCreateFolderIcon()` in `src/display/appkit_window_api.m`
+  created an unflipped CGBitmapContext (y up) but called
+  `PearDrawFolderIcon(..., flipped: YES)`. `PearDrawFolderIcon` maps unit y=0
+  to the top only when `flipped` matches the context's y direction; with the
+  wrong flag the front panel and tab were inverted.
+- **Fix:** Pass `flipped: NO` for the bitmap context in
+  `PearCreateFolderIcon()`, so the folder is drawn top-side-up in its CGImage.
+- **Verification:** Rebuilt AppKit and a fresh ISO; Finder's Applications view
+  shows the upright blue folder icon (tab at top-left) and the upright
+  Terminal.app icon. Progressive Finder redraw of the ~60-entry pearOS folder
+  remains slow under TCG emulation, but the folder opens and lists entries.

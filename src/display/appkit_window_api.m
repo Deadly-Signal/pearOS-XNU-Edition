@@ -1786,7 +1786,10 @@ NSImage *PearCreateFolderIcon(CGFloat pointSize)
         space, kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(space);
     if (!bitmap) return nil;
-    PearDrawFolderIcon(bitmap, CGRectMake(0, 0, pixels, pixels), YES, 1);
+    /* CGContextDrawImage expects the image in the context's own coordinate
+     * system: the bitmap context is unflipped (y up), so pass flipped:NO or the
+     * folder comes out upside-down (tab at the bottom) in Finder's icon grid. */
+    PearDrawFolderIcon(bitmap, CGRectMake(0, 0, pixels, pixels), NO, 1);
     CGImageRef cgImage = CGBitmapContextCreateImage(bitmap);
     CGContextRelease(bitmap);
     if (!cgImage) return nil;
