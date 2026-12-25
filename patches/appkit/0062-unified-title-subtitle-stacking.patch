@@ -1,0 +1,91 @@
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -239,28 +239,41 @@
+     }
+ }
+ 
+-/* Draw only the window title at its title-bar place (unified toolbars paint
+- * the chrome row themselves; the backend still owns the title text).  x is the
++/* Draw the unified window title (and its optional subtitle) at its title-bar
++ * place.  Unified toolbars paint the chrome row themselves; the backend owns
++ * both lines so they share one vertical layout and never overlap.  x is the
+  * leading edge of the title block: 82 pt for a plain unified window, or just
+  * after the leading navigational toolbar group (Finder's Back/Forward) when
+  * those items precede the title. */
+-void OpenDrawTitleText(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, CGFloat x)
++void OpenDrawTitleText(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, NSString *subtitle, BOOL key, CGFloat x)
+ {
+     (void)W;
+-    if (![title length]) return;
++    if (![title length] && ![subtitle length]) return;
+     BOOL dark = PearThemeIsDark();
+     NSColor *tc = dark ? [NSColor colorWithCalibratedWhite:(key ? 160 : 110) / 255.0 alpha:1]
+                        : [NSColor colorWithCalibratedWhite:0 alpha:(key ? 0.85 : 0.40)];
+     NSDictionary *at = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:13], NSForegroundColorAttributeName: tc };
+-    CGSize ts = [title sizeWithAttributes:at];
+-    /* Centre the title in the 52 pt unified chrome row (the reference sits
+-     * the title about 21 pt below the window top, level with the traffic
+-     * lights), not at the top edge of the old 32 pt title strip. */
+-    /* The unified chrome row is 52 pt tall: ink sits centred at 26 pt from the
+-     * window top, the same centre line as the toolbar glyphs. */
+-    CGFloat inkBaseline = H - OPEN_TB + (16 - ts.height) / 2;
+-    if ([title length]) inkBaseline = H - 52.0 + (52.0 - ts.height) / 2.0;
+-    [title drawAtPoint:CGPointMake(x, inkBaseline) withAttributes:at];
++    CGSize ts = [title length] ? [title sizeWithAttributes:at] : CGSizeZero;
++    /* The unified chrome row is 52 pt tall and sits at the top of the window. */
++    CGFloat rowBottom = H - 52.0;
++    if ([subtitle length]) {
++        NSColor *sc = dark ? [NSColor colorWithCalibratedWhite:1 alpha:0.52]
++                           : [NSColor colorWithCalibratedWhite:0 alpha:0.52];
++        NSDictionary *sat = @{ NSFontAttributeName: [NSFont systemFontOfSize:11], NSForegroundColorAttributeName: sc };
++        CGSize ss = [subtitle sizeWithAttributes:sat];
++        /* Centre the two-line title block in the 52 pt chrome row, with the
++         * bold title above the smaller secondary subtitle (matching macOS). */
++        CGFloat gap = 1.0;
++        CGFloat blockHeight = ts.height + gap + ss.height;
++        CGFloat blockTop = rowBottom + (52.0 + blockHeight) / 2.0;
++        if ([title length])
++            [title drawAtPoint:CGPointMake(x, blockTop - ts.height) withAttributes:at];
++        [subtitle drawAtPoint:CGPointMake(x, blockTop - ts.height - gap - ss.height) withAttributes:sat];
++    } else if ([title length]) {
++        /* A title without a subtitle is centred on the same mid-line as the
++         * traffic lights and toolbar glyphs. */
++        [title drawAtPoint:CGPointMake(x, rowBottom + (52.0 - ts.height) / 2.0) withAttributes:at];
++    }
+ }
+ 
+ /* ---- the controls, ported from WsdMacTheme.m: dark uses the original window colour 30 and white ink; light uses a 255 window base and black ink ---- */
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -200,7 +200,7 @@
+ }
+ extern void OpenDrawTitleBar(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom);
+ extern void OpenDrawUnifiedTitleLights(CGContextRef cg, CGFloat H, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom);
+-extern void OpenDrawTitleText(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, BOOL key, CGFloat x);
++extern void OpenDrawTitleText(CGContextRef cg, CGFloat W, CGFloat H, NSString *title, NSString *subtitle, BOOL key, CGFloat x);
+ extern CGFloat PearToolbarTitleOriginX(NSWindow *window);
+ /* Window chrome geometry shared with appkit_toolbar_compat.m / appkit_window_chrome.m:
+  * a unified toolbar (toolbarStyle unified/unifiedCompact or FullSizeContentView)
+@@ -317,13 +317,19 @@
+         NSUInteger sm = [w styleMask];
+         if (unifiedToolbar) {
+             /* The toolbar host paints the unified chrome row (items and
+-             * subtitle); draw the traffic-light group clipped on top, then
+-             * the window title itself (single owner: this backend). */
++             * background); draw the traffic-light group clipped on top, then
++             * the window title and subtitle together (single owner: this
++             * backend). */
+             CGContextSaveGState(o->cg);
+             CGContextClipToRect(o->cg, CGRectMake(0, o->win.px->h - 52, 78, 52));
+             OpenDrawUnifiedTitleLights(o->cg, o->win.px->h, sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);
+             CGContextRestoreGState(o->cg);
+-            OpenDrawTitleText(o->cg, o->win.px->w, o->win.px->h, [w title], sKeyWindow == w,
++            NSString *subtitle = @"";
++            if ([w respondsToSelector:@selector(subtitle)]) {
++                id rawSubtitle = ((id (*)(id, SEL))objc_msgSend)(w, @selector(subtitle));
++                if ([rawSubtitle isKindOfClass:[NSString class]]) subtitle = rawSubtitle;
++            }
++            OpenDrawTitleText(o->cg, o->win.px->w, o->win.px->h, [w title], subtitle, sKeyWindow == w,
+                               PearToolbarTitleOriginX ? PearToolbarTitleOriginX(w) : 82.0);
+         } else {
+             OpenDrawTitleBar(o->cg, o->win.px->w, o->win.px->h, [w title], sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);

@@ -641,3 +641,25 @@
   shows the upright blue folder icon (tab at top-left) and the upright
   Terminal.app icon. Progressive Finder redraw of the ~60-entry pearOS folder
   remains slow under TCG emulation, but the folder opens and lists entries.
+
+- [x] - BUG-024: Activity Monitor's title and subtitle overlap in the unified toolbar
+- **Issue Details:** In Activity Monitor's unified 52 pt chrome row, the bold
+  title "Activity Monitor" and its subtitle "My Processes" were drawn on top
+  of each other. The same overlap affected other apps using `NSWindow.subtitle`
+  (Console, Contacts, Photos, Preview ...).
+- **Root cause:** The backend's `OpenDrawTitleText` in `OpenTheme.m` always
+  vertically centred the title alone in the chrome row, while the toolbar host
+  view (`src/display/appkit_toolbar_compat.m`) drew the subtitle at its own
+  hard-coded position (`b.size.height - 9 - titleHeight - subtitleHeight - 1`).
+  The two computed rows overlapped inside the 52 pt row.
+- **Fix:** Unified title and subtitle ownership in the backend.
+  `OpenDrawTitleText` now takes the subtitle and stacks title + 1 pt gap +
+  subtitle as one block vertically centred in the 52 pt row; `OpenBackend`
+  passes `[w subtitle]` through. The toolbar host no longer draws the subtitle
+  (it still reserves the block width when positioning toolbar items). Added
+  `patches/appkit/0062-unified-title-subtitle-stacking.patch` and wired it into
+  `scripts/build-desktop-frameworks.sh`.
+- **Verification:** Fresh ISO boot at 1280x720: Activity Monitor's title ink
+  rows at y=68..79 and subtitle ink rows at y=85..91 below the window top
+  (y=54), i.e. title above subtitle with a clear gap, and the zoomed PPM crop
+  matches the pearOS reference layout.

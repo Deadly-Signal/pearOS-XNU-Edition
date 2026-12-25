@@ -248,7 +248,8 @@ for appearance_patch in \
     0058-clipview-mirrors-document-flip \
     0059-draw-clip-active-for-subviews \
     0060-content-layout-rect-chrome \
-    0061-paragraph-style-in-draw-with-rect; do
+    0061-paragraph-style-in-draw-with-rect \
+    0062-unified-title-subtitle-stacking; do
     if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
         patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
             < "$ROOT/patches/appkit/$appearance_patch.patch"

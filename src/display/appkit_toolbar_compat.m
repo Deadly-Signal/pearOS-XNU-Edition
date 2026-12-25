@@ -1183,46 +1183,19 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     }
 
     if (!_pearUnified || !_pearWindow) return;
-    /* Unified chrome: title and subtitle sit in the top 32 pt row, left of the
-     * toolbar items (x = 82 clears the traffic-light group); the item row
-     * occupies the lower 44 pt. */
+    /* Unified chrome: the backend owns both the title and the optional
+     * subtitle (OpenDrawTitleText) so the two lines are laid out as one
+     * vertically centred block; the host must not draw the subtitle here or
+     * it overlaps the centred title. */
     NSString *title = @"";
     id rawTitle = PearToolbarValue(_pearWindow, @selector(title));
     if ([rawTitle isKindOfClass:[NSString class]]) title = rawTitle;
-    NSString *subtitle = @"";
-    id rawSubtitle = PearToolbarValue(_pearWindow, @selector(subtitle));
-    if ([rawSubtitle isKindOfClass:[NSString class]]) subtitle = rawSubtitle;
 
     /* titleVisibility is an NSInteger enum (1 == hidden), not an object. */
     SEL titleVisSel = @selector(titleVisibility);
     BOOL titleHidden = [_pearWindow respondsToSelector:titleVisSel] &&
         ((NSInteger (*)(id, SEL))objc_msgSend)(_pearWindow, titleVisSel) == 1;
     if (titleHidden || !title.length) return;
-
-    /* Unified row: title/subtitle sit near the top of the 52 pt chrome row
-     * (traffic lights are centred at the same height by OpenBackend), the
-     * toolbar items are centred vertically in the row. */
-    /* The backend owns the window title text (OpenDrawTitleText); the host
-     * only draws the subtitle below it, at the same block position the
-     * title occupies (titleTop is its baseline in host coordinates).  The
-     * title width still reserves the leading margin in layout. */
-    CGFloat inkWhite = dark ? 0.63 : 0.85;
-    (void)inkWhite;
-    NSColor *subColor = [NSColor colorWithCalibratedWhite:(dark ? 1 : 0) alpha:(dark ? 0.52 : 0.52)];
-    NSFont *titleFont = [NSFont boldSystemFontOfSize:13];
-    NSFont *subFont = [NSFont systemFontOfSize:11];
-    NSDictionary *titleAttrs = @{ NSFontAttributeName: titleFont,
-                                  NSForegroundColorAttributeName: subColor };
-    CGSize ts = [title sizeWithAttributes:titleAttrs];
-    if (subtitle.length) {
-        NSDictionary *subAttrs = @{ NSFontAttributeName: subFont,
-                                    NSForegroundColorAttributeName: subColor };
-        CGSize ss = [subtitle sizeWithAttributes:subAttrs];
-        CGFloat titleTop = MAX(0.0, b.size.height - 9.0 - ts.height);
-        CGFloat subTop = titleTop - ss.height - 1.0;
-        [subtitle drawAtPoint:CGPointMake(PearToolbarTitleOriginX(_pearWindow), subTop)
-               withAttributes:subAttrs];
-    }
 }
 
 - (void)activateToolbarItem:(id)sender
