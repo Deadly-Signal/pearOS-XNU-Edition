@@ -1,0 +1,15 @@
+--- a/decompiled/src/NSSplitViewController.m
++++ b/decompiled/src/NSSplitViewController.m
+@@ -84,10 +84,10 @@
+         /* Paint the material's soft drop shadow separately so the gradient
+          * remains clean and the rounded silhouette gets one continuous edge. */
+         CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+-        CGColorRef shadow = CGColorCreateGenericRGB(0, 0, 0, 0.05);
++        CGColorRef shadow = CGColorCreateGenericRGB(0, 0, 0, 0.085);
+         if (cg && shadow) {
+             CGContextSaveGState(cg);
+-            CGContextSetShadowWithColor(cg, CGSizeMake(2.0, -2.0), 18.0, shadow);
++            CGContextSetShadowWithColor(cg, CGSizeMake(1.5, -1.5), 16.0, shadow);
+         }
+         if (dark) {
+             [[NSColor colorWithCalibratedRed:44 / 255.0 green:47 / 255.0 blue:52 / 255.0 alpha:0.72] setFill];

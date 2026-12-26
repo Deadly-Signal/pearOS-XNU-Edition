@@ -1,0 +1,19 @@
+--- a/decompiled/src/NSSplitViewController.m
++++ b/decompiled/src/NSSplitViewController.m
+@@ -308,12 +308,14 @@
+                 paneWidth = MIN(paneWidth, item.maximumThickness);
+             paneWidth *= sidebarScale;
+         }
+-        /* Panes span the full height; the inset material is drawn separately
+-         * beneath them and the scroll view accounts for toolbar chrome. */
++        /* The material is an 8 pt inset inside the pane; frame the sidebar's
++         * scroll view inside it so rows and the overlay scroller stay within
++         * the rounded silhouette instead of bleeding past its bottom/right. */
+         CGRect paneFrame = CGRectMake(x, 0, paneWidth, height);
+         if (item.behavior == NSSplitViewItemBehaviorSidebar) {
+             [sidebarItems addObject:item];
+             [sidebarFrames addObject:[NSValue valueWithRect:paneFrame]];
++            paneFrame = CGRectInset(paneFrame, 8.0, 8.0);
+         }
+         pane.frame = paneFrame;
+         x += paneWidth + divider;

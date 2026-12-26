@@ -283,6 +283,11 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       draws a visible window swatch on the VirtIO GPU, and receives a QEMU key
       event through PearHID. CI builds and runs the same desktop regression.
 - [ ] Bring up `AppKit`, `QuartzCore` and `CoreGraphics` equivalents.
+      Finder list rows now render after a locally verified shared NSView
+      autoresizing change. Outline double-click folder navigation also passed
+      a rebuilt-ISO live check;
+      NSBrowser still needs item-based rows, index-path selection and drawing
+      before Finder column-view navigation can be verified.
       `scripts/build-desktop-frameworks.sh` cross-builds all pinned BSD
       QuartzCore sources and AppKit implementation modules, and links an AppKit
       GUI smoke application. The standalone duplicate

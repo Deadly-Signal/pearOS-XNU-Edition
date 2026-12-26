@@ -37,6 +37,66 @@ The GUI stack uses the pinned
 open-source framework sources/runtime. `scripts/build-windowserver.sh` builds
 the software compositor with PearFramebuffer scanout and PearHID input
 adapters.
+`patches/appkit/0070-nsview-autoresizing-layout.patch` adds shared
+springs-and-struts layout when an NSView's bounds size changes. The pinned
+core previously retained masks without applying them. Finder constructs its
+list and column content at zero size, so their inner views depend on this
+layout path. A rebuilt ISO verified populated list rows after this change;
+folder double-click coverage remains open in `BUGLIST.md`. Column view also
+requires the NSBrowser item/selection/rendering contract: the pinned core
+currently only tracks column counts.
+
+### Finder appearance measurements
+
+Compared against the pearOS BSD `icon-light.webp` reference (920×520 window),
+using window-relative coordinates rather than screen position:
+
+| Element | Reference | Before shared adjustments |
+| --- | --- | --- |
+| Toolbar glyph centerline | 26 pt below top | 30 pt |
+| Sidebar first row / row pitch | 68 pt / 32 pt | 68 pt / 32 pt |
+| Source-list heading inset | 24 pt | 20 pt |
+| Section heading typography | 11 pt semibold, secondary ink | forced 13 pt regular |
+| Sidebar material right edge | about 200 pt | about 176 pt |
+| Traffic-light leading center | 26 pt | 16 pt |
+
+Unified toolbar controls now center in their full chrome host. Shared text-field
+drawing uses the application's font and text color, and source-list outlines use
+the measured 24 pt cell inset. Rebuilt ISO `verify63` visually verified these
+changes; `verify76` boots with rounded source-list selection backgrounds.
+Pillow measured the Favorites heading's ink bounds changing from
+(201,224)–(254,233) to (205,225)–(252,232): four pixels right and from ten to
+eight pixels high. These are not a claim of full visual parity.
+Unified-window traffic-light positions now match the measured 26 pt leading
+center; the drawing clip and pointer hit areas follow the same inset. Sidebar
+preferred/restored sizing, material variation and grouped toolbar bezels remain
+open. The reference sidebar varies from approximately RGB (243,249,254) near
+the top to (249,249,249) near the bottom; the current material is nearly flat
+(245,250,254). Main content is white in both. Finder's shorter default window
+is application-owned and must not be “fixed” by globally resizing AppKit windows.
+The `verify79` shared-layout update gives sidebar panes a 208 pt preferred
+minimum (subject to app thickness limits), insets their material, and gives
+toolbar item groups rounded backing. Finder's List button and Activity Monitor's
+Memory segment both remained interactive. This is not full appearance parity:
+spatial sampling reveals substantially more blue near the reference sidebar's
+left edge than in the current nearly uniform material.
+The shared table header preserves header-cell alignment and draws a sort
+chevron; the `verify83` Activity Monitor capture shows the sorted CPU heading.
+Finder's expanded search no longer overlaps the title in that build.
+The reference-recreation appearance batch adds the 920×520 Finder geometry,
+an 18 pt inset sidebar material with a measured pale-cyan-to-neutral vertical
+wash, rounded per-row gradient bands (the current Onyx2D path clip remains
+rectangular), sidebar content framed inside the material, and a 10 pt overlay
+scrollbar thumb. Shared toolbar capsules have grouped lighting, no light-mode
+hairline outline, and a soft downward-spread shadow with host overscan to
+avoid clipping. Toolbar search fields are created with an editable cell so the
+collapsed magnifier expands to a working native text editor. Titled windows
+use the reference's ~20 pt window corners and the measured traffic-light
+geometry/title spacing. Live QEMU captures
+`/tmp/opencode/pearos-finder-shadow-spread.ppm` and
+`/tmp/opencode/pearos-finder-search-final.ppm` verify Finder's rounded window,
+sidebar clipping, grouped controls, and search entry; Activity Monitor still
+needs a fresh visual parity pass after its table-view selector gaps.
 `scripts/build-skylight-client.sh` builds the client framework. Dock binds
 separate QuartzCore contexts to the bar and wallpaper windows. The bitmap
 presenter is used only if context setup or binding fails. AppKit and

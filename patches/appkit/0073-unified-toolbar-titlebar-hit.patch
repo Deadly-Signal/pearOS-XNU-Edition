@@ -1,0 +1,30 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -597,11 +597,25 @@
+             }
+             return;
+         }
+-        if (e->type == WS_EV_MOUSE_DOWN && inBar && (e->buttons & 1)) {
++        /* A unified toolbar's 52 pt chrome row centres its controls at
++         * 26 pt — inside this 32 pt title-bar strip.  Real AppKit hit-tests
++         * those controls normally and only drags from empty title-bar space,
++         * so a click on a control (or the up that ends it) must fall through
++         * to the regular view dispatch below instead of starting a drag. */
++        BOOL unifiedControl = NO;
++        if (inBar && !grp && OpenWindowToolbarIsUnified(w)) {
++            NSView *cv0 = [w contentView];
++            NSView *hit = cv0 ? [cv0 hitTest:CGPointMake(e->x, h - e->y)] : nil;
++            Class controlClass = NSClassFromString(@"NSControl");
++            unifiedControl = (controlClass && [hit isKindOfClass:controlClass]) ||
++                (e->type == WS_EV_MOUSE_UP && sMouseView &&
++                 [sMouseView isKindOfClass:controlClass]);
++        }
++        if (!unifiedControl && e->type == WS_EV_MOUSE_DOWN && inBar && (e->buttons & 1)) {
+             if (OpenBeginDrag(o, e) == 0) sDragWid = e->wid;
+             return;
+         }
+-        if (inBar && !sDragWid) return;
++        if (inBar && !unifiedControl && !sDragWid) return;
+     }
+     if (sDragWid && e->wid == sDragWid) {
+         if (e->type == WS_EV_MOUSE_MOVE) return;

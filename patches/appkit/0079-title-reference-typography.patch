@@ -1,0 +1,13 @@
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -128,8 +128,8 @@
+     if (![title length] && ![subtitle length]) return;
+     BOOL dark = PearThemeIsDark();
+     NSColor *tc = dark ? [NSColor colorWithCalibratedWhite:(key ? 160 : 110) / 255.0 alpha:1]
+-                       : [NSColor colorWithCalibratedWhite:0 alpha:(key ? 0.85 : 0.40)];
+-    NSDictionary *at = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:13], NSForegroundColorAttributeName: tc };
++                       : [NSColor colorWithCalibratedWhite:(key ? 75 : 112) / 255.0 alpha:1];
++    NSDictionary *at = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:15], NSForegroundColorAttributeName: tc };
+     CGSize ts = [title length] ? [title sizeWithAttributes:at] : CGSizeZero;
+     /* The unified chrome row is 52 pt tall and sits at the top of the window. */
+     CGFloat rowBottom = H - 52.0;

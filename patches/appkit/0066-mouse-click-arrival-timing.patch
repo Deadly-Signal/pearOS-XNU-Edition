@@ -1,0 +1,88 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -545,7 +545,36 @@
+     return @"";
+ }
+ 
+-static void OpenDispatch(const ws_event *e)
++/* Count press series when the event arrives on the reader thread. Computing
++ * this on the main thread compared processing times, so a slow first-click
++ * redraw (seconds under TCG emulation) pushed the second press past the
++ * 0.5 s double-click window and folders never opened with NSEvent.clickCount
++ * == 2.  The press point and window match WindowServer's own click rule. */
++static NSInteger OpenClickCountForEvent(const ws_event *e)
++{
++    if (e->type == WS_EV_MOUSE_DOWN) {
++        struct timespec ts;
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        NSTimeInterval now = ts.tv_sec + ts.tv_nsec / 1000000000.0;
++        int button = (e->buttons & 2) ? 2 : (e->buttons & 4) ? 4 : 1;
++        if (sClickCount > 0 && now - sLastDownTime <= 0.5 &&
++            sLastDownButton == button && sLastDownWid == e->wid &&
++            abs(e->x - sLastDownPoint.x) <= 4 &&
++            abs(e->y - sLastDownPoint.y) <= 4)
++            sClickCount++;
++        else
++            sClickCount = 1;
++        sLastDownTime = now;
++        sLastDownPoint = CGPointMake(e->x, e->y);
++        sLastDownButton = button;
++        sLastDownWid = e->wid;
++        return sClickCount;
++    }
++    if (e->type == WS_EV_MOUSE_MOVE && !e->buttons) return 0;
++    return sClickCount > 0 ? sClickCount : 1;
++}
++
++static void OpenDispatch(const ws_event *e, NSInteger clickCount)
+ {
+     NSWindow *w = [sWindows objectForKey:@(e->wid)];
+     if (!w) return;
+@@ -600,32 +629,11 @@
+             ty = e->buttons ? NSEventTypeLeftMouseDragged
+                             : NSEventTypeMouseMoved;
+         }
+-        NSEvent *ev = [NSEvent mouseEventWithType:ty location:p modifierFlags:fl timestamp:t windowNumber:e->wid context:nil eventNumber:0 clickCount:1 pressure:1];
++        NSEvent *ev = [NSEvent mouseEventWithType:ty location:p modifierFlags:fl timestamp:t windowNumber:e->wid context:nil eventNumber:0 clickCount:clickCount pressure:1];
+         BOOL isDown = ty == NSEventTypeLeftMouseDown ||
+             ty == NSEventTypeRightMouseDown;
+         BOOL isUp = ty == NSEventTypeLeftMouseUp ||
+             ty == NSEventTypeRightMouseUp;
+-        /* Count the press series in the backend so NSEvent.clickCount reaches
+-         * controls (e.g. Finder's folder double-click). Release, drag and move
+-         * events carry the current press count; a press outside the 0.5 s /
+-         * 5 pt / same window / same button window restarts the series. */
+-        NSInteger clickCount = 1;
+-        if (isDown) {
+-            int button = (e->buttons & 2) ? 2 : (e->buttons & 4) ? 4 : 1;
+-            if (sClickCount > 0 && t - sLastDownTime <= 0.5 &&
+-                sLastDownButton == button && sLastDownWid == e->wid &&
+-                fabs(p.x - sLastDownPoint.x) <= 5 &&
+-                fabs(p.y - sLastDownPoint.y) <= 5)
+-                clickCount = sClickCount + 1;
+-            sClickCount = clickCount;
+-            sLastDownTime = t;
+-            sLastDownPoint = p;
+-            sLastDownButton = button;
+-            sLastDownWid = e->wid;
+-        } else if (sClickCount > 0) {
+-            clickCount = sClickCount;
+-        }
+-        ev = [NSEvent mouseEventWithType:ty location:p modifierFlags:fl timestamp:t windowNumber:e->wid context:nil eventNumber:0 clickCount:clickCount pressure:1];
+         NSView *v = (ty == NSEventTypeLeftMouseDragged ||
+             ty == NSEventTypeRightMouseDragged || isUp) && sMouseView
+             ? sMouseView : [cv hitTest:p];
+@@ -680,10 +688,11 @@
+                 ws_event e;
+                 if (ws_conn_next_pushed_event(c, 20, &e)) {
+                     ws_event ev = e;
+-                    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: event type %d wid %d at %d,%d buttons %d\n", ev.type, (int)ev.wid, ev.x, ev.y, ev.buttons);
++                    NSInteger clicks = OpenClickCountForEvent(&ev);
++                    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: event type %d wid %d at %d,%d buttons %d clicks %ld\n", ev.type, (int)ev.wid, ev.x, ev.y, ev.buttons, (long)clicks);
+                     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                         @try {
+-                            OpenDispatch(&ev);
++                            OpenDispatch(&ev, clicks);
+                         } @catch (NSException *exception) {
+                             NSLog(@"open: event type=%d window=%u raised %@: %@; stack=%@",
+                                   ev.type, ev.wid, exception.name, exception.reason,

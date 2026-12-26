@@ -14,6 +14,7 @@
 | [USERSPACE.md](USERSPACE.md) | The bootstrap userspace: pearinit, pearsh, the syscall ABI, why `serial=3`, and the shell QEMU test. |
 | [DARWIN-USERLAND.md](DARWIN-USERLAND.md) | Build, symbol-check, and stage the complete pearOS Darwin userland and its open runtime dependencies. |
 | [DARWIN-DESKTOP.md](DARWIN-DESKTOP.md) | Build coverage for the upstream app inventory, desktop frameworks, display/input adapters, and separate runtime regressions. |
+| [PATCHING.md](PATCHING.md) | Robust workflow for generating and applying upstream source patches with Git three-way metadata. |
 | [X86-64-BOOT.md](X86-64-BOOT.md) | The x86_64 boot path: firmware, `pstart`, `boot_args` v2, and the platform kexts. |
 | [INPUT.md](INPUT.md) | PS/2 and VirtIO keyboard/pointer drivers, the normalized HID event API, and QEMU regressions. |
 | [PEARBOOT.md](PEARBOOT.md) | The project's Rust UEFI loader: image planning, `boot_args`, device tree and hand-off. |

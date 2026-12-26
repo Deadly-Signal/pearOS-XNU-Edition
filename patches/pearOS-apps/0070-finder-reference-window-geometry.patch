@@ -1,0 +1,44 @@
+--- a/finder-cocoa/FCBrowser.m
++++ b/finder-cocoa/FCBrowser.m
+@@ -194,7 +194,10 @@
+ - (NSImage *)symbol:(NSString *)n size:(CGFloat)s { NSImage *i = FCSymbol(n, s, 60); FCMarkTemplate(i); return i; }
+ - (void)buildWindow
+ {
+-	NSRect sf = NSScreen.mainScreen.frame; NSRect fr = NSMakeRect(round((sf.size.width - 920) / 2) + 20 * (gBrowsers.count - 1), round(sf.size.height - 96 - 436) - 20 * (gBrowsers.count - 1), 920, 436);
++	/* This app's reference window is 920×520; keep its 8 pt inset sidebar
++	 * at 192×504 without changing AppKit's sizing for other applications. */
++	const CGFloat windowWidth = 920.0, windowHeight = 520.0;
++	NSRect sf = NSScreen.mainScreen.frame; NSRect fr = NSMakeRect(round((sf.size.width - windowWidth) / 2) + 20 * (gBrowsers.count - 1), round(sf.size.height - 96 - windowHeight) - 20 * (gBrowsers.count - 1), windowWidth, windowHeight);
+ 	/* the real Finder: a full-size content view (the sidebar runs under the toolbar, the traffic lights are inside it), a split view controller with the sidebar item and the content */
+ 	window = [[NSWindow alloc] initWithContentRect: fr styleMask: NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView backing: NSBackingStoreBuffered defer: NO];
+ 	window.delegate = self; window.releasedWhenClosed = NO; window.minSize = NSMakeSize(300, 200); window.tabbingMode = NSWindowTabbingModePreferred; window.tabbingIdentifier = @"com.apple.finder.browser";       /* AppKit's own tabs: Cmd-T, the tab bar, dragging a tab out, Merge All Windows */
+@@ -202,8 +205,8 @@
+ 	NSToolbar *tb = [[NSToolbar alloc] initWithIdentifier: @"Browser"]; tb.delegate = self; tb.displayMode = NSToolbarDisplayModeIconOnly; tb.allowsUserCustomization = YES; window.toolbar = tb;
+ 	/* the contents: the folder's view with the optional bars and the preview pane */
+ 	statusShown = Pref(@"ShowStatusBar", NO); pathShown = Pref(@"ShowPathbar", NO);     /* both off in the real Finder until View > Show Status Bar / Show Path Bar */
+-	container = [[FCBrowserContainer alloc] initWithFrame: NSMakeRect(0, 0, 720, 436)]; container.owner = self; container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+-	content = [self makeContent: 0]; content.frame = NSMakeRect(0, 0, 720, 436);
++	container = [[FCBrowserContainer alloc] initWithFrame: NSMakeRect(0, 0, windowWidth - 200, windowHeight)]; container.owner = self; container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++	content = [self makeContent: 0]; content.frame = NSMakeRect(0, 0, windowWidth - 200, windowHeight);
+ 	[self makeStatusViews];
+ 
+ 	/* the status bar and the slider are in the container only while shown (see toggleStatusBar) */
+@@ -211,14 +214,14 @@
+ 	sidebarVC = [FCSidebarController new]; sidebarVC.owner = self; NSViewController *contentVC = [NSViewController new]; contentVC.view = container;
+ 	/* Use Finder's own two-pane layout when AppKit lacks sidebar items. */
+ 	if (![NSSplitViewItem respondsToSelector:@selector(sidebarWithViewController:)] || access("/tmp/finder-nosplit", F_OK) == 0) {
+-		NSView *root = [[NSView alloc] initWithFrame: NSMakeRect(0, 0, 920, 436)]; root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; manualRoot = root;
+-		NSVisualEffectView *ve = [[NSVisualEffectView alloc] initWithFrame: NSMakeRect(8, 8, 192, 420)]; ve.material = NSVisualEffectMaterialSidebar; ve.blendingMode = NSVisualEffectBlendingModeBehindWindow; ve.state = NSVisualEffectStateFollowsWindowActiveState; ve.autoresizingMask = NSViewHeightSizable; ve.wantsLayer = YES; [ve.layer setValue: @18 forKey: @"cornerRadius"]; [ve.layer setValue: @YES forKey: @"masksToBounds"];
+-		sidebarVC.view.frame = ve.bounds; sidebarVC.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; [ve addSubview: sidebarVC.view]; manualSide = ve; [root addSubview: ve]; container.frame = NSMakeRect(200, 0, 720, 436); [root addSubview: container]; window.contentView = root; [window setFrame: fr display: NO];
++		NSView *root = [[NSView alloc] initWithFrame: NSMakeRect(0, 0, windowWidth, windowHeight)]; root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; manualRoot = root;
++		NSVisualEffectView *ve = [[NSVisualEffectView alloc] initWithFrame: NSMakeRect(8, 8, 192, windowHeight - 16)]; ve.material = NSVisualEffectMaterialSidebar; ve.blendingMode = NSVisualEffectBlendingModeBehindWindow; ve.state = NSVisualEffectStateFollowsWindowActiveState; ve.autoresizingMask = NSViewHeightSizable; ve.wantsLayer = YES; [ve.layer setValue: @18 forKey: @"cornerRadius"]; [ve.layer setValue: @YES forKey: @"masksToBounds"];
++		sidebarVC.view.frame = ve.bounds; sidebarVC.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; [ve addSubview: sidebarVC.view]; manualSide = ve; [root addSubview: ve]; container.frame = NSMakeRect(200, 0, windowWidth - 200, windowHeight); [root addSubview: container]; window.contentView = root; [window setFrame: fr display: NO];
+ 	} else {
+ 	sidebarItem = [NSSplitViewItem sidebarWithViewController: sidebarVC]; sidebarItem.minimumThickness = 150; sidebarItem.maximumThickness = 350; sidebarItem.canCollapse = YES;
+ 	NSSplitViewController *split = [NSSplitViewController new]; [split addSplitViewItem: sidebarItem]; [split addSplitViewItem: [NSSplitViewItem splitViewItemWithViewController: contentVC]];
+ 	window.contentViewController = split; [window setFrame: fr display: NO]; }
+-	if (pathShown) { pathBar = [[FCPathBar alloc] initWithFrame: NSMakeRect(0, 0, 720, 24)]; pathBar.autoresizingMask = NSViewWidthSizable; [container addSubview: pathBar]; }
++	if (pathShown) { pathBar = [[FCPathBar alloc] initWithFrame: NSMakeRect(0, 0, windowWidth - 200, 24)]; pathBar.autoresizingMask = NSViewWidthSizable; [container addSubview: pathBar]; }
+ 	{ __weak FCBrowser *wb = self; dispatch_async(dispatch_get_main_queue(), ^{ [wb refreshToolbarInk]; }); }      /* AppKit has made the search item's button by now: its magnifier gets the ink of the appearance too */
+ }
+ 

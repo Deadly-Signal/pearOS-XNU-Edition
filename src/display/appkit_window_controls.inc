@@ -61,10 +61,38 @@ static void PearRetireSurface(OpenWin *surface)
     ws_win_release(sConn, &surface->win);
 }
 
+/* Edge bits for the eight-direction resize hit zone. */
+enum { PearResizeLeft = 1, PearResizeRight = 2, PearResizeTop = 4, PearResizeBottom = 8 };
+static int resizeEdges;
+
+static int PearResizeEdgesAt(OpenWin *o, const ws_event *e)
+{
+    if (!o || !o->shown || !o->win.px) return 0;
+    int w = o->win.px->w, h = o->win.px->h, m = 8, edges = 0;
+    if (e->x >= 0 && e->x <= m) edges |= PearResizeLeft;
+    else if (e->x >= w - m && e->x <= w) edges |= PearResizeRight;
+    if (e->y >= 0 && e->y <= 6) edges |= PearResizeTop;
+    else if (e->y >= h - m && e->y <= h) edges |= PearResizeBottom;
+    return edges;
+}
+
+static int PearResizeCursorShape(int edges)
+{
+    BOOL l = (edges & PearResizeLeft) != 0, r = (edges & PearResizeRight) != 0;
+    BOOL t = (edges & PearResizeTop) != 0, b = (edges & PearResizeBottom) != 0;
+    if ((l && t) || (r && b)) return 6;     /* NW-SE */
+    if ((r && t) || (l && b)) return 7;     /* NE-SW */
+    if (l || r) return 4;                   /* left-right */
+    if (t || b) return 5;                   /* up-down */
+    return 0;
+}
+
 static void PearEndResize(void)
 {
     if (resizeGrab && !resizeGrab->shown) PearRetireSurface(resizeGrab);
     resizeGrab = nil;
+    resizeEdges = 0;
+    ws_cursor_set_shape(sConn, 0);
 }
 
 @implementation NSWindow (PearControls)
@@ -160,35 +188,65 @@ static void PearEndResize(void)
 - (void)zoom:(id)sender { [self performZoom:sender]; }
 @end
 
-/* All motion is relative to the initial grab, never the last redraw. */
+/* All motion is relative to the initial grab, never the last redraw.  The
+ * eight edge/corner zones keep the opposite edge fixed and preserve the
+ * content frame's coordinate system (origin lower-left in AppKit). */
 static BOOL PearTrackResize(NSWindow *w, OpenWin *o, const ws_event *e)
 {
     static CGRect initial;
     static CGPoint start;
-    if (e->type == WS_EV_MOUSE_DOWN && resizeGrab) PearEndResize();
     if (!o || !o->tb || !([w styleMask] & 8)) return NO;
+    if (e->type == WS_EV_MOUSE_MOVE && !resizeGrab) {
+        /* Hover feedback over any edge of a resizable window. */
+        ws_cursor_set_shape(sConn, PearResizeCursorShape(PearResizeEdgesAt(o, e)));
+        return NO;
+    }
     if (e->type == WS_EV_MOUSE_DOWN) {
-        if (!(e->buttons & 1) || e->x < o->win.px->w - 12 || e->y < o->win.px->h - 12)
-            return NO;
+        if (resizeGrab) PearEndResize();
+        if (!(e->buttons & 1)) return NO;
+        int edges = PearResizeEdgesAt(o, e);
+        if (!edges) return NO;
         [w pearSyncOrigin];
         resizeGrab = o;
+        resizeEdges = edges;
         initial = [w _openFrame];
         start = CGPointMake(e->x, e->y);
+        ws_cursor_set_shape(sConn, PearResizeCursorShape(edges));
         return YES;
     }
     if (!resizeGrab || resizeGrab->win.id != e->wid) return NO;
     if (e->type != WS_EV_MOUSE_UP && e->type != WS_EV_MOUSE_MOVE) return NO;
     CGRect f = initial;
     CGSize lo = [w minSize], hi = [w maxSize];
-    CGFloat top = CGRectGetMaxY(f);
-    /* Constrain the moving corner, keeping the opposite corner fixed. */
-    CGFloat width = MIN(sScreenW - f.origin.x - 12, MIN(hi.width,
-        MAX(MAX(78, lo.width), f.size.width + e->x - start.x)));
-    CGFloat height = MIN(top, MIN(hi.height - o->tb,
-        MAX(MAX(1, lo.height - o->tb), f.size.height + e->y - start.y)));
-    CGSize current = [w _openFrame].size;
-    if (width > 0 && height > 0 && (width != current.width || height != current.height))
-        [w pearReplaceFrame:CGRectMake(f.origin.x, top - height, width, height) zoomed:NO];
+    CGFloat loW = MAX(78, lo.width);
+    CGFloat loH = MAX(1, lo.height - o->tb);
+    CGFloat hiW = hi.width > 0 ? hi.width : sScreenW;
+    CGFloat hiH = hi.height > 0 ? hi.height - o->tb : sScreenH;
+    CGFloat dx = e->x - start.x, dy = e->y - start.y;
+    CGFloat width = f.size.width, height = f.size.height;
+    CGFloat x = f.origin.x, y = f.origin.y;
+    /* Horizontal. */
+    if (resizeEdges & PearResizeLeft) {
+        CGFloat right = f.origin.x + f.size.width;
+        width = MIN(MAX(width - dx, loW), MIN(hiW, right - 12));
+        x = right - width;
+    } else if (resizeEdges & PearResizeRight) {
+        width = MIN(MAX(width + dx, loW), MIN(hiW, sScreenW - 12 - f.origin.x));
+    }
+    /* Vertical: AppKit's origin is the bottom edge, so moving the top keeps
+     * y fixed while moving the bottom keeps the top edge fixed. */
+    if (resizeEdges & PearResizeTop) {
+        height = MIN(MAX(height - dy, loH), MIN(hiH, sScreenH - 30 - y));
+        y = f.origin.y;
+    } else if (resizeEdges & PearResizeBottom) {
+        CGFloat top = f.origin.y + f.size.height;
+        height = MIN(MAX(height + dy, loH), MIN(hiH, top));
+        y = top - height;
+    }
+    CGRect next = CGRectMake(x, y, width, height);
+    CGRect current = [w _openFrame];
+    if (!CGRectEqualToRect(next, current))
+        [w pearReplaceFrame:next zoomed:NO];
     if (e->type == WS_EV_MOUSE_UP) PearEndResize();
     return YES;
 }

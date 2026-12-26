@@ -1,0 +1,40 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -330,7 +330,8 @@
+              * the window title and subtitle together (single owner: this
+              * backend). */
+             CGContextSaveGState(o->cg);
+-            CGContextClipToRect(o->cg, CGRectMake(0, o->win.px->h - 52, 78, 52));
++            /* Include the full inset traffic-light group in the chrome clip. */
++            CGContextClipToRect(o->cg, CGRectMake(0, o->win.px->h - 52, 88, 52));
+             OpenDrawUnifiedTitleLights(o->cg, o->win.px->h, sKeyWindow == w, o->hover, o->pressed, OpenWindowEdited(w), (sm & 2) != 0, (sm & 4) != 0, (sm & 8) != 0);
+             CGContextRestoreGState(o->cg);
+             NSString *subtitle = @"";
+@@ -581,10 +582,13 @@
+     OpenWin *o = OpenWinOf(w, NO);
+     if (PearTrackResize(w, o, e)) return;
+     CGFloat h = o ? o->win.px->h : 0;
+-    if (o && o->tb && (e->type == WS_EV_MOUSE_DOWN || e->type == WS_EV_MOUSE_MOVE || e->type == WS_EV_MOUSE_UP)) {	/* the title bar: the three buttons (16 pt at x = 8, 31, 54), hover over the group, dragging */
+-        BOOL inBar = e->y >= 0 && e->y < o->tb, grp = inBar && e->x >= 4 && e->x < 8 + 23 * 2 + 16 + 4;
++    if (o && o->tb && (e->type == WS_EV_MOUSE_DOWN || e->type == WS_EV_MOUSE_MOVE || e->type == WS_EV_MOUSE_UP)) {
++        /* Unified chrome has an inset traffic-light group; hit testing must
++         * use the same origin as its drawing, including the hover margin. */
++        CGFloat lightsX = OpenWindowToolbarIsUnified(w) ? 18 : 8;
++        BOOL inBar = e->y >= 0 && e->y < o->tb, grp = inBar && e->x >= lightsX - 4 && e->x < lightsX + 23 * 2 + 16 + 4;
+         if (grp != o->hover) { o->hover = grp; OpenWindowDisplay(w); }
+-        int bi = -1; for (int i = 0; i < 3; i++) if (inBar && e->x >= 8 + 23 * i && e->x < 8 + 23 * i + 16) bi = i;
++        int bi = -1; for (int i = 0; i < 3; i++) if (inBar && e->x >= lightsX + 23 * i && e->x < lightsX + 23 * i + 16) bi = i;
+         if (e->type == WS_EV_MOUSE_DOWN && bi >= 0) { o->pressed = bi; OpenWindowDisplay(w); return; }
+         if (o->pressed >= 0) {
+             if (e->type == WS_EV_MOUSE_UP) {
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -225,7 +225,7 @@
+     BOOL en[3] = { hasClose, hasMini, hasZoom };
+     CGFloat y = H - 34.0;
+     for (int i = 0; i < 3; i++) {
+-        CGRect r = CGRectMake(8 + 23 * i, y, 16, 16);
++        CGRect r = CGRectMake(18 + 23 * i, y, 16, 16);
+         BOOL p = pressed == i;
+         if (!en[i]) { GreyDisc(cg, CGRectInset(r, 1, 1)); continue; }
+         BOOL colour = key || hover || p;

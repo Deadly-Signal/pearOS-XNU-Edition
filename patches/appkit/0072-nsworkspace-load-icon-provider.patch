@@ -1,0 +1,17 @@
+--- a/decompiled/src/NSWorkspace.m
++++ b/decompiled/src/NSWorkspace.m
+@@ -167,8 +167,13 @@
+ 
+ static NSImage *WSIconForPath(NSString *path, BOOL isApplicationBundle)
+ {
++    /* SPDX-License-Identifier: MIT
++     * Loading registers the Objective-C classes. Looking up the class first
++     * and short-circuiting on nil prevents the optional provider ever loading
++     * in clients that do not otherwise link IconServices. */
++    BOOL providerAvailable = WSLoadIconServices();
+     Class iconClass = NSClassFromString(isApplicationBundle ? @"ISBundleIcon" : @"ISTypeIcon");
+-    if (iconClass && WSLoadIconServices()) {
++    if (iconClass && providerAvailable) {
+         NSURL *url = [NSURL fileURLWithPath:path];
+         if (isApplicationBundle) {
+             id icon = WS_ADOPT(WS_MSG(void *, void *, SEL, id)(

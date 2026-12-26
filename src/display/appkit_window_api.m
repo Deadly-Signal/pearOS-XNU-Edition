@@ -1022,13 +1022,18 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     CGFloat trackH = MAX(1.0, clipH - insetTop);
     CGFloat thumbH = MAX(24.0, trackH * MIN(1.0, trackH / MAX(1.0, docH)));
     CGFloat y = (1.0 - prop) * (trackH - thumbH);
-    CGRect thumb = CGRectMake([self bounds].size.width - 10.0, y + 2.0, 5.0, thumbH - 4.0);
+    /* The overlay thumb remains inside the reserved 15 pt gutter. Its wider
+     * rounded silhouette matches the desktop sidebar and stays easy to see. */
+    CGFloat thumbWidth = 10.0;
+    CGRect thumb = CGRectMake([self bounds].size.width - thumbWidth - 3.0,
+                              y + 2.0, thumbWidth, thumbH - 4.0);
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
     if (!cg) return;
     CGContextSaveGState(cg);
     CGFloat ink = PearThemeIsDark() ? 1.0 : 0.0;
-    CGContextSetRGBFillColor(cg, ink, ink, ink, 0.28);
-    CGPathRef path = CGPathCreateWithRoundedRect(thumb, 2.5, 2.5, NULL);
+    CGContextSetRGBFillColor(cg, ink, ink, ink, 0.48);
+    CGPathRef path = CGPathCreateWithRoundedRect(thumb, thumbWidth / 2.0,
+                                                thumbWidth / 2.0, NULL);
     CGContextAddPath(cg, path);
     CGContextFillPath(cg);
     CGPathRelease(path);
@@ -1883,6 +1888,55 @@ static void PearDrawFallbackIcon(NSString *name, CGRect rect,
     CGContextSaveGState(context);
     CGContextSetAlpha(context, alpha);
     BOOL dark = PearCurrentAppearanceIsDark();
+    /* A missing catalogue rendition should keep its symbol family: otherwise
+     * toolbar actions such as xmark.circle degrade into document pages. */
+    BOOL infoSymbol = [name isEqualToString:@"info.circle"] ||
+                      [name isEqualToString:@"info.circle.fill"];
+    BOOL xmarkSymbol = [name isEqualToString:@"xmark.circle"] ||
+                       [name isEqualToString:@"xmark.circle.fill"];
+    BOOL ellipsisSymbol = [name isEqualToString:@"ellipsis.circle"] ||
+                          [name isEqualToString:@"ellipsis.circle.fill"];
+    if (infoSymbol || xmarkSymbol || ellipsisSymbol) {
+        CGFloat side = MIN(rect.size.width, rect.size.height);
+        CGFloat ink = dark ? 0.94 : 0.18;
+        CGRect circle = CGRectInset(rect, side * 0.13, side * 0.13);
+        CGContextSetRGBStrokeColor(context, ink, ink, ink, 0.9);
+        CGContextSetRGBFillColor(context, ink, ink, ink, 0.9);
+        CGContextSetLineWidth(context, MAX(1.25, side * 0.075));
+        CGContextSetLineCap(context, kCGLineCapRound);
+        CGContextStrokeEllipseInRect(context, circle);
+        if (xmarkSymbol) {
+            CGFloat pad = side * 0.34;
+            CGContextMoveToPoint(context, CGRectGetMinX(rect) + pad,
+                                 CGRectGetMinY(rect) + pad);
+            CGContextAddLineToPoint(context, CGRectGetMaxX(rect) - pad,
+                                    CGRectGetMaxY(rect) - pad);
+            CGContextMoveToPoint(context, CGRectGetMaxX(rect) - pad,
+                                 CGRectGetMinY(rect) + pad);
+            CGContextAddLineToPoint(context, CGRectGetMinX(rect) + pad,
+                                    CGRectGetMaxY(rect) - pad);
+            CGContextStrokePath(context);
+        } else if (infoSymbol) {
+            CGFloat cx = CGRectGetMidX(rect);
+            CGFloat radius = MAX(1.0, side * 0.045);
+            CGFloat stemWidth = MAX(1.4, side * 0.09);
+            CGContextFillEllipseInRect(context,
+                CGRectMake(cx - radius, CGRectGetMinY(rect) + side * 0.29,
+                           radius * 2, radius * 2));
+            CGContextFillRect(context,
+                CGRectMake(cx - stemWidth / 2, CGRectGetMinY(rect) + side * 0.43,
+                           stemWidth, side * 0.29));
+        } else {
+            CGFloat radius = MAX(1.35, side * 0.055);
+            CGFloat cy = CGRectGetMidY(rect);
+            for (NSInteger index = -1; index <= 1; index++)
+                CGContextFillEllipseInRect(context,
+                    CGRectMake(CGRectGetMidX(rect) + index * side * 0.20 - radius,
+                               cy - radius, radius * 2, radius * 2));
+        }
+        CGContextRestoreGState(context);
+        return;
+    }
     if (dark) CGContextSetRGBFillColor(context, 0.24, 0.25, 0.27, 1);
     else CGContextSetRGBFillColor(context, 0.98, 0.98, 0.99, 1);
     CGRect page = CGRectInset(rect, rect.size.width * 0.15,
@@ -1913,13 +1967,52 @@ static void PearDrawFallbackIcon(NSString *name, CGRect rect,
     CGContextStrokeRect(context, page);
     if (dark) CGContextSetRGBStrokeColor(context, 0.62, 0.64, 0.68, 0.9);
     else CGContextSetRGBStrokeColor(context, 0.55, 0.58, 0.64, 0.9);
-    for (CGFloat line = 0.38; line <= 0.68; line += 0.15) {
-        CGContextMoveToPoint(context, CGRectGetMinX(page) + page.size.width * 0.2,
-                             CGRectGetMinY(page) + page.size.height * line);
-        CGContextAddLineToPoint(context, CGRectGetMaxX(page) - page.size.width * 0.2,
-                                CGRectGetMinY(page) + page.size.height * line);
+    BOOL textDocument = [name hasPrefix:@"doc.text"] ||
+                        [name hasPrefix:@"doc.richtext"] ||
+                        [name hasPrefix:@"doc.plaintext"] ||
+                        [name hasPrefix:@"doc.append"];
+    BOOL imageDocument = [name hasPrefix:@"doc.image"] ||
+                         [name hasPrefix:@"doc.photo"];
+    BOOL zippedDocument = [name hasPrefix:@"doc.zipper"] ||
+                          [name hasPrefix:@"doc.zip"];
+    if (imageDocument) {
+        /* A small landscape makes image files recognizable without depending
+         * on a particular extension or an optional IconServices provider. */
+        CGFloat left = CGRectGetMinX(page) + page.size.width * 0.20;
+        CGFloat right = CGRectGetMaxX(page) - page.size.width * 0.20;
+        CGFloat top = CGRectGetMinY(page) + page.size.height * 0.38;
+        CGFloat bottom = CGRectGetMinY(page) + page.size.height * 0.68;
+        CGContextMoveToPoint(context, left, bottom);
+        CGContextAddLineToPoint(context, left + page.size.width * 0.20, top + page.size.height * 0.09);
+        CGContextAddLineToPoint(context, left + page.size.width * 0.36, top + page.size.height * 0.18);
+        CGContextAddLineToPoint(context, left + page.size.width * 0.57, top);
+        CGContextAddLineToPoint(context, right, bottom);
+        CGContextStrokePath(context);
+    } else if (zippedDocument) {
+        CGFloat x = CGRectGetMidX(page);
+        CGFloat top = CGRectGetMinY(page) + page.size.height * 0.36;
+        CGFloat bottom = CGRectGetMinY(page) + page.size.height * 0.72;
+        CGContextMoveToPoint(context, x, top);
+        CGContextAddLineToPoint(context, x, bottom);
+        for (NSInteger tooth = 0; tooth < 4; tooth++) {
+            CGFloat y = top + tooth * page.size.height * 0.09;
+            CGContextMoveToPoint(context, x - page.size.width * 0.06, y);
+            CGContextAddLineToPoint(context, x + page.size.width * 0.06, y);
+        }
+        CGContextStrokePath(context);
+    } else {
+        NSInteger lineCount = textDocument ? 3 : 2;
+        for (NSInteger line = 0; line < lineCount; line++) {
+            CGFloat position = 0.38 + line * (textDocument ? 0.13 : 0.15);
+            CGContextMoveToPoint(context,
+                CGRectGetMinX(page) + page.size.width * 0.2,
+                CGRectGetMinY(page) + page.size.height * position);
+            CGContextAddLineToPoint(context,
+                CGRectGetMaxX(page) - page.size.width * 0.2,
+                CGRectGetMinY(page) + page.size.height * position);
+        }
+        CGContextStrokePath(context);
     }
-    CGContextStrokePath(context);
     CGContextRestoreGState(context);
     CGContextRestoreGState(context);
 }

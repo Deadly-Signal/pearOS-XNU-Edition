@@ -57,11 +57,11 @@ extern void OpenSendAction(SEL action, id target, id sender);
  * reference and the 52 pt content insets applications hard-code). */
 #define PEAR_UNIFIED_HEIGHT     52.0
 #define PEAR_TOOLBAR_HEIGHT     44.0
-#define PEAR_ITEM_HEIGHT        32.0
-#define PEAR_CONTROL_HEIGHT     28.0
-#define PEAR_FIXED_SPACE        8.0
-#define PEAR_ITEM_GAP           4.0
-#define PEAR_EDGE_MARGIN        12.0
+#define PEAR_ITEM_HEIGHT        36.0
+#define PEAR_CONTROL_HEIGHT     36.0
+#define PEAR_FIXED_SPACE        17.5
+#define PEAR_ITEM_GAP           16.0
+#define PEAR_EDGE_MARGIN        8.0
 
 /* NSWindow toolbarStyle values (appkit_window_api.m stores the NSInteger). */
 enum { PearToolbarStyleUnified = 3, PearToolbarStyleUnifiedCompact = 4 };
@@ -140,7 +140,7 @@ static const void *kPearTitleOriginKey = &kPearTitleOriginKey;
 CGFloat PearToolbarTitleOriginX(NSWindow *window)
 {
     NSNumber *stored = window ? objc_getAssociatedObject(window, kPearTitleOriginKey) : nil;
-    return stored ? stored.doubleValue : 82.0;
+    return stored ? stored.doubleValue : 108.0;
 }
 
 /* Width of the leading sidebar pane when the window hosts an
@@ -212,6 +212,7 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
 @property (nonatomic, strong) id pearInvokeArgument;
 @property (nonatomic, strong) id pearItem;
 @property (nonatomic, strong) id pearGroup;
+@property (nonatomic, strong) id pearVisualGroup;
 @property (nonatomic) NSInteger pearIndex;
 @end
 
@@ -243,6 +244,8 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
         id image = PearToolbarValue(_pearItem, @selector(image));
         if ([image isKindOfClass:[NSImage class]]) return image;
         id view = PearToolbarValue(_pearItem, @selector(view));
+        image = PearToolbarValue(view, @selector(image));
+        if ([image isKindOfClass:[NSImage class]]) return image;
         if (view && [view respondsToSelector:@selector(menu)]) {
             NSMenu *menu = [view menu];
             NSMenuItem *first = menu.itemArray.firstObject;
@@ -260,8 +263,8 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
     BOOL dark = PearThemeIsDark();
     if (_pearSelected || _pearPressed) {
         /* segmented toolbar groups: light grey capsule (230), translucent in dark */
-        NSBezierPath *capsule = [NSBezierPath bezierPathWithRoundedRect:CGRectInset(b, 2, 2)
-                                                                xRadius:6 yRadius:6];
+        NSBezierPath *capsule = [NSBezierPath bezierPathWithRoundedRect:CGRectInset(b, 2, 4)
+                                                                xRadius:14 yRadius:14];
         if (dark) {
             CGFloat a = _pearPressed ? 0.24 : 0.18;
             [[NSColor colorWithCalibratedWhite:1 alpha:a] setFill];
@@ -272,7 +275,7 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
         [capsule fill];
     } else if (_pearHovered) {
         NSBezierPath *capsule = [NSBezierPath bezierPathWithRoundedRect:CGRectInset(b, 2, 2)
-                                                                xRadius:6 yRadius:6];
+                                                                xRadius:12 yRadius:12];
         if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.08] setFill];
         else [[NSColor colorWithCalibratedWhite:0 alpha:0.05] setFill];
         [capsule fill];
@@ -350,6 +353,31 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
 
 @end
 
+/* Only controls assigned the same visual group share a bezel. Applications
+ * can therefore pair adjacent image buttons without merging unrelated items. */
+static BOOL PearToolbarButtonsShareGroup(NSView *left, NSView *right)
+{
+    if (![left isKindOfClass:[PearToolbarButton class]] ||
+        ![right isKindOfClass:[PearToolbarButton class]]) return NO;
+    id group = [(PearToolbarButton *)left pearVisualGroup];
+    return group && group == [(PearToolbarButton *)right pearVisualGroup];
+}
+
+/* The four-way select-one view switcher in Finder has 2 pt of horizontal
+ * breathing room inside its bezel; momentary navigation groups remain snug. */
+static CGFloat PearToolbarGroupPadding(NSView *view)
+{
+    if (![view isKindOfClass:[PearToolbarButton class]]) return 0;
+    id group = [(PearToolbarButton *)view pearGroup];
+    if (!group || ![group respondsToSelector:@selector(selectionMode)]) return 0;
+    NSInteger mode = ((NSInteger (*)(id, SEL))objc_msgSend)(group, @selector(selectionMode));
+    id items = PearToolbarValue(group, @selector(subitems));
+    return mode == 0 && [items isKindOfClass:[NSArray class]] &&
+           [(NSArray *)items count] > 2 ? 2.0 : 0.0;
+}
+
+static void PearToolbarDrawCapsule(NSRect frame, BOOL dark);
+
 /* -------------------------------------------------- NSSegmentedControl view */
 
 /* The open AppKit NSSegmentedControl stores its segments but has no drawing
@@ -364,7 +392,7 @@ static CGFloat PearSegmentedSegmentWidth(NSSegmentedControl *control, NSInteger 
     SEL imageSel = @selector(imageForSegment:);
     if ([control respondsToSelector:imageSel]) {
         id image = ((id (*)(id, SEL, NSInteger))objc_msgSend)(control, imageSel, index);
-        if ([image isKindOfClass:[NSImage class]]) return 34.0;
+        if ([image isKindOfClass:[NSImage class]]) return 36.0;
     }
     return 28.0;
 }
@@ -387,16 +415,8 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
     NSInteger count = [self segmentCount];
     if (count <= 0) return;
     BOOL dark = PearThemeIsDark();
-    /* outer capsule: white in light, translucent grey in dark */
-    NSBezierPath *outer = [NSBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.5, 0.5)
-                                                         xRadius:7 yRadius:7];
-    if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.08] setFill];
-    else [[NSColor colorWithCalibratedWhite:1 alpha:0.92] setFill];
-    [outer fill];
-    if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.16] setStroke];
-    else [[NSColor colorWithCalibratedWhite:0 alpha:0.10] setStroke];
-    outer.lineWidth = 2;
-    [outer stroke];
+    /* Activity Monitor and Finder use the same softly raised outer bezel. */
+    PearToolbarDrawCapsule(b, dark);
 
     NSInteger selected = [self selectedSegment];
     CGFloat x = 1.0;
@@ -409,10 +429,15 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
             enabled = ((BOOL (*)(id, SEL, NSInteger))objc_msgSend)(self, enabledSel, i) != NO;
         if (i == selected) {
             NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:CGRectInset(seg, 1, 1)
-                                                                 xRadius:6 yRadius:6];
+                                                                 xRadius:12 yRadius:12];
             if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.20] setFill];
             else [[NSColor colorWithCalibratedWhite:230.0 / 255.0 alpha:1] setFill];
             [pill fill];
+        }
+        if (i > 0) {
+            [[NSColor colorWithCalibratedWhite:(dark ? 1 : 0)
+                                          alpha:(dark ? 0.12 : 0.06)] setFill];
+            NSRectFill(NSMakeRect(round(x), 8, 1, MAX(0, b.size.height - 16)));
         }
         CGFloat alpha = enabled ? 0.88 : 0.32;
         NSColor *ink = [NSColor colorWithCalibratedWhite:(dark ? 1 : 0) alpha:alpha];
@@ -481,6 +506,37 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
 @end
 
 /* ---------------------------------------------------------------- the host */
+
+/* Shared raised bezel for a toolbar control cluster. The shadow and hairline
+ * are intentionally low contrast so the capsule reads on a white title row. */
+static void PearToolbarDrawCapsule(NSRect frame, BOOL dark)
+{
+    if (frame.size.height < 36.0) {
+        frame.origin.y -= (36.0 - frame.size.height) / 2.0;
+        frame.size.height = 36.0;
+    }
+    NSBezierPath *bezel = [NSBezierPath bezierPathWithRoundedRect:
+                           CGRectInset(frame, 0.5, 0.0)
+                                                       xRadius:18 yRadius:18];
+    CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+    CGColorRef shadow = CGColorCreateGenericRGB(0, 0, 0, dark ? 0.13 : 0.09);
+    if (cg && shadow) {
+        CGContextSaveGState(cg);
+        CGContextSetShadowWithColor(cg, CGSizeMake(0, -3), 10.0, shadow);
+    }
+    if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.09] setFill];
+    else [[NSColor colorWithCalibratedWhite:1 alpha:1.0] setFill];
+    [bezel fill];
+    if (cg && shadow) CGContextRestoreGState(cg);
+    if (shadow) CGColorRelease(shadow);
+    if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.12] setStroke];
+    /* Reference capsules have no hairline outline; their soft shadow and
+     * white fill provide the separation from the titlebar. */
+    if (dark) {
+        bezel.lineWidth = 0.75;
+        [bezel stroke];
+    }
+}
 
 @interface PearToolbarHost : NSView
 @property (nonatomic, weak) NSWindow *pearWindow;
@@ -591,9 +647,9 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         }
         if (width <= 1) width = 180;
     } else if ([view isKindOfClass:[NSButton class]]) {
-        width = view.frame.size.width > 1 ? view.frame.size.width : 34;
+        width = view.frame.size.width > 1 ? view.frame.size.width : 36;
     } else {
-        width = view.frame.size.width > 1 ? view.frame.size.width : 34;
+        width = view.frame.size.width > 1 ? view.frame.size.width : 36;
     }
     if (width < 20) width = 20;
     width = ceil(width);
@@ -618,6 +674,7 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     PearToolbarButton *button = [[PearToolbarButton alloc] initWithFrame:NSZeroRect];
     button.pearItem = item;
     button.pearGroup = group;
+    button.pearVisualGroup = group;
     button.pearIndex = index;
     button.pearTitle = title ?: item.label ?: @"";
     BOOL enabled = item ? item.isEnabled : YES;
@@ -650,8 +707,10 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (view && [view respondsToSelector:@selector(menu)]) {
             NSMenuItem *first = [[view menu] itemArray].firstObject;
             if ([first.image isKindOfClass:[NSImage class]]) button.pearImage = first.image;
-            id cell = [view valueForKey:@"cell"];
-            NSInteger arrow = [[cell valueForKey:@"arrowPosition"] integerValue];
+            id cell = PearToolbarValue(view, @selector(cell));
+            SEL arrowSelector = NSSelectorFromString(@"arrowPosition");
+            NSInteger arrow = [cell respondsToSelector:arrowSelector]
+                ? ((NSInteger (*)(id, SEL))objc_msgSend)(cell, arrowSelector) : 0;
             button.pearShowsChevron = (arrow == 2);
         }
     }
@@ -704,6 +763,9 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         ? rawItems : @[];
     NSMutableArray<NSView *> *group = [NSMutableArray array];
     BOOL groupNavigational = NO;
+    /* Adjacent application-supplied image buttons share a capsule through the
+     * following menu button; standalone toolbar items retain independent caps. */
+    id appButtonCluster = nil;
 
     for (NSToolbarItem *item in items) {
         BOOL navigational = [item respondsToSelector:@selector(isNavigational)] &&
@@ -711,6 +773,7 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (group.count && navigational != groupNavigational) {
             if (groupNavigational) [_navigationalGroups addIndex:_elements.count];
             [self _appendGroup:group];
+            appButtonCluster = nil;
         }
         if (!group.count) groupNavigational = navigational;
         if (PearToolbarItemIsFlexibleSpace(item) || PearToolbarItemIsFixedSpace(item)) {
@@ -718,12 +781,14 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                 [_navigationalGroups addIndex:_elements.count];
             [self _appendGroup:group];
             [self _appendSpace:PearToolbarItemIsFlexibleSpace(item) ? 1 : 0];
+            appButtonCluster = nil;
             continue;
         }
 
         NSView *view = item.view;
         Class groupClass = NSClassFromString(@"NSToolbarItemGroup");
         if (groupClass && [item isKindOfClass:groupClass]) {
+            appButtonCluster = nil;
             NSArray *subitems = PearToolbarValue(item, @selector(subitems));
             NSInteger count = (NSInteger)[subitems count];
             if (count > 0) {
@@ -734,7 +799,7 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                     PearToolbarButton *button = [self _newButtonForItem:item
                                                                   index:index
                                                                   title:title
-                                                                  width:34
+                                                                  width:36
                                                                   group:item];
                     /* Group selection state drives the capsule. */
                     if ([item respondsToSelector:@selector(selectedIndex)])
@@ -747,12 +812,13 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
 
         Class searchClass = NSClassFromString(@"NSSearchToolbarItem");
         if (searchClass && [item isKindOfClass:searchClass]) {
+            appButtonCluster = nil;
             view = PearToolbarValue(item, @selector(searchField));
             if (view) {
-                /* A bare NSSearchField is invisible: give it the capsule
-                 * bezel and the item's placeholder like AppKit does. */
+                /* Keep the field's native editor transparent; the toolbar
+                 * host draws the shared raised capsule behind it. */
                 if ([view respondsToSelector:@selector(setBezeled:)])
-                    ((void (*)(id, SEL, BOOL))objc_msgSend)(view, @selector(setBezeled:), YES);
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(view, @selector(setBezeled:), NO);
                 id placeholder = PearToolbarValue(view, @selector(placeholderString));
                 if (![placeholder isKindOfClass:[NSString class]] || ![placeholder length]) {
                     if ([view respondsToSelector:@selector(setPlaceholderString:)])
@@ -765,11 +831,11 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                 CGFloat windowWidth = _pearWindow ? [[_pearWindow contentView] bounds].size.width : 0;
                 if (windowWidth > 0 && windowWidth < 1100.0) {
                     PearToolbarButton *button = [self _newButtonForItem:item index:-1
-                                                                 title:@"" width:34 group:nil];
+                                                                  title:@"" width:36 group:nil];
                     button.pearImage = [NSImage imageWithSystemSymbolName:@"magnifyingglass"
                                                  accessibilityDescription:@"Search"];
-                    button.pearInvokeTarget = _pearWindow;
-                    button.pearInvokeSelector = @selector(makeFirstResponder:);
+                    button.pearInvokeTarget = self;
+                    button.pearInvokeSelector = @selector(expandSearchField:);
                     button.pearInvokeArgument = view;
                     [group addObject:button];
                 } else {
@@ -787,7 +853,8 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             /* Pull-down menu toolbar item: a button with its image that pops
              * up the item's menu below itself. */
             PearToolbarButton *button = [self _newButtonForItem:item index:-1
-                                                          title:item.label width:34 group:nil];
+                                                           title:item.label width:36 group:nil];
+            button.pearVisualGroup = appButtonCluster;
             button.pearPopsMenu = YES;
             id menu = PearToolbarValue(item, @selector(menu));
             if ([menu isKindOfClass:[NSMenu class]]) {
@@ -799,6 +866,7 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                 }
             }
             [group addObject:button];
+            appButtonCluster = nil;
             continue;
         }
         if (view && popupClass && [view isKindOfClass:popupClass]) {
@@ -813,10 +881,13 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                  * image button that opens the menu (the open NSPopUpButton has
                  * no menu tracking of its own). */
                 id cell = PearToolbarValue(view, @selector(cell));
-                NSInteger arrow = [[cell valueForKey:@"arrowPosition"] integerValue];
-                CGFloat popupWidth = arrow == 2 ? 48.0 : 34.0;
+                SEL arrowSelector = NSSelectorFromString(@"arrowPosition");
+                NSInteger arrow = [cell respondsToSelector:arrowSelector]
+                    ? ((NSInteger (*)(id, SEL))objc_msgSend)(cell, arrowSelector) : 0;
+                CGFloat popupWidth = arrow == 2 ? 46.0 : 36.0;
                 PearToolbarButton *button = [self _newButtonForItem:item index:-1
                                                               title:item.label width:popupWidth group:nil];
+                button.pearVisualGroup = appButtonCluster;
                 button.pearPopsMenu = YES;
                 button.pearShowsChevron = (arrow == 2);
                 /* The glyph rides on the menu's hidden title item (Finder's
@@ -856,10 +927,11 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                     /* No glyph anywhere: the button draws its label, so give
                      * it the label's width instead of letting the text spill
                      * over its neighbours (Action over the search field). */
-                    CGFloat fit = MAX(34.0, ceil(PearToolbarTextWidth(item.label)) + 20.0);
+                    CGFloat fit = MAX(36.0, ceil(PearToolbarTextWidth(item.label)) + 20.0);
                     [self _addControlView:button width:fit];
                 }
                 [group addObject:button];
+                appButtonCluster = nil;
                 continue;
             }
         }
@@ -869,6 +941,22 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             } else {
                 NSButton *button = (NSButton *)view;
                 id image = PearToolbarValue(button, @selector(image));
+                if ([image isKindOfClass:[NSImage class]] && !button.title.length) {
+                    /* Preserve the application's target/action on its view,
+                     * while presenting image-only items in the shared bezel. */
+                    PearToolbarButton *presenter = [self _newButtonForItem:item
+                                                                      index:-1
+                                                                      title:@""
+                                                                      width:36
+                                                                      group:nil];
+                    presenter.pearImage = image;
+                    presenter.pearEnabled = item.isEnabled && button.isEnabled;
+                    if (!appButtonCluster) appButtonCluster = [NSObject new];
+                    presenter.pearVisualGroup = appButtonCluster;
+                    [group addObject:presenter];
+                    continue;
+                }
+                appButtonCluster = nil;
                 if (!button.title.length && item.label.length && !image)
                     button.title = item.label;
             }
@@ -879,26 +967,30 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (view && ([view isKindOfClass:[NSSegmentedControl class]] ||
                      [view isKindOfClass:[NSSearchField class]] ||
                      [view isKindOfClass:[NSTextField class]])) {
-            if ([view isKindOfClass:[NSSearchField class]] &&
-                [view respondsToSelector:@selector(setBezeled:)])
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(view, @selector(setBezeled:), YES);
+            appButtonCluster = nil;
+            if ([view isKindOfClass:[NSSearchField class]]) {
+                if ([view respondsToSelector:@selector(setBezeled:)])
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(view, @selector(setBezeled:), NO);
+            }
             [self _addControlView:view width:[self _widthForView:view item:item]];
             [group addObject:view];
             continue;
         }
         if (view && [view isKindOfClass:[NSView class]]) {
+            appButtonCluster = nil;
             /* Any other application-provided view keeps its natural size. */
             [self _addControlView:view width:[self _widthForView:view item:item]];
             [group addObject:view];
             continue;
         }
         if (view && [view respondsToSelector:@selector(segmentCount)]) {
+            appButtonCluster = nil;
             NSInteger count = ((NSInteger (*)(id, SEL))objc_msgSend)(view, @selector(segmentCount));
             for (NSInteger index = 0; index < count; index++) {
                 PearToolbarButton *button = [self _newButtonForItem:item
                                                               index:index
                                                               title:(index == 0 ? @"Back" : @"Forward")
-                                                              width:34 group:nil];
+                                                               width:36 group:nil];
                 [group addObject:button];
             }
             continue;
@@ -908,8 +1000,9 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
          * its label as a fallback). */
         id image = PearToolbarValue(item, @selector(image));
         NSString *label = item.label ?: @"";
-        CGFloat width = [image isKindOfClass:[NSImage class]] ? 34 :
-            MAX(34.0, ceil(PearToolbarTextWidth(label)) + 20.0);
+        appButtonCluster = nil;
+        CGFloat width = [image isKindOfClass:[NSImage class]] ? 36 :
+            MAX(36.0, ceil(PearToolbarTextWidth(label)) + 20.0);
         PearToolbarButton *button = [self _newButtonForItem:item index:-1
                                                       title:label width:width group:nil];
         [group addObject:button];
@@ -922,6 +1015,34 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (view.superview != self) [self addSubview:view];
     }
     [self layoutToolbarItems];
+}
+
+/* Replace the collapsed control before focusing: an unattached search field
+ * cannot receive mouse or keyboard input. Keep the same item and field alive. */
+- (void)expandSearchField:(NSView *)field
+{
+    for (NSUInteger i = 0; i < _elements.count; i++) {
+        id element = _elements[i];
+        if (![element isKindOfClass:[NSArray class]]) continue;
+        NSMutableArray *group = [element mutableCopy];
+        for (NSUInteger j = 0; j < group.count; j++) {
+            id candidate = group[j];
+            if (![candidate isKindOfClass:[PearToolbarButton class]] ||
+                [(PearToolbarButton *)candidate pearInvokeArgument] != field) continue;
+            NSToolbarItem *item = [(PearToolbarButton *)candidate pearItem];
+            CGFloat width = [self _widthForView:field item:item];
+            [candidate removeFromSuperview];
+            [_toolbarControls removeObjectIdenticalTo:candidate];
+            [self _addControlView:field width:width];
+            group[j] = field;
+            _elements[i] = group;
+            [self addSubview:field];
+            [self layoutToolbarItems];
+            [_pearWindow makeFirstResponder:field];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
 }
 
 - (void)layoutToolbarItems
@@ -941,11 +1062,20 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if ([el isKindOfClass:[NSArray class]]) {
             NSArray<NSView *> *views = el;
             CGFloat w = 0;
-            for (NSView *v in views) {
+            for (NSUInteger k = 0; k < views.count; k++) {
+                NSView *v = views[k];
+                if (k == 0 || !PearToolbarButtonsShareGroup(views[k - 1], v))
+                    w += PearToolbarGroupPadding(v);
                 NSNumber *stored = objc_getAssociatedObject(v, kPearToolbarWidthKey);
-                w += stored ? [stored doubleValue] : 34.0;
+                w += stored ? [stored doubleValue] : 36.0;
+                if (k + 1 < views.count &&
+                    !PearToolbarButtonsShareGroup(v, views[k + 1])) {
+                    w += PearToolbarGroupPadding(v);
+                    w += PEAR_ITEM_GAP;
+                } else if (k + 1 == views.count) {
+                    w += PearToolbarGroupPadding(v);
+                }
             }
-            if (views.count > 1) w += PEAR_ITEM_GAP * (views.count - 1);
             widths[i] = w;
             kinds[i] = 2;
             total += w;
@@ -961,17 +1091,17 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
      * its leading toolbar items right of the sidebar material; when the
      * toolbar starts with navigational items (Finder's Back/Forward), the
      * title follows them and the remaining groups are right-aligned.  Other
-     * unified windows keep the title beside the traffic lights (x = 82). */
+     * unified windows keep the title beside the inset traffic lights. */
     BOOL hasNav = _navigationalGroups.count > 0;
     CGFloat baseMargin = PEAR_EDGE_MARGIN;
     CGFloat leadingContentEnd = PEAR_EDGE_MARGIN;
-    CGFloat titleOrigin = 82.0;
+    CGFloat titleOrigin = 108.0;
     if (_pearUnified && _pearWindow) {
         id rawTitle = PearToolbarValue(_pearWindow, @selector(title));
         id rawSubtitle = PearToolbarValue(_pearWindow, @selector(subtitle));
         CGFloat block = 0;
         if ([rawTitle isKindOfClass:[NSString class]] && [rawTitle length]) {
-            NSDictionary *titleAttrs = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:13] };
+            NSDictionary *titleAttrs = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:15] };
             block = MAX(block, [(NSString *)rawTitle sizeWithAttributes:titleAttrs].width);
         }
         if ([rawSubtitle isKindOfClass:[NSString class]] && [rawSubtitle length]) {
@@ -979,7 +1109,10 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             block = MAX(block, [(NSString *)rawSubtitle sizeWithAttributes:subAttrs].width);
         }
         CGFloat sidebarWidth = PearToolbarSidebarWidth(_pearWindow);
-        baseMargin = sidebarWidth > 1 ? sidebarWidth + 14.0 : PEAR_EDGE_MARGIN;
+        /* Navigation begins after the sidebar pane with a 16 pt gutter,
+         * matching the reference's measured gap between the inset material
+         * and the leading capsule. */
+        baseMargin = sidebarWidth > 1 ? sidebarWidth + 16.0 : PEAR_EDGE_MARGIN;
         if (hasNav) {
             NSUInteger lastNav = _navigationalGroups.lastIndex;
             CGFloat navWidth = 0;
@@ -987,10 +1120,10 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                 if (kinds[i] == 2) navWidth += widths[i];
                 else if (kinds[i] == 0) navWidth += PEAR_FIXED_SPACE;
             }
-            titleOrigin = baseMargin + navWidth + 28.0;
+            titleOrigin = baseMargin + navWidth + 11.0;
             leadingContentEnd = MAX(baseMargin, titleOrigin + ceil(block) + 12.0);
         } else {
-            titleOrigin = 82.0;
+            titleOrigin = 108.0;
             baseMargin = MAX(baseMargin, titleOrigin + ceil(block) + 12.0);
             leadingContentEnd = baseMargin;
         }
@@ -1118,13 +1251,23 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             }
             continue;
         }
-        if ((NSInteger)i == extraBeforeGroupIndex)
-            x = width - PEAR_EDGE_MARGIN - (total - navWidthForLayout);
+        /* The title follows navigation but is not an element in this array.
+         * Reserve its space even when an expanded search leaves no flex gap. */
+        if (hasNav && _pearUnified && i > _navigationalGroups.lastIndex)
+            x = MAX(x, leadingContentEnd);
+        if ((NSInteger)i == extraBeforeGroupIndex) {
+            /* A newly expanded search field may consume the spare width.
+             * Never right-align the trailing items back across the title. */
+            x = MAX(leadingContentEnd,
+                    width - PEAR_EDGE_MARGIN - (total - navWidthForLayout));
+        }
         NSArray<NSView *> *views = _elements[i];
         for (NSUInteger k = 0; k < views.count; k++) {
             NSView *v = views[k];
+            if (k == 0 || !PearToolbarButtonsShareGroup(views[k - 1], v))
+                x += PearToolbarGroupPadding(v);
             NSNumber *stored = objc_getAssociatedObject(v, kPearToolbarWidthKey);
-            CGFloat w = stored ? [stored doubleValue] : 34.0;
+            CGFloat w = stored ? [stored doubleValue] : 36.0;
             CGFloat h = PEAR_ITEM_HEIGHT;
             if ([v isKindOfClass:[NSSearchField class]] ||
                 [v isKindOfClass:[NSTextField class]] ||
@@ -1138,10 +1281,24 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
                 CGFloat remaining = width - PEAR_EDGE_MARGIN - x;
                 if (w > remaining) w = MAX(20.0, remaining);
             }
-            CGFloat rowHeight = MIN(PEAR_ITEM_ROW_HEIGHT, height);
-            CGFloat y = floor((rowHeight - h) / 2.0);
+            /* Unified chrome has one shared title/control centerline. Using
+             * the ordinary 44 pt row inside its 52 pt host lowers controls
+             * by four pixels relative to the title and traffic lights. */
+            /* The unified host extends below the chrome to contain capsule
+             * shadows. Keep the controls centered in the original chrome row. */
+            CGFloat shadowInset = _pearUnified ? 32.0 : 0.0;
+            CGFloat rowHeight = _pearUnified ? MAX(0.0, height - shadowInset)
+                                              : MIN(PEAR_ITEM_ROW_HEIGHT, height);
+            CGFloat y = shadowInset + floor((rowHeight - h) / 2.0);
             [v setFrame:NSMakeRect(round(x), y, w, h)];
-            x += w + ((k + 1 < views.count) ? PEAR_ITEM_GAP : 0);
+            x += w;
+            if (k + 1 < views.count &&
+                !PearToolbarButtonsShareGroup(v, views[k + 1])) {
+                x += PearToolbarGroupPadding(v);
+                x += PEAR_ITEM_GAP;
+            } else if (k + 1 == views.count) {
+                x += PearToolbarGroupPadding(v);
+            }
         }
     }
 }
@@ -1164,22 +1321,59 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         if (dark) {
             [[NSColor colorWithCalibratedWhite:0.12 alpha:0.96] setFill];
             NSRectFill(b);
-            [[NSColor colorWithCalibratedWhite:0.65 alpha:0.18] setFill];
-            NSRectFill(NSMakeRect(0, 0, b.size.width, 1));
         } else {
-            /* Very light chrome blending into the white content, subtle bottom line. */
+            /* Very light chrome blending into the white content.  No bottom
+             * rule: the reference toolbars blend straight into the content
+             * below (the host height still reserves the same spacing). */
             [[NSColor colorWithCalibratedWhite:249.0 / 255.0 alpha:1.0] setFill];
             NSRectFill(b);
-            [[NSColor colorWithCalibratedWhite:0 alpha:0.08] setFill];
-            NSRectFill(NSMakeRect(0, 0, b.size.width, 1));
         }
     } else {
         /* Unified window: the title row overlays the window background (white
          * in light, 30 grey in dark) and an inset sidebar material, so keep the
-         * host transparent and only add the hairline under the item row. */
-        if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.10] setFill];
-        else [[NSColor colorWithCalibratedWhite:0 alpha:0.07] setFill];
-        NSRectFill(NSMakeRect(0, 0, b.size.width, 1));
+         * host transparent and draw no separator under the toolbar — the
+         * reference (Finder and Activity Monitor) has no rule there, and the
+         * 52 pt chrome height already provides the spacing to the content. */
+    }
+
+    /* Fixed/flexible spaces delimit the visual groups. A run may contain
+     * several independent items (for example Share, Tags and Action); keep
+     * their individual hit targets while painting one continuous capsule. */
+    for (id element in _elements) {
+        if (![element isKindOfClass:[NSArray class]]) continue;
+        NSArray<NSView *> *views = element;
+        for (NSUInteger i = 0; i < views.count;) {
+            NSView *first = views[i];
+            if (![first isKindOfClass:[PearToolbarButton class]]) {
+                /* Native search controls keep their text editor and event
+                 * handling, while the shared host supplies the outer bezel. */
+                if ([first isKindOfClass:[NSSearchField class]]) {
+                    NSRect frame = first.frame;
+                    PearToolbarDrawCapsule(frame, dark);
+                }
+                i++;
+                continue;
+            }
+            NSUInteger end = i;
+            while (end + 1 < views.count &&
+                   PearToolbarButtonsShareGroup(views[end], views[end + 1]))
+                end++;
+            NSRect frame = NSUnionRect(first.frame, views[end].frame);
+            CGFloat groupPadding = PearToolbarGroupPadding(first);
+            frame.origin.x -= groupPadding;
+            frame.size.width += groupPadding * 2.0;
+            PearToolbarDrawCapsule(frame, dark);
+            if ([(PearToolbarButton *)first pearGroup]) {
+                [[NSColor colorWithCalibratedWhite:(dark ? 1 : 0)
+                                              alpha:(dark ? 0.12 : 0.06)] setFill];
+                for (NSUInteger k = i; k < end; k++) {
+                    CGFloat dividerX = NSMaxX(views[k].frame);
+                    NSRectFill(NSMakeRect(round(dividerX), frame.origin.y + 8,
+                                          1, MAX(0, frame.size.height - 16)));
+                }
+            }
+            i = end + 1;
+        }
     }
 
     if (!_pearUnified || !_pearWindow) return;
@@ -1239,9 +1433,16 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
             [b setNeedsDisplay:YES];
         }
     }
-    /* Invoke the action on the item (or the group for a group subitem) once,
-     * matching AppKit's sender semantics. */
-    PearInvokeToolbarItem(item, index);
+    /* NSToolbarItemGroup owns the target/action for its subitems.  The
+     * synthesized buttons retain the subitem as their display item, but the
+     * callback sender must be the parent group so its delegate sees the
+     * updated selectedIndex (as Finder's viewClicked: expects). */
+    id actionItem = item;
+    if ([sender isKindOfClass:[PearToolbarButton class]]) {
+        id parentGroup = [(PearToolbarButton *)sender pearGroup];
+        if (parentGroup) actionItem = parentGroup;
+    }
+    PearInvokeToolbarItem(actionItem, index);
     [self setNeedsDisplay:YES];
 }
 
@@ -1298,13 +1499,23 @@ static void PearLayoutWindowToolbarInner(NSWindow *window)
     host.pearUnified = unified;
     CGFloat chrome = unified ? PEAR_UNIFIED_HEIGHT : PEAR_TOOLBAR_HEIGHT;
     CGFloat boundsHeight = content.bounds.size.height;
-    CGFloat height = MIN(chrome, MAX(0.0, boundsHeight));
+    /* Preserve room below the unified row for the capsule's blurred shadow;
+     * otherwise the host's rectangular view clip cuts it off at the row edge. */
+    CGFloat shadowInset = unified ? 32.0 : 0.0;
+    CGFloat height = MIN(chrome + shadowInset, MAX(0.0, boundsHeight));
     CGFloat y = boundsHeight - height;
     CGRect frame = NSMakeRect(0, y, content.bounds.size.width, height);
     if (!CGRectEqualToRect(host.frame, frame))
         [host setFrame:frame];
     else
         [host layoutToolbarItems];
+    /* NSSplitViewController can append or re-append its pane views after the
+     * toolbar is installed. OpenBackend hit-tests subviews in reverse order,
+     * so a full-height pane above this host would consume clicks in the
+     * toolbar region. Keep the chrome host last (frontmost) after pane layout. */
+    NSArray<NSView *> *subviews = content.subviews;
+    if (host.superview == content && subviews.lastObject != host)
+        [content addSubview:host];
     [host setNeedsDisplay:YES];
 }
 

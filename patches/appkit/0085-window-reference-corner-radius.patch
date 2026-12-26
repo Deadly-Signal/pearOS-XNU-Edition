@@ -1,0 +1,13 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -158,7 +158,9 @@
+     if (!sWindows) sWindows = [NSMapTable strongToWeakObjectsMapTable];
+     [sWindows setObject:w forKey:@(o->win.id)];
+     ws_win_set_event_mask(c, &o->win, -1);
+-    if ([w hasShadow]) ws_win_shadow(c, &o->win, tb ? 16 : 12, tb ? 1 : 2);
++    /* The reference titled Finder window has a softly rounded ~20 pt corner;
++     * keep smaller radius for borderless menus/panels. */
++    if ([w hasShadow]) ws_win_shadow(c, &o->win, tb ? 20 : 12, tb ? 1 : 2);
+     return o;
+ }
+ 

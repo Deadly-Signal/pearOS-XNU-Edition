@@ -192,6 +192,11 @@ compile_dock() {
         < "$ROOT/patches/pearOS-apps/0048-dock-darwin-client.patch"
     patch --batch --silent --forward --fuzz=0 -p2 -d "$work" \
         < "$ROOT/patches/pearOS-apps/0063-dock-ca-context-binding.patch"
+    # Quit through the AppKit notify channel and open Trash/folders in Finder.
+    patch --silent --forward --fuzz=0 -p1 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0068-dock-quit-trash-folder-actions.patch"
+    patch --silent --forward --fuzz=0 -p1 -d "$work" \
+        < "$ROOT/patches/pearOS-apps/0069-dock-menu-image-backed-text.patch"
 
     local -a names=(
         main DockPrefs DockServices DockServer DockAlea DockNotify DockWindow
@@ -261,6 +266,8 @@ compile_finder() {
         < "$ROOT/patches/pearOS-apps/0052-finder-use-sdk-bookmark-options.patch"
     patch --silent --forward --fuzz=0 -p2 -d "$src" \
         < "$ROOT/patches/pearOS-apps/0059-finder-recents-empty-state.patch"
+    patch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0070-finder-reference-window-geometry.patch"
     cp "$src/main.m" "$patched_main"
     patch --silent --forward -p1 -d "$OBJ/finder" \
         < "$ROOT/patches/pearOS-apps/0010-finder-log-desktop-ready.patch"

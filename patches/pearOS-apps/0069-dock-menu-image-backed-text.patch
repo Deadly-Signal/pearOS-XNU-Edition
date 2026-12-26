@@ -1,0 +1,48 @@
+--- a/DockMenu.m
++++ b/DockMenu.m
+@@ -9,10 +9,33 @@
+ { NSArray<DockMenuItem *> *items; CALayer *panel; CALayer *hi; DockMenu *sub; NSInteger hot; CGRect rect; NSMutableArray *rows; }
+ - (instancetype)initWithItems:(NSArray<DockMenuItem *> *)it { if (!(self = [super init])) return nil; items = it; hot = -1; rows = [NSMutableArray array]; return self; }
+ - (CGRect)frame { return rect; }
+-- (CATextLayer *)text:(NSString *)s bold:(BOOL)b color:(CGColorRef)c
++- (CALayer *)text:(NSString *)s bold:(BOOL)b color:(CGColorRef)c
+ {
+-	CATextLayer *t = [CATextLayer layer]; t.string = s; t.fontSize = 13; t.contentsScale = 1; t.foregroundColor = c;
+-	CTFontRef __unsafe_unretained f = CTFontCreateUIFontForLanguage(b ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, 13, NULL); t.font = (__bridge CFTypeRef)f; CFRelease((__bridge CFTypeRef)f); return t;
++	/* Image-backed CALayers are supported by the WindowServer CA commit stream. */
++	CTFontRef __unsafe_unretained f = CTFontCreateUIFontForLanguage(b ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, 13, NULL);
++	NSDictionary *attributes = @{ (__bridge id)kCTFontAttributeName: (id)f,
++		(__bridge id)kCTForegroundColorAttributeName: (__bridge id)c };
++	NSAttributedString *text = [[NSAttributedString alloc] initWithString: s attributes: attributes];
++	CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text);
++	CGFloat width = MAX(1, ceil(CTLineGetTypographicBounds(line, NULL, NULL, NULL)));
++	size_t pixelWidth = (size_t)ceil(width), pixelHeight = 20;
++	uint8_t *pixels = calloc(pixelHeight, pixelWidth * 4);
++	CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
++	CGContextRef bitmap = pixels && space ? CGBitmapContextCreate(pixels, pixelWidth, pixelHeight, 8,
++		pixelWidth * 4, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : NULL;
++	if (space) CGColorSpaceRelease(space);
++	if (bitmap) {
++		CGContextSetTextPosition(bitmap, 0, 3);
++		CTLineDraw(line, bitmap);
++		CGImageRef image = CGBitmapContextCreateImage(bitmap);
++		CALayer *layer = [CALayer layer];
++		layer.frame = CGRectMake(0, 0, width, pixelHeight);
++		if (image) layer.contents = (__bridge_transfer id)image;
++		CGContextRelease(bitmap);
++		free(pixels); CFRelease(line); CFRelease((__bridge CFTypeRef)f); return layer;
++	}
++	free(pixels); CFRelease(line); CFRelease((__bridge CFTypeRef)f);
++	return [CALayer layer];
+ }
+ - (CGFloat)widthOf:(NSString *)s bold:(BOOL)b
+ {
+@@ -37,3 +60,5 @@
+-		CATextLayer *t = [self text: i.title bold: i.isTitle color: (i.enabled || i.isTitle) ? white : grey]; t.frame = CGRectMake(22, cy + 2, w - 44, kRow - 2); [panel addSublayer: t];
+-		if (i.checked) { CATextLayer *c = [self text: @"✓" bold: NO color: white]; c.frame = CGRectMake(6, cy + 2, 14, kRow - 2); [panel addSublayer: c]; }
+-		if (i.submenu) { CATextLayer *c = [self text: @"›" bold: NO color: white]; c.frame = CGRectMake(w - 18, cy + 2, 12, kRow - 2); [panel addSublayer: c]; }
++		/* Preserve each rendered image's intrinsic size; stretching the layer
++		 * to the row width also stretches its glyphs. */
++		CALayer *t = [self text: i.title bold: i.isTitle color: (i.enabled || i.isTitle) ? white : grey]; CGRect tf = t.frame; tf.origin = CGPointMake(22, cy + 2); t.frame = tf; [panel addSublayer: t];
++		if (i.checked) { CALayer *c = [self text: @"✓" bold: NO color: white]; CGRect f = c.frame; f.origin = CGPointMake(6, cy + 2); c.frame = f; [panel addSublayer: c]; }
++		if (i.submenu) { CALayer *c = [self text: @"›" bold: NO color: white]; CGRect f = c.frame; f.origin = CGPointMake(w - 18, cy + 2); c.frame = f; [panel addSublayer: c]; }

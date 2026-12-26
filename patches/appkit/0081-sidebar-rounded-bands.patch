@@ -1,0 +1,52 @@
+--- a/decompiled/src/NSSplitViewController.m
++++ b/decompiled/src/NSSplitViewController.m
+@@ -102,29 +102,37 @@
+         if (shadow) CGColorRelease(shadow);
+ 
+         if (!dark) {
+-            /* Match the reference recreation's CSS material: #e6f6fc at the
+-             * top, fading to #f7f7f7 over the upper 45%, then staying neutral. */
+-            [NSGraphicsContext saveGraphicsState];
+-            [path addClip];
+-            const NSInteger steps = 64;
++            /* Match the reference's pale cyan top wash fading into its neutral
++             * lower material. Draw per-row rounded runs instead of relying on
++             * a path clip: Onyx2D's current clip is rectangular, which would
++             * leave square corners over the rounded base silhouette. */
++            const NSInteger steps = 252;
++            CGFloat bandHeight = CGRectGetHeight(material) / (CGFloat)steps;
+             for (NSInteger step = 0; step < steps; step++) {
+                 CGFloat fromBottom = ((CGFloat)step + 0.5) / (CGFloat)steps;
+                 CGFloat fromTop = 1.0 - fromBottom;
+                 CGFloat fade = MIN(1.0, fromTop / 0.45);
++                CGFloat edgeDistance = MIN(fromBottom, fromTop) *
++                    CGRectGetHeight(material);
++                CGFloat inset = 0.0;
++                if (edgeDistance < radius) {
++                    CGFloat inside = radius - edgeDistance;
++                    inset = radius - sqrt(MAX(0.0, radius * radius -
++                                                   inside * inside));
++                }
+                 CGFloat stripY = CGRectGetMinY(material) +
+                     CGRectGetHeight(material) * (CGFloat)step / (CGFloat)steps;
+-                CGFloat stripH = CGRectGetHeight(material) / (CGFloat)steps + 1.0;
+-                CGFloat red = 230.0 + (247.0 - 230.0) * fade;
+-                CGFloat green = 246.0 + (247.0 - 246.0) * fade;
+-                CGFloat blue = 252.0 + (247.0 - 252.0) * fade;
++                CGFloat red = 226.0 + (247.0 - 226.0) * fade;
++                CGFloat green = 246.0 + (249.0 - 246.0) * fade;
++                CGFloat blue = 252.0 + (250.0 - 252.0) * fade;
+                 [[NSColor colorWithCalibratedRed:red / 255.0
+                                             green:green / 255.0
+                                              blue:blue / 255.0
+                                             alpha:1.0] setFill];
+-                NSRectFill(CGRectMake(CGRectGetMinX(material), stripY,
+-                                      CGRectGetWidth(material), stripH));
++                NSRectFill(CGRectMake(CGRectGetMinX(material) + inset,
++                                      stripY, CGRectGetWidth(material) - inset * 2,
++                                      bandHeight + 1.0));
+             }
+-            [NSGraphicsContext restoreGraphicsState];
+         }
+ 
+         /* The one-pixel inner highlight follows the rounded edge of the

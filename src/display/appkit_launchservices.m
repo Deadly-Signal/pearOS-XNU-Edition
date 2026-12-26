@@ -55,6 +55,10 @@ static void PearLSLoadSymbols(void)
     sLSASNExtract = (PearLSASNExtractFn)dlsym(sLSLibrary, "_LSASNExtractHighAndLowParts");
 }
 
+extern uint32_t notify_register_dispatch(const char *name, int *out_token,
+    dispatch_queue_t queue, void (^handler)(int token));
+extern uint32_t notify_get_state(int token, uint64_t *state64);
+
 @interface NSApplication (PearLSPrivate)
 - (void)_openAddWindow:(NSWindow *)window;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
@@ -184,6 +188,26 @@ static void PearLSRegister(void)
                 }
             });
         (void)status;
+        /* Dock's Quit item sets the target pid and posts this notification.
+         * Routing it through -terminate: preserves applicationShouldTerminate:
+         * so apps can veto or clean up before exiting. */
+        int quitToken = 0;
+        notify_register_dispatch("org.puredarwin.appkit.quit", &quitToken,
+            dispatch_get_main_queue(), ^(int t) {
+                uint64_t target = 0;
+                uint32_t state = notify_get_state(t, &target);
+                if (state == 0 && (pid_t)target == getpid()) {
+                    NSApplication *app = [NSApplication sharedApplication];
+                    if ([app respondsToSelector:@selector(terminate:)]) {
+                        fprintf(stderr, "appkit-ls: Dock quit request pid=%d\n", getpid());
+                        ((void (*)(id, SEL, id))objc_msgSend)(app, @selector(terminate:), nil);
+                    } else {
+                        fprintf(stderr, "appkit-ls: Dock quit unavailable pid=%d (NSApplication has no terminate:)\n", getpid());
+                    }
+                } else if (state != 0) {
+                    fprintf(stderr, "appkit-ls: Dock quit state read failed status=%u\n", state);
+                }
+            });
         [[NSNotificationCenter defaultCenter] addObserverForName:@"PearAppKitReopenRequest"
             object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
                 (void)note;

@@ -9,7 +9,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always push directly to the default branch.
 - Use meson build (and cargo for rust subprojects).
 - Fix rust warnings when possible.
-- Always add the `SPDX-License-Identifier: MIT` to our own code.
+- Include the `SPDX-License-Identifier: MIT` to our own code.
 - Don't track user reports to `todo.md` unless explicitly asked to.
 - All risky implementations are accepted.
 - All QEMU-related tests should be off by default and instead use a variable(s)/preprocessor(s) to toggle them on.
@@ -31,7 +31,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Check things out and at least attempt a quick test before concluding that a given task will take a long time or is too large.
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
-- **You should prefer copying and editing the source file directly into a temp directory, and then create a patch file out of the edited file.**
+- **Important: You should prefer copying and editing the source file directly into a temp directory, and then create a patch file out of the edited file.** Also explicitly tell this to all subagents when they need to modify files. Generate patches from Git (`git diff --full-index` or `git format-patch`) and apply them with `git apply --3way` / `git am --3way`; do not hand-edit hunk headers or rely on `patch --fuzz`. See `docs/PATCHING.md`.
 - README should be short and concise.
 - Always commit both `xnu` (xnu must be pushed first) and this local repo and keep them in sync.
 - Prefer early return for failure/success on test scripts whenever possible.
@@ -72,6 +72,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Its good to also have automated build scripts (auto download, setup, etc).
 - Always use websearch when unsure or to look up a solution for a problem you are facing.
 - We need to crosscompile the kernel here.
+- Always default your subagents to `GPT-6 Luna` model; Use another model only if it's unavailable. `GPT-6 Luna` require very detailed instructions.
 - Always document important things you find in `docs/`.
 - Never commit with another git identity, use local repo identity.
 - Never commit closed source Apple's binaries/KDK/Sdk files.

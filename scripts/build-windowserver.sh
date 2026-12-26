@@ -66,6 +66,11 @@ patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
 cp "$WS/src/ca_scene.c" "$OBJ/ca_scene.c"
 patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
     < "$ROOT/patches/windowserver/0008-premultiplied-image-blend.patch"
+# Event taps must tell a right-button release (type 4) from a left-button
+# release (type 2); the post-release button mask alone cannot, so preserve
+# the released-button mask in the mouse-up record's key field.
+patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
+    < "$ROOT/patches/windowserver/0009-preserve-released-mouse-button-for-event-taps.patch"
 
 # Use the headers from the exact PureDarwin and XNU submodule revisions. This
 # avoids requiring Apple's SDK or a host-installed SDK package for a cross-build.

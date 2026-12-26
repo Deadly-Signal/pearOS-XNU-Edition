@@ -1,0 +1,101 @@
+--- a/decompiled/src/NSSplitViewController.m
++++ b/decompiled/src/NSSplitViewController.m
+@@ -8,7 +8,7 @@
+  * Sidebar panes (NSSplitViewItemBehaviorSidebar) paint the inset rounded
+  * material of the pearOS reference behind their content: the split view pane
+  * starts below the window's unified toolbar chrome and the material is inset
+- * by 8 pt with a 16 pt corner radius, in the light or dark window appearance.
++ * by 8 pt with an 18 pt corner radius, in the light or dark window appearance.
+  */
+ #import "NSSplitViewController.h"
+ #import "NSSplitViewItem.h"
+@@ -30,10 +30,12 @@
+ /* Drawing selectors provided by appkit_window_api.m on these open classes. */
+ @interface NSBezierPath (PearSplitDrawing)
+ - (void)fill;
++- (void)stroke;
+ - (void)addClip;
+ @end
+ @interface NSColor (PearSplitDrawing)
+ - (void)setFill;
++- (void)setStroke;
+ @end
+ 
+ @interface NSSplitViewController ()
+@@ -72,36 +74,64 @@
+     for (NSValue *value in frames) {
+         CGRect pane = [value rectValue];
+         if (pane.size.width < 2 || pane.size.height < 2) continue;
+-        /* inset 8 pt from the window edges (left/bottom/top of the pane) with a
+-         * 16 pt radius, rounded material behind the sidebar rows */
++        /* inset 8 pt from the window edges (left/bottom/top of the pane) with an
++         * 18 pt radius, rounded material behind the sidebar rows */
+         CGRect material = CGRectInset(pane, 8.0, 8.0);
+         if (material.size.width <= 1 || material.size.height <= 1) continue;
+-        CGFloat radius = MIN(16.0, MIN(material.size.width, material.size.height) / 2.0);
++        CGFloat radius = MIN(18.0, MIN(material.size.width, material.size.height) / 2.0);
+         NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:material
+                                                               xRadius:radius yRadius:radius];
++        /* Paint the material's soft drop shadow separately so the gradient
++         * remains clean and the rounded silhouette gets one continuous edge. */
++        CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
++        CGColorRef shadow = CGColorCreateGenericRGB(0, 0, 0, 0.05);
++        if (cg && shadow) {
++            CGContextSaveGState(cg);
++            CGContextSetShadowWithColor(cg, CGSizeMake(2.0, -2.0), 18.0, shadow);
++        }
+         if (dark) {
+             [[NSColor colorWithCalibratedRed:44 / 255.0 green:47 / 255.0 blue:52 / 255.0 alpha:0.72] setFill];
+         } else {
+-            /* The reference drifts from cool blue-grey at the toolbar to
+-             * neutral near the bottom; retain that wash without hard bands. */
++            [[NSColor colorWithCalibratedRed:247 / 255.0
++                                        green:247 / 255.0
++                                         blue:247 / 255.0
++                                        alpha:1.0] setFill];
++        }
++        [path fill];
++        if (cg && shadow) CGContextRestoreGState(cg);
++        if (shadow) CGColorRelease(shadow);
++
++        if (!dark) {
++            /* Match the reference recreation's CSS material: #e6f6fc at the
++             * top, fading to #f7f7f7 over the upper 45%, then staying neutral. */
+             [NSGraphicsContext saveGraphicsState];
+             [path addClip];
+-            const NSInteger steps = 24;
++            const NSInteger steps = 64;
+             for (NSInteger step = 0; step < steps; step++) {
+-                CGFloat t = (CGFloat)step / (CGFloat)(steps - 1);
++                CGFloat fromBottom = ((CGFloat)step + 0.5) / (CGFloat)steps;
++                CGFloat fromTop = 1.0 - fromBottom;
++                CGFloat fade = MIN(1.0, fromTop / 0.45);
+                 CGFloat stripY = CGRectGetMinY(material) +
+                     CGRectGetHeight(material) * (CGFloat)step / (CGFloat)steps;
+                 CGFloat stripH = CGRectGetHeight(material) / (CGFloat)steps + 1.0;
+-                [[NSColor colorWithCalibratedRed:(249.0 - 6.0 * t) / 255.0
+-                                            green:249.0 / 255.0
+-                                             blue:(249.0 + 5.0 * t) / 255.0
+-                                            alpha:0.86] setFill];
++                CGFloat red = 230.0 + (247.0 - 230.0) * fade;
++                CGFloat green = 246.0 + (247.0 - 246.0) * fade;
++                CGFloat blue = 252.0 + (247.0 - 252.0) * fade;
++                [[NSColor colorWithCalibratedRed:red / 255.0
++                                            green:green / 255.0
++                                             blue:blue / 255.0
++                                            alpha:1.0] setFill];
+                 NSRectFill(CGRectMake(CGRectGetMinX(material), stripY,
+                                       CGRectGetWidth(material), stripH));
+             }
+             [NSGraphicsContext restoreGraphicsState];
+         }
+-        if (dark) [path fill];
++
++        /* The one-pixel inner highlight follows the rounded edge of the
++         * material without adding a heavy border to the light sidebar. */
++        [[NSColor colorWithCalibratedWhite:1 alpha:(dark ? 0.14 : 0.92)] setStroke];
++        path.lineWidth = 1.0;
++        [path stroke];
+     }
+ }
+ 

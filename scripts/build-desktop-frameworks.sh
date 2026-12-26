@@ -252,7 +252,24 @@ for appearance_patch in \
     0062-unified-title-subtitle-stacking \
     0063-light-theme-table-drawing \
     0064-fullsize-content-no-extra-titlebar \
-    0065-scrollable-table-document-height; do
+    0065-scrollable-table-document-height \
+    0066-mouse-click-arrival-timing \
+    0069-menu-hover-submenus \
+    0070-nsview-autoresizing-layout \
+    0071-textfield-requested-typography \
+    0072-nsworkspace-load-icon-provider \
+    0073-unified-toolbar-titlebar-hit \
+    0074-unified-traffic-light-inset \
+    0076-table-header-appearance \
+    0077-table-header-alignment-sort \
+    0078-sidebar-reference-gradient \
+    0079-title-reference-typography \
+    0080-traffic-light-reference-geometry \
+    0081-sidebar-rounded-bands \
+    0082-sidebar-content-inside-material \
+    0083-search-field-editable \
+    0084-sidebar-subtle-shadow \
+    0085-window-reference-corner-radius; do
     if [ -f "$ROOT/patches/appkit/$appearance_patch.patch" ]; then
         patch --silent --forward --fuzz=0 -p1 -d "$APPKIT_PATCHED" \
             < "$ROOT/patches/appkit/$appearance_patch.patch"
@@ -615,7 +632,8 @@ compile_appkit() {
         -o "$OBJ/appkit/appkit-terminal-compat.o" >>"$LOG" 2>&1
     local appkit_extra=()
     for extra in appkit_window_api appkit_launchservices \
-        appkit_outline_compat appkit_toolbar_compat appkit_filehandle_compat \
+        appkit_outline_compat appkit_browser_compat \
+        appkit_toolbar_compat appkit_filehandle_compat \
         pear_theme appkit_appearance appkit_window_chrome; do
         if [ -f "$ROOT/src/display/$extra.m" ]; then
             echo "==> AppKit compatibility $extra.m"

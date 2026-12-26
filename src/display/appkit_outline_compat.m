@@ -19,6 +19,10 @@
 - (NSPoint)convertPoint:(NSPoint)point fromView:(nullable NSView *)view;
 @end
 
+@interface NSBezierPath (PearOutlineDrawing)
+- (void)fill;
+@end
+
 static const void *kPearOutlineStateKey = &kPearOutlineStateKey;
 static const void *kPearScrollStyleKey = &kPearScrollStyleKey;
 
@@ -40,6 +44,11 @@ static const void *kPearScrollStyleKey = &kPearScrollStyleKey;
 @property (nonatomic) BOOL floatsGroupRows;
 @property (nonatomic) BOOL allowsEmptySelection;
 @property (nonatomic) BOOL rowsDirty;
+@property (nonatomic) SEL doubleAction;
+@property (nonatomic, weak) id target;
+@property (nonatomic) SEL action;
+@property (nonatomic) NSInteger clickedRow;
+@property (nonatomic) NSInteger clickedColumn;
 @end
 
 @implementation PearOutlineState
@@ -55,6 +64,8 @@ static const void *kPearScrollStyleKey = &kPearScrollStyleKey;
         _reusePool = [NSMutableDictionary dictionary];
         _selectedRows = [NSMutableIndexSet indexSet];
         _rowsDirty = YES;
+        _clickedRow = -1;
+        _clickedColumn = -1;
     }
     return self;
 }
@@ -201,6 +212,9 @@ static void PearRecycleCells(NSOutlineView *view)
 @property (nullable, weak) id delegate;
 @property (readonly) NSInteger numberOfRows;
 @property (readonly) NSInteger selectedRow;
+@property SEL doubleAction;
+@property (readonly) NSInteger clickedRow;
+@property (readonly) NSInteger clickedColumn;
 @property (readonly, copy) NSIndexSet *selectedRowIndexes;
 - (void)reloadData;
 - (void)expandItem:(nullable id)item;
@@ -228,6 +242,17 @@ static void PearRecycleCells(NSOutlineView *view)
      * grows beyond its clip view. */
     return YES;
 }
+
+- (SEL)doubleAction { return PearState(self).doubleAction; }
+- (void)setDoubleAction:(SEL)action { PearState(self).doubleAction = action; }
+/* View-based outlines have no action cell in the pinned core. Keep their
+ * target/action independently instead of silently sending setters to nil. */
+- (id)target { return PearState(self).target; }
+- (void)setTarget:(id)target { PearState(self).target = target; }
+- (SEL)action { return PearState(self).action; }
+- (void)setAction:(SEL)action { PearState(self).action = action; }
+- (NSInteger)clickedRow { return PearState(self).clickedRow; }
+- (NSInteger)clickedColumn { return PearState(self).clickedColumn; }
 
 - (NSView *)headerView { return PearState(self).headerView; }
 - (void)setHeaderView:(NSView *)view
@@ -421,10 +446,10 @@ static void PearRecycleCells(NSOutlineView *view)
     CGFloat rowHeight = self.rowHeight > 0 ? self.rowHeight : 24;
     /* Source-list sidebars inset their rows from the leading edge the way
      * the pearOS reference Finder does (icon 28 pt from the window edge
-     * including the 8 pt material inset; 20 pt here puts the cell icon at
-     * window+20 with the selection pill kept inside the material).  Plain
+     * including the material inset; a 24 pt cell inset aligns source-list
+     * headings and item icons with the reference). Plain
      * outline views keep the historical flush layout. */
-    CGFloat leadingInset = state.style == 3 ? 20.0 : 0.0;   /* NSTableViewStyleSourceList = 3 in this SDK */
+    CGFloat leadingInset = state.style == 3 ? 24.0 : 0.0;   /* NSTableViewStyleSourceList = 3 in this SDK */
     id delegate = state.delegate;
     SEL viewSelector = @selector(outlineView:viewForTableColumn:item:);
     NSTableColumn *column = self.outlineTableColumn ?: self.tableColumns.firstObject;
@@ -446,7 +471,14 @@ static void PearRecycleCells(NSOutlineView *view)
                                          CGRectGetMinY(rowFrame) + 2,
                                          rowFrame.size.width - (leadingInset - 8) - 8,
                                          rowFrame.size.height - 4);
-                NSRectFill(pill);
+                /* Source lists use a rounded selection inside the sidebar,
+                 * not the square selection used by ordinary outline views. */
+                if (pill.size.width > 0 && pill.size.height > 0) {
+                    CGFloat radius = MIN(6.0, pill.size.height / 2.0);
+                    [[NSBezierPath bezierPathWithRoundedRect:pill
+                                                   xRadius:radius
+                                                   yRadius:radius] fill];
+                }
             } else {
                 NSRectFill(CGRectInset(rowFrame, 4, 2));
             }
@@ -489,7 +521,20 @@ static void PearRecycleCells(NSOutlineView *view)
         ? (NSInteger)((point.y - CGRectGetMinY(bounds)) / rowHeight)
         : (NSInteger)((CGRectGetMaxY(bounds) - point.y) / rowHeight);
     id item = [self itemAtRow:row];
+    PearOutlineState *state = PearState(self);
+    state.clickedRow = item ? row : -1;
+    state.clickedColumn = -1;
     if (!item) return;
+    CGFloat columnX = bounds.origin.x;
+    NSInteger columnIndex = 0;
+    for (NSTableColumn *column in self.tableColumns) {
+        if (point.x >= columnX && point.x < columnX + column.width) {
+            state.clickedColumn = columnIndex;
+            break;
+        }
+        columnX += column.width;
+        ++columnIndex;
+    }
 
     id delegate = PearState(self).delegate;
     SEL shouldSelect = @selector(outlineView:shouldSelectItem:);
@@ -499,6 +544,10 @@ static void PearRecycleCells(NSOutlineView *view)
         return;
     [self selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row]
         byExtendingSelection:NO];
+    /* Selection notifications precede target/action, and the clicked row is
+     * available to handlers even when the selection delegate changes focus. */
+    SEL action = event.clickCount == 2 ? state.doubleAction : self.action;
+    if (action) [self sendAction:action to:self.target];
 }
 
 @end

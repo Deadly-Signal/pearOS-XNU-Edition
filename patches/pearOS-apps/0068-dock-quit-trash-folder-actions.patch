@@ -1,0 +1,87 @@
+--- a/DockActions.m
++++ b/DockActions.m
+@@ -5,6 +5,20 @@
+ #import "DockMinimize.h"
+ #import <CoreServices/CoreServices.h>
+ #import <ApplicationServices/ApplicationServices.h>
++#include <signal.h>
++#include <sys/stat.h>
++#include <unistd.h>
++/* notify(3) carries the per-PID app control messages; the AppKit bootstrap
++ * listens for the matching names and posts into its own process. */
++extern uint32_t notify_post(const char *name);
++extern uint32_t notify_register_check(const char *name, int *out_token);
++extern uint32_t notify_set_state(int token, uint64_t state64);
++static void DockFinderOpenPath(NSString *path)
++{
++	[[NSDistributedNotificationCenter defaultCenter]
++		postNotificationName: @"com.wsbsd.finder.open" object: nil
++		userInfo: @{ @"path": path } deliverImmediately: YES];
++}
+ void DockOpenTile(DockTile *t)
+ {
+ 	if (t.minimized) { DockRestoreMinimized(t.minimized); return; }        /* a minimized window: it comes back */
+@@ -13,2 +27,11 @@
+ 	DockBounceStart(t);
++	if (t.kind == DOCK_TRASH || t.kind == DOCK_OTHER) {
++		/* Folders and the Trash belong to the running Finder.  LaunchServices
++		 * cannot route folder URLs to an existing Finder here, so deliver the
++		 * Finder's open notification and make sure ~/.Trash exists first. */
++		if (t.kind == DOCK_TRASH) mkdir(path.fileSystemRepresentation, 0700);
++		NSLog(@"dock: open folder in Finder %@", path);
++		DockFinderOpenPath(path);
++		return;
++	}
+	NSURL *u = [NSURL fileURLWithPath: path];
+@@ -28,9 +51,28 @@
+ }
+ void DockQuitTile(DockTile *t)
+ {
++	int pid = 0;
++	for (NSDictionary *a in DockRunningApplications()) {
++		if (t.path.length && [[a[@"path"] stringByStandardizingPath] isEqualToString: t.path.stringByStandardizingPath]) { pid = [a[@"pid"] intValue]; break; }
++		if (t.bundleIdentifier.length && [a[@"bundleIdentifier"] isEqualToString: t.bundleIdentifier]) { pid = [a[@"pid"] intValue]; break; }
++	}
++	if (pid > 0) {
++		static int quitToken = -1;
++		if (quitToken < 0 && notify_register_check("org.puredarwin.appkit.quit", &quitToken) != 0) quitToken = -1;
++		if (quitToken >= 0) {
++			uint32_t stateStatus = notify_set_state(quitToken, (uint64_t)pid);
++			uint32_t postStatus = stateStatus == 0 ? notify_post("org.puredarwin.appkit.quit") : stateStatus;
++			if (postStatus == 0) {
++				NSLog(@"dock: quit notification for %@ pid %d", t.path ?: t.bundleIdentifier, pid);
++				return;
++			}
++			NSLog(@"dock: quit notification failed for %@ pid %d (status %u)", t.path ?: t.bundleIdentifier, pid, postStatus);
++		}
++		if (kill(pid, SIGTERM) == 0) return;
++	}
+ 	if (!t.bundleIdentifier.length) return;
+ 	const char *bid = t.bundleIdentifier.UTF8String; AEDesc target; AppleEvent ev;
+ 	if (AECreateDesc(typeApplicationBundleID, bid, strlen(bid), &target) != noErr) return;
+ 	if (AECreateAppleEvent(kCoreEventClass, kAEQuitApplication, &target, kAutoGenerateReturnID, kAnyTransactionID, &ev) == noErr) { AESendMessage(&ev, NULL, kAENoReply, kAEDefaultTimeout); AEDisposeDesc(&ev); }
+ 	AEDisposeDesc(&target);
+ }
+--- a/DockMenu.m
++++ b/DockMenu.m
+@@ -28,2 +28,3 @@
+ 	rect = CGRectMake(MAX(4, x), y, w, h);
++	NSLog(@"dock: menu panel rect %@ items %lu", NSStringFromRect(rect), (unsigned long)items.count);
+ 	panel = [CALayer layer]; panel.frame = rect; panel.cornerRadius = 10; panel.masksToBounds = NO;
+@@ -47,3 +48,8 @@
+-- (NSInteger)rowAt:(CGPoint)p { if (!CGRectContainsPoint(rect, p)) return -1; for (NSUInteger k = 0; k < rows.count; k++) { CGFloat y = rect.origin.y + [rows[k][@"y"] doubleValue]; if (p.y >= y && p.y < y + kRow) return (NSInteger)k; } return -1; }
++/*
++ * CGEventGetLocation and the Dock root layer both use the WindowServer's
++ * top-left screen coordinate space. Row-layer Y values are local offsets from
++ * the panel origin, so translate by the origin without flipping the axis.
++ */
++- (NSInteger)rowAt:(CGPoint)p { if (!CGRectContainsPoint(rect, p)) return -1; CGFloat localY = p.y - CGRectGetMinY(rect); for (NSUInteger k = 0; k < rows.count; k++) { CGFloat y = [rows[k][@"y"] doubleValue]; if (localY >= y && localY < y + kRow) return (NSInteger)k; } return -1; }
+ - (void)mouseMovedTo:(CGPoint)p
+ {
+--- a/DockInput.m
++++ b/DockInput.m
+@@ -89,3 +89,3 @@
+ 	switch (type) {
+-	case kCGEventRightMouseDown: { DockTile *t = [self tileAt: p]; if (!t) return NO; [self showMenuFor: t]; return YES; }
++	case kCGEventRightMouseDown: { DockTile *t = [self tileAt: p]; NSLog(@"dock: right down at (%.0f,%.0f), tile %@, menu %@", p.x, p.y, t.path ?: t.bundleIdentifier, menu); if (!t) return NO; [self showMenuFor: t]; return YES; }
+ 	case kCGEventRightMouseUp: return [self inBar: p];

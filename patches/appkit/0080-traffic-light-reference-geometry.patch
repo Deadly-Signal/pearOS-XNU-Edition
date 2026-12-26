@@ -1,0 +1,14 @@
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -100,9 +100,9 @@
+ void OpenDrawUnifiedTitleLights(CGContextRef cg, CGFloat H, BOOL key, BOOL hover, int pressed, BOOL edited, BOOL hasClose, BOOL hasMini, BOOL hasZoom)
+ {
+     BOOL en[3] = { hasClose, hasMini, hasZoom };
+-    CGFloat y = H - 34.0;
++    CGFloat y = H - 33.0;
+     for (int i = 0; i < 3; i++) {
+-        CGRect r = CGRectMake(18 + 23 * i, y, 16, 16);
++        CGRect r = CGRectMake(19 + 23 * i, y, 14, 14);
+         BOOL p = pressed == i;
+         if (!en[i]) { GreyDisc(cg, CGRectInset(r, 1, 1)); continue; }
+         BOOL colour = key || hover || p;

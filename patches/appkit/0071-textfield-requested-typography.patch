@@ -1,0 +1,30 @@
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -1065,7 +1065,17 @@
+     CGRect b = [self bounds];
+     if ([self isBezeled]) OpenDrawTextBezel(cg, b);
+     CGFloat ink = PearThemeIsDark() ? 1 : 0;
+-    NSDictionary *at = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:0.85] };
++    /* SPDX-License-Identifier: MIT
++     * Application labels already specify typography and semantic ink.
++     * Honor that contract for source-list headings, tables and all apps,
++     * instead of flattening every label to a 13 pt regular black string. */
++    NSFont *font = [self respondsToSelector:@selector(font)]
++        ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(font)) : nil;
++    NSColor *color = [self respondsToSelector:@selector(textColor)]
++        ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(textColor)) : nil;
++    if (!font) font = [NSFont systemFontOfSize:13];
++    if (!color) color = [NSColor colorWithCalibratedWhite:ink alpha:0.85];
++    NSDictionary *at = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: color };
+     NSString *t = [self stringValue]; CGSize ts = [t sizeWithAttributes:at];
+     CGFloat x = [self isBezeled] ? 5 : 0, y = b.origin.y + (b.size.height - ts.height) / 2;
+     if ([t length]) {
+@@ -1073,7 +1083,7 @@
+     } else if ([self respondsToSelector:@selector(placeholderString)]) {
+         NSString *ph = ((id (*)(id, SEL))objc_msgSend)(self, @selector(placeholderString));
+         if ([ph isKindOfClass:[NSString class]] && [ph length]) {
+-            NSDictionary *pa = @{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:0.32] };
++            NSDictionary *pa = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:0.32] };
+             CGSize ps = [ph sizeWithAttributes:pa];
+             [ph drawAtPoint:CGPointMake(x, b.origin.y + (b.size.height - ps.height) / 2) withAttributes:pa];
+         }

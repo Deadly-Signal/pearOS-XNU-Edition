@@ -134,7 +134,7 @@
  @end
 --- a/decompiled/src/NSSplitViewController.m
 +++ b/decompiled/src/NSSplitViewController.m
-@@ -4,12 +4,36 @@
+@@ -4,12 +4,37 @@
   * Keeps an ordered list of split view items; each item's view controller is
   * added as a child view controller on insert and detached on remove, mirroring
   * AppKit. splitViewItemForViewController: matches by the item's viewController.
@@ -166,6 +166,7 @@
 +/* Drawing selectors provided by appkit_window_api.m on these open classes. */
 +@interface NSBezierPath (PearSplitDrawing)
 +- (void)fill;
++- (void)addClip;
 +@end
 +@interface NSColor (PearSplitDrawing)
 +- (void)setFill;
@@ -173,7 +174,7 @@
  
  @interface NSSplitViewController ()
  - (void)layoutSplitViewItems;
-@@ -20,9 +44,14 @@
+@@ -20,9 +45,14 @@
   * but does not yet provide AppKit's full autoresizing/layout engine. */
  @interface NSSplitViewControllerContentView : NSSplitView
  @property (nonatomic, weak) NSSplitViewController *owner;
@@ -188,7 +189,7 @@
  - (void)setFrame:(CGRect)frameRect
  {
      CGRect oldFrame = self.frame;
-@@ -30,6 +59,40 @@
+@@ -30,6 +60,51 @@
      if (!CGRectEqualToRect(oldFrame, frameRect))
          [self.owner layoutSplitViewItems];
  }
@@ -207,11 +208,6 @@
 +        /* inset 8 pt from the window edges (left/bottom/top of the pane) with a
 +         * 16 pt radius, rounded material behind the sidebar rows */
 +        CGRect material = CGRectInset(pane, 8.0, 8.0);
-+        /* keep the sidebar material under the toolbar: the pane's material
-+         * reaches the window's top edge behind the traffic lights (the
-+         * window's rounded mask trims the corners), matching the reference */
-+        if (CGRectGetMaxY(pane) >= CGRectGetHeight(self.bounds) - 1.0)
-+            material.size.height = CGRectGetMaxY(pane) - CGRectGetMinY(material);
 +        if (material.size.width <= 1 || material.size.height <= 1) continue;
 +        CGFloat radius = MIN(16.0, MIN(material.size.width, material.size.height) / 2.0);
 +        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:material
@@ -219,17 +215,33 @@
 +        if (dark) {
 +            [[NSColor colorWithCalibratedRed:44 / 255.0 green:47 / 255.0 blue:52 / 255.0 alpha:0.72] setFill];
 +        } else {
-+            /* reference sidebar material (243,249,254) over the wallpaper */
-+            [[NSColor colorWithCalibratedRed:243 / 255.0 green:249 / 255.0 blue:254 / 255.0 alpha:0.86] setFill];
++            /* The reference drifts from cool blue-grey at the toolbar to
++             * neutral near the bottom; retain that wash without hard bands. */
++            [NSGraphicsContext saveGraphicsState];
++            [path addClip];
++            const NSInteger steps = 24;
++            for (NSInteger step = 0; step < steps; step++) {
++                CGFloat t = (CGFloat)step / (CGFloat)(steps - 1);
++                CGFloat stripY = CGRectGetMinY(material) +
++                    CGRectGetHeight(material) * (CGFloat)step / (CGFloat)steps;
++                CGFloat stripH = CGRectGetHeight(material) / (CGFloat)steps + 1.0;
++                [[NSColor colorWithCalibratedRed:(249.0 - 6.0 * t) / 255.0
++                                            green:249.0 / 255.0
++                                             blue:(249.0 + 5.0 * t) / 255.0
++                                            alpha:0.86] setFill];
++                NSRectFill(CGRectMake(CGRectGetMinX(material), stripY,
++                                      CGRectGetWidth(material), stripH));
++            }
++            [NSGraphicsContext restoreGraphicsState];
 +        }
-+        [path fill];
++        if (dark) [path fill];
 +    }
 +}
 +
  @end
  
  @implementation NSSplitViewController {
-@@ -140,7 +203,15 @@
+@@ -140,7 +215,15 @@
          else if (item.viewController.isViewLoaded)
              item.viewController.view.frame = CGRectMake(0, 0, 0, 0);
      }
@@ -246,30 +258,53 @@
  
      CGFloat width = CGRectGetWidth(_splitView.bounds);
      CGFloat height = CGRectGetHeight(_splitView.bounds);
-@@ -164,6 +235,8 @@
+@@ -153,7 +236,9 @@
+             flexibleCount++;
+             continue;
+         }
+-        CGFloat preferred = available * 0.2;
++        /* Give the inset material a useful default width even in smaller
++         * windows; explicit application bounds still take precedence. */
++        CGFloat preferred = MAX(208.0, available * 0.2);
+         if (item.minimumThickness >= 0)
+             preferred = MAX(preferred, item.minimumThickness);
+         if (item.maximumThickness >= 0)
+@@ -163,7 +248,13 @@
+     CGFloat flexibleWidth = flexibleCount
          ? MAX(0, available - sidebarWidth) / flexibleCount
          : available / visible.count;
++    /* When the window cannot fit the requested sidebars, proportionally
++     * compress them instead of positioning panes outside the split view. */
++    CGFloat sidebarScale = sidebarWidth > available && sidebarWidth > 0
++        ? available / sidebarWidth : 1.0;
      CGFloat x = 0;
 +    NSMutableArray<NSSplitViewItem *> *sidebarItems = [NSMutableArray array];
 +    NSMutableArray<NSValue *> *sidebarFrames = [NSMutableArray array];
      for (NSSplitViewItem *item in visible) {
          NSView *pane = item.viewController.view;
          if (pane.superview != _splitView) {
-@@ -179,9 +252,25 @@
-                 paneWidth = MIN(paneWidth, item.maximumThickness);
-             paneWidth = MIN(paneWidth, available);
+@@ -171,17 +262,30 @@
+             [_splitView addSubview:pane];
          }
--        pane.frame = CGRectMake(x, 0, paneWidth, height);
-+        /* Panes span the full height of the split view: the sidebar material
-+         * reaches the top under the transparent unified toolbar (traffic
-+         * lights sit over it, matching the pearOS reference), and the scroll
-+         * view's automatic top content inset keeps the first row below the
-+         * 52 pt chrome. */
+         CGFloat paneWidth = item.behavior == NSSplitViewItemBehaviorSidebar
+-            ? MIN(available, MAX(0, available * 0.2)) : flexibleWidth;
++            ? MAX(208.0, available * 0.2) : flexibleWidth;
+         if (item.behavior == NSSplitViewItemBehaviorSidebar) {
+             if (item.minimumThickness >= 0)
+                 paneWidth = MAX(paneWidth, item.minimumThickness);
+             if (item.maximumThickness >= 0)
+                 paneWidth = MIN(paneWidth, item.maximumThickness);
+-            paneWidth = MIN(paneWidth, available);
++            paneWidth *= sidebarScale;
++        }
++        /* Panes span the full height; the inset material is drawn separately
++         * beneath them and the scroll view accounts for toolbar chrome. */
 +        CGRect paneFrame = CGRectMake(x, 0, paneWidth, height);
 +        if (item.behavior == NSSplitViewItemBehaviorSidebar) {
 +            [sidebarItems addObject:item];
 +            [sidebarFrames addObject:[NSValue valueWithRect:paneFrame]];
-+        }
+         }
+-        pane.frame = CGRectMake(x, 0, paneWidth, height);
 +        pane.frame = paneFrame;
          x += paneWidth + divider;
      }

@@ -1,5 +1,34 @@
 ﻿# pearOS QEMU interaction bug list
 
+## Dock menu and Trash retest
+
+- In `verify75`, Activity Monitor appeared as a running unpinned Dock tile.
+  Its right-click menu showed Quit; selecting it logged a quit notification
+  for PID 24, closed the window, and removed the unpinned tile. The menu and
+  quit capture took time to finish compositing under emulation.
+- In the same session, six wheel-down events over Activity Monitor and a
+  second five-event attempt did not visibly move its scrollbar. The process
+  table refreshed and reordered independently, so row changes alone cannot
+  establish whether the wheel scrolled. Finder File > Open With highlighted
+  on hover without displaying a submenu while no file was selected; a
+  populated submenu still needs testing.
+- In `verify72` (1280×720 ISO, two vCPUs), right-clicking Pear Store logged a
+  menu panel at (900, 551), size 120×87, but the capture showed wallpaper at
+  that location. Clicking Trash subsequently logged `open folder in Finder
+  /var/root/.Trash` and Finder reported `browser ready` for that path.
+- The Dock menu's `CATextLayer` nodes were rejected by the QuartzCore commit
+  encoder. After replacing them with image-backed `CALayer` text, the desktop
+  apps build succeeded and `verify73` displayed the Pear Store menu at the
+  expected location. Hovering Options at (950, 594) highlighted that row and
+  opened its submenu; hovering Show in Finder at (1080, 638) highlighted the
+  corresponding submenu row. Submenu activation and Quit remain to be tested.
+- Evidence: `/tmp/verify73-dock-menu.ppm`, `/tmp/verify73-dock-hover.ppm`,
+  and `/tmp/verify73-dock-submenu-hover.ppm`.
+- The image-backed text was initially stretched to the full menu-row width,
+  visibly widening short labels such as Options and Open. In `verify74`, those
+  labels retained their natural proportions after preserving each text image's
+  intrinsic layer size (`/tmp/verify74-dock-menu.ppm`).
+
 - [x] - BUG-001: Finder's red close button does not close the window
 - **Issue Details**: On the fresh local ISO in a 1024×768 TCG VM, the Finder
   Recents window was visible. Left-clicked its red close control at approximately
@@ -396,6 +425,36 @@
   Terminal run.
 
 - [ ] - BUG-019: Finder and Activity Monitor content icons are missing
+- **Current retest (`verify75`):** Activity Monitor's Stop toolbar button now
+  displays the intended circled X, and Finder, Dock, and Activity Monitor
+  process icons are visible. The earlier note about the Stop glyph is outdated;
+  file-type coverage remains unverified.
+- **Latest shared-provider verification:** Fixed the NSWorkspace load order in
+  `0072-nsworkspace-load-icon-provider.patch`: resolve IconServices classes
+  only after loading their framework. Previously a nil class short-circuited
+  the load itself in clients without a preloaded provider. Rebuilt AppKit,
+  the root image and ISO successfully, then booted `verify64` with two vCPUs.
+  Finder's populated `/Applications/pearOS/activitymonitor` folder displayed
+  the Activity Monitor pulse icon and sidebar glyphs
+  (`/tmp/verify64-finder-icons.ppm`). Started Activity Monitor's executable
+  from the serial shell; after initial asynchronous drawing completed, its
+  process table displayed distinct Finder, Dock and Activity Monitor icons,
+  plus document-style fallbacks for non-bundle processes
+  (`/tmp/verify64-am-icons.ppm`).
+  At that time the Stop toolbar item displayed a document-like fallback;
+  `verify75` supersedes that observation. File-type coverage remains
+  incomplete. These captures verify rendered icons, not that every provider
+  request used IconServices rather than its resource fallback.
+
+- **Column-view browser crash found (verify65):** After adding the shared
+  NSBrowser compatibility source and rebuilding the framework/apps/ISO, the
+  first boot of `verify65` reached Finder's column view and crashed Finder:
+  serial logged `open: unimplemented -[NSClipView scrollToPoint:]`,
+  `open: unimplemented -[NSScrollView reflectScrolledClipView:]`, then
+  `objc[4]: -[__NSCFAttributedString drawInRect:]: unrecognized selector`
+  in the browser document drawing path. The VM was stopped immediately.
+  A follow-up fix is being prepared to use implemented AppKit/Foundation
+  drawing and scrolling paths; no column verification result yet.
 - **Issue Details:** In the baseline desktop, Finder's sidebar glyphs rendered
   as small generic white squares instead of the expected system symbols.
   Activity Monitor's process-name column left the 16×16 icon column blank for
@@ -486,7 +545,107 @@
   `scripts/stage-pearos-userland-image.sh` warns when the EFI binary is older
   than the image it just wrote.
 
+- [ ] - BUG-029: Finder folder double-click
+- **Reproduction:** On the `verify57` ISO, opened Finder's Applications
+  folder and sent two rapid clicks to the `pearOS` folder. The pointer events
+  reached Dock at 00:11:23.394 and 00:11:23.413, but the first capture still
+  showed Applications. A later click opened the folder, so the rapid pair
+  alone was not sufficient evidence of a fix.
+- **Fix:** `patches/appkit/0066-mouse-click-arrival-timing.patch` counts
+  click series on AppKit's event-reader thread instead of when the main thread
+  eventually processes them. This avoids measuring a slow redraw between two
+  already-queued clicks as part of their double-click interval.
+- **Verification:** Rebuilt AppKit and booted ISO `verify59` with two vCPUs.
+  Opened Finder, selected Applications, and clicked the `pearOS` folder
+  twice; the later capture `/tmp/verify59-finder.ppm` shows the window titled
+  `pearOS` with its populated folder grid. This verifies icon view; the report
+  remains open until other Finder view modes have been checked.
+- **List and column reproduction:** Booted the same ISO in a fresh QEMU
+  session (`verify60`, two vCPUs). Opened Finder from the Dock and selected
+  Applications, where icon view showed `pearOS` and `Terminal.app`. The
+  List toolbar button and Command-2 left icon view visible. Using Finder's
+  existing `/tmp/finder-do` test aid to set `mode 1` or `mode 2` left the
+  Applications content pane blank, with no folder row to double-click.
+  Setting `mode 0` restored both items. Captures:
+  `/tmp/verify60-finder-list.ppm` and `/tmp/verify60-finder-column.ppm`.
+  The blank panes block double-click verification in both modes.
+- **Shared layout fix under verification:** The pinned NSView stored
+  autoresizing masks but its `setFrame:` only updated geometry and never
+  called `resizeSubviewsWithOldSize:`. Finder's `makeContent:` constructs
+  its list and column views with `NSZeroRect`; list scroll views rely on
+  width/height springs and column content overrides that resize callback.
+  Added `0070-nsview-autoresizing-layout.patch` for bounds-size callbacks,
+  proportional flexible margins/sizes, equal sharing from zero-size layouts,
+  and `autoresizesSubviews`. Framework compilation passed; live ISO
+  verification is still required before closing this report.
+- **Layout verification:** On the rebuilt `verify61` ISO (two vCPUs), opening
+  Applications in list mode showed both `pearOS` and `Terminal.app` rows.
+  A rapid double-click selected `pearOS` but did not navigate. The shared
+  outline mouse handler only selected rows: it did not dispatch actions or
+  implement `clickedRow`. Added shared clicked-row/column state and
+  single/double target-action dispatch in `appkit_outline_compat.m`;
+  compilation passed, with live verification pending.
+  Column-mode selection logged unimplemented NSBrowser
+  `setSelectionIndexPaths:`, `selectionIndexPaths`, `setDoubleAction:`,
+  `setDefaultColumnWidth:`, and `scrollColumnToVisible:`. The pinned browser
+  only tracks column counts and has no delegate-driven row rendering;
+  restoring the resize callback alone is not enough to complete column view.
+- **List double-click verified:** Fresh `verify63` ISO, two vCPUs: opened
+  Applications in list mode using the existing Finder test aid, then sent
+  two pointer clicks at (410,159). The Dock log records arrivals at
+  00:02:23.504 and 00:02:23.518. After asynchronous rendering completed,
+  Finder's title was `pearOS` and its contents showed the child app folders
+  (`accessibilitytutorial`, `activitymonitor`, `addprinter`, etc.).
+  Capture: `/tmp/verify63-finder-list-double.ppm`. Outline target/action
+  state is now stored independently because this view-based outline has
+  no action cell. The checklist stays open for column navigation.
+
 - [ ] - BUG-020: Windows render with the dark palette instead of the pearOS light look (Finder, Activity Monitor, all apps)
+- **Combined retest (`verify83`):** After reserving title space when the
+  navigation toolbar has no spare width, Finder's expanded search no longer
+  overlaps the title or view buttons. The shared table header now respects
+  header-cell alignment and displays a bold sorted column with a direction
+  chevron; Activity Monitor visibly showed right-aligned numeric headings and
+  the sorted `% CPU` heading. Search entry, backdrop material and complete
+  visual parity still need verification.
+- **Search and header retest (`verify80`–`verify81`):** The shared table-header
+  separators appeared in Activity Monitor. A custom toolbar-search drawing
+  attempt showed no typed query during the live test, so it was removed rather
+  than masking the native editing presentation. Expanding Finder search in
+  both sessions caused the trailing view controls to overlap the title when
+  no flexible width remained. A follow-up reserves the title region even in
+  that case; that follow-up has not yet been rebuilt or verified.
+- **Batched appearance retest (`verify79`):** The sidebar width and unified
+  traffic-light positions moved closer to the reference. Finder's view-group
+  List control changed selection when clicked, and Activity Monitor's Memory
+  segment changed both selection and table columns. The sidebar still lacks
+  the reference's pronounced horizontal material variation, and the toolbar
+  groups, search field and table header remain visibly different.
+- **Spatial material measurements:** Comparing 5×5 median RGB patches in
+  window-relative coordinates, at y=180 the reference sidebar is approximately
+  (229,248,255) at x=10 and (249,249,249) at x=160. The live sidebar is
+  approximately (247,250,253) at both positions. At x=12–22, samples every
+  40 pixels from y=40 to 400 show the live red channel 15–17 levels higher
+  than the reference. These are measurements of two different wallpapers,
+  not proof of a fixed material tint; a faithful material must account for
+  the backdrop rather than treating these RGB values as universal constants.
+- **Unified traffic-light retest (`verify78`):** The reference Finder and
+  Activity Monitor red, yellow and green pixel bounds are approximately
+  (19–32), (42–55) and (65–78) pixels from the window's left edge. The
+  rebuilt ISO shows Finder bounds (19–33), (42–55), (64–79) and Activity
+  Monitor bounds (19–33), (42–55), (64–79). The first attempt (`verify77`)
+  clipped the green light at the old 78 pt chrome clip; extending that clip
+  to include the inset group restored its full tapered edge. Finder's close
+  button was exercised at its new position in `verify77`.
+- **Reference comparison (`verify76`):** Python/Pillow samples from the Finder
+  reference and a 1280×720 ISO capture show white toolbar medians of RGB
+  (255,255,255) in both. Sampled sidebar medians were (236,248,254) versus
+  (245,250,254) near the top and (248,249,251) versus (248,250,252) near the
+  middle; the different wallpaper and window heights limit direct comparison.
+  The reference sidebar is inset and rounded, while the current sidebar and
+  grouped toolbar presentation remain visibly different. Shared outline
+  source-list selection now uses a rounded path; the rebuilt AppKit and ISO
+  launched Finder successfully in `verify76`. Visual parity remains open.
 - **Issue Details:** The user reported that Finder and Activity Monitor are not
   visually similar to the pearOS-bsd reference screenshots (theme, overall
   styling, including toolbars), and clarified the problem is not limited to

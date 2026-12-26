@@ -1,0 +1,104 @@
+--- a/decompiled/src/NSView.h
++++ b/decompiled/src/NSView.h
+@@ -31,6 +31,9 @@
+ @property (nullable, copy) NSString *accessibilityLabel;
+ 
+ @property NSUInteger autoresizingMask;
++@property BOOL autoresizesSubviews;
++- (void)resizeSubviewsWithOldSize:(CGSize)oldSize;
++- (void)resizeWithOldSuperviewSize:(CGSize)oldSize;
+ @property CGRect frame;
+ - (void)registerForDraggedTypes:(NSArray<NSPasteboardType> *)newTypes;
+ - (void)unregisterDraggedTypes;
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -37,6 +37,7 @@
+     __unsafe_unretained NSView *_superview;  /* 0xad8 */
+     __unsafe_unretained NSWindow *_window;   /* 0xae8 */
+     NSUInteger _autoresizingMask;
++    BOOL _autoresizingDisabled;
+ }
+ 
+ /* -[NSView initWithFrame:]  — evidence: 0x184f0eec8 */
+@@ -56,12 +57,57 @@
+ }
+ 
+ /*
+- * Preserve AppKit's layout flags for callers. The open WindowServer backend
+- * does not yet run NSView's full autoresizing layout algorithm.
++ * Preserve AppKit's layout flags for the springs-and-struts layout below.
+  */
+ - (NSUInteger)autoresizingMask { return _autoresizingMask; }
+ - (void)setAutoresizingMask:(NSUInteger)mask { _autoresizingMask = mask; }
+ 
++/* SPDX-License-Identifier: MIT
++ * Springs share a size change proportionally. Zero-sized initial layouts
++ * have no proportions yet, so share equally between their flexible parts. */
++static void PearResizeAxis(CGFloat oldExtent, CGFloat newExtent,
++                           CGFloat *origin, CGFloat *length, NSUInteger mask)
++{
++    CGFloat parts[3] = {*origin, *length, oldExtent - *origin - *length};
++    CGFloat total = 0;
++    NSUInteger count = 0;
++    for (NSUInteger i = 0; i < 3; ++i) {
++        if (!(mask & (1u << i))) continue;
++        total += MAX(0, parts[i]);
++        ++count;
++    }
++    if (!count) return;
++    CGFloat delta = newExtent - oldExtent;
++    CGFloat left = (mask & 1) ? delta *
++        (total > 0 ? MAX(0, parts[0]) / total : 1.0 / count) : 0;
++    CGFloat size = (mask & 2) ? delta *
++        (total > 0 ? MAX(0, parts[1]) / total : 1.0 / count) : 0;
++    *origin += left;
++    *length = MAX(0, *length + size);
++}
++
++- (BOOL)autoresizesSubviews { return !_autoresizingDisabled; }
++- (void)setAutoresizesSubviews:(BOOL)flag { _autoresizingDisabled = !flag; }
++- (void)resizeSubviewsWithOldSize:(CGSize)oldSize
++{
++    if (![self autoresizesSubviews]) return;
++    /* A subclass can change the hierarchy while responding to a resize. */
++    for (NSView *child in [self subviews])
++        [child resizeWithOldSuperviewSize:oldSize];
++}
++- (void)resizeWithOldSuperviewSize:(CGSize)oldSize
++{
++    NSView *parent = [self superview];
++    if (!parent || !_autoresizingMask) return;
++    CGRect frame = [self frame];
++    CGSize size = [parent bounds].size;
++    PearResizeAxis(oldSize.width, size.width, &frame.origin.x,
++                   &frame.size.width, _autoresizingMask & 7);
++    PearResizeAxis(oldSize.height, size.height, &frame.origin.y,
++                   &frame.size.height, (_autoresizingMask >> 3) & 7);
++    [self setFrame:frame];
++}
++
+ #pragma mark - Geometry
+ 
+ /* -[NSView frame]  — evidence: 0x184f2992c  (KVO deps frameOrigin, frameSize) */
+@@ -90,15 +136,21 @@
+     frameRect = _NSViewValidateRect(frameRect);
+     if (CGRectEqualToRect(frameRect, _frame))
+         return;
++    CGSize oldSize = _bounds.size;
+     /* an unscaled view (bounds size = frame size) keeps its scale: the bounds follow the frame (as AppKit does) */
+     if (_bounds.size.width == _frame.size.width && _bounds.size.height == _frame.size.height)
+         _bounds.size = frameRect.size;
+     _frame = frameRect;
++    if (!CGSizeEqualToSize(oldSize, _bounds.size))
++        [self resizeSubviewsWithOldSize:oldSize];
+ }
+ 
+ - (void)setBounds:(CGRect)boundsRect   /* evidence: 0x184f1... setBounds: (stage2 internals) */
+ {
++    CGSize oldSize = _bounds.size;
+     _bounds = _NSViewValidateRect(boundsRect);
++    if (!CGSizeEqualToSize(oldSize, _bounds.size))
++        [self resizeSubviewsWithOldSize:oldSize];
+ }
+ 
+ /* -[NSView isFlipped]  — evidence: 0x184f14290  (return (_vFlags >> 11) & 1) */

@@ -1,0 +1,35 @@
+--- a/decompiled/src/NSSearchToolbarItem.m
++++ b/decompiled/src/NSSearchToolbarItem.m
+@@ -9,6 +9,15 @@
+  */
+ #import "NSSearchToolbarItem.h"
+ 
++/* The search field class is linked lazily, so declare the small AppKit
++ * surface this file uses before sending it to the created instance. */
++@interface NSObject (PearSearchFieldSetup)
++- (id)initWithFrame:(CGRect)frame;
++- (void)setEditable:(BOOL)editable;
++- (void)setSelectable:(BOOL)selectable;
++- (void)setBezeled:(BOOL)bezeled;
++@end
++
+ @implementation NSSearchToolbarItem {
+     id _searchField;
+     BOOL _resignsFirstResponderWithCancel;
+@@ -30,7 +39,15 @@
+ {
+     if (!_searchField) {
+         Class cls = NSClassFromString(@"NSSearchField");
+-        if (cls) _searchField = [[cls alloc] init];
++        if (cls) {
++            /* NSCell is created by -initWithFrame:, and a text field's cell
++             * carries editability/selectability. A zero-frame init left the
++             * toolbar search field with no editable cell. */
++            _searchField = [[cls alloc] initWithFrame:CGRectMake(0, 0, 240, 28)];
++            [(id)_searchField setEditable:YES];
++            [(id)_searchField setSelectable:YES];
++            [(id)_searchField setBezeled:YES];
++        }
+     }
+     return _searchField;
+ }
