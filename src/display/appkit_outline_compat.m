@@ -446,10 +446,9 @@ static void PearRecycleCells(NSOutlineView *view)
     CGFloat rowHeight = self.rowHeight > 0 ? self.rowHeight : 24;
     /* Source-list sidebars inset their rows from the leading edge the way
      * the pearOS reference Finder does (icon 28 pt from the window edge
-     * including the material inset; a 24 pt cell inset aligns source-list
-     * headings and item icons with the reference). Plain
+     * including the material inset). Plain
      * outline views keep the historical flush layout. */
-    CGFloat leadingInset = state.style == 3 ? 24.0 : 0.0;   /* NSTableViewStyleSourceList = 3 in this SDK */
+    CGFloat leadingInset = state.style == 3 ? 16.0 : 0.0;   /* NSTableViewStyleSourceList = 3 in this SDK */
     id delegate = state.delegate;
     SEL viewSelector = @selector(outlineView:viewForTableColumn:item:);
     NSTableColumn *column = self.outlineTableColumn ?: self.tableColumns.firstObject;
@@ -466,11 +465,16 @@ static void PearRecycleCells(NSOutlineView *view)
         if ([state.selectedRows containsIndex:row]) {
             [[NSColor colorWithCalibratedWhite:0.55 alpha:0.24] setFill];
             if (leadingInset > 0) {
-                /* source-list pill: inside the material inset, trailing 8 pt */
-                CGRect pill = CGRectMake(CGRectGetMinX(rowFrame) + leadingInset - 8,
-                                         CGRectGetMinY(rowFrame) + 2,
-                                         rowFrame.size.width - (leadingInset - 8) - 8,
-                                         rowFrame.size.height - 4);
+                /* Keep the full-height highlight inside the row on both
+                 * axes so its corners survive clipping at the viewport edge. */
+                CGFloat pillHeight = rowHeight - 4.0;
+                CGFloat pillY = CGRectGetMinY(rowFrame) + 2.0;
+                CGFloat pillRight = CGRectGetMaxX(rowFrame);
+                if ([self.superview isKindOfClass:[NSClipView class]])
+                    pillRight = CGRectGetMinX(rowFrame) + MIN(rowFrame.size.width,
+                        ((NSClipView *)self.superview).bounds.size.width);
+                CGFloat pillX = CGRectGetMinX(rowFrame) + leadingInset - 8;
+                CGRect pill = CGRectMake(pillX, pillY, pillRight - pillX - 8, pillHeight);
                 /* Source lists use a rounded selection inside the sidebar,
                  * not the square selection used by ordinary outline views. */
                 if (pill.size.width > 0 && pill.size.height > 0) {

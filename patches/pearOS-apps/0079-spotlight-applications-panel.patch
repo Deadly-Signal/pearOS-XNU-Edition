@@ -1,0 +1,289 @@
+diff --git a/topbar/Applications.m b/topbar/Applications.m
+index fd0e87d3c1b6a7046c972da27ba9932de1925a8e..e5995e5ceafd3e4515e5b76643b5bc1796c74f3b 100644
+--- a/topbar/Applications.m
++++ b/topbar/Applications.m
+@@ -1,20 +1,89 @@
+-/* The Applications window ("Apps" in the Dock, Command-1 in Spotlight): the macOS 27 Launchpad replacement, laid out from the accessibility tree of the real window (844 x 617 centred, its top at 29 % of the screen):
+- * a Back button (191, 28; 34 x 26), the search field (235, 29; 377 x 28), the "More" button (624, 28; 23 x 28), a row of category chips at y 117 (26 high, 8 apart), and under it, from y 158, a scroll area 844 x 459 with
+- * cells 112 x 92 on a pitch of 112.5 x 102 (seven to a row, the icon 77 x 77 at (17, -1) from the cell, the name 18 high at y 75). The applications are the bundles of /Applications, /System/Applications and
++/* The Applications window ("Apps" in the Dock, Command-1 in Spotlight): a
++ * scaled Launchpad-style panel. The supplied 1800x1200 reference measures
++ * 1280x1092 (aspect 1.17); fit that proportion to the 1280x720 desktop while
++ * retaining room for the Dock.
++ * a Back button, an Applications search field, a More button, a horizontally
++ * scrollable row of category chips, and a five-column application grid. The
++ * applications are the bundles of /Applications, /System/Applications and
+  * /System/Applications/Utilities; the category of an application is its LSApplicationCategoryType (Other when it has none). Standard AppKit controls: NSSearchField, NSButton, NSScrollView. */
+-#import <AppKit/AppKit.h>
++#import <Foundation/Foundation.h>
++#import <AppKit/NSApplication.h>
++#import <AppKit/NSPanel.h>
++#import <AppKit/NSView.h>
++#import <AppKit/NSTextField.h>
++#import <AppKit/NSBezierPath.h>
++#import <AppKit/NSAttributedString.h>
++#import <AppKit/NSStringDrawing.h>
++#import <AppKit/NSScrollView.h>
++#import <AppKit/NSButton.h>
++#import <AppKit/NSCell.h>
++#import <AppKit/NSColor.h>
++#import <AppKit/NSFont.h>
++#import <AppKit/NSImage.h>
++#import <AppKit/NSScreen.h>
++#import <AppKit/NSGlassEffectView.h>
++#import <AppKit/NSWorkspace.h>
++#include <notify.h>
++#include <dispatch/dispatch.h>
+ 
+-@interface NSObject (APRound) + (void)roundWindow:(NSWindow *)w radius:(int)r; @end
+-#define AW 844.0
++/* Provided by AppKit's NSModernAppKit category. */
++@interface NSButton (APModernButton)
+++ (instancetype)buttonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
++@end
++
++#define AW 724.0
+ #define AH 617.0
++#define ICON 86.0
++#define GRID_TOP 108.0
++#define ROW 117.0
++#define SECTION_GAP 21.0
+ 
+ @interface APApp : NSObject { @public NSString *name, *path, *cat; NSImage *icon; } @end
+ @implementation APApp @end
+ @interface APClip : NSView @end
+ @implementation APClip - (BOOL)isFlipped { return YES; } @end
++/* Use top-down coordinates throughout the panel, including its glass root. */
++@interface APGlass : NSGlassEffectView @end
++@implementation APGlass - (BOOL)isFlipped { return YES; } @end
++
++/* The header controls sit directly on glass. Keep native button tracking
++ * and actions while drawing the lightweight glyphs and category pills. */
++@interface APHeaderButton : NSButton @end
++@implementation APHeaderButton
++- (void)drawRect:(NSRect)dirty
++{
++	NSRect r = self.bounds;
++	NSColor *ink = [NSColor labelColor];
++	if ([self.title isEqual:@"Applications"]) {
++		[[ink colorWithAlphaComponent:0.75] setStroke];
++		NSBezierPath *p = [NSBezierPath bezierPath];
++		[p setLineWidth:3];
++		[p moveToPoint:NSMakePoint(6, 6)]; [p lineToPoint:NSMakePoint(18, 27)];
++		[p moveToPoint:NSMakePoint(14, 27)]; [p lineToPoint:NSMakePoint(26, 6)];
++		[p moveToPoint:NSMakePoint(3, 12)]; [p lineToPoint:NSMakePoint(29, 12)];
++		[p stroke];
++		return;
++	}
++	if ([self.title isEqual:@"…"]) {
++		[[ink colorWithAlphaComponent:0.75] setStroke];
++		NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 5, 5)];
++		[ring setLineWidth:2]; [ring stroke];
++		[[ink colorWithAlphaComponent:0.75] setFill];
++		for (int i = -1; i <= 1; i++)
++			[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(14.5 + i * 5, 14.5, 3, 3)] fill];
++		return;
++	}
++	[[ink colorWithAlphaComponent:self.state ? 0.22 : 0.075] setFill];
++	[[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
++	NSDictionary *attrs = @{NSFontAttributeName:self.font, NSForegroundColorAttributeName:[ink colorWithAlphaComponent:self.state ? 0.95 : 0.58]};
++	NSSize size = [self.title sizeWithAttributes:attrs];
++	[self.title drawAtPoint:NSMakePoint(round((NSWidth(r)-size.width)/2), round((NSHeight(r)-size.height)/2)) withAttributes:attrs];
++}
++@end
+ 
+-@interface APController : NSObject <NSSearchFieldDelegate> { NSPanel *win; NSSearchField *field; NSScrollView *scroll; NSView *grid; NSMutableArray *apps; NSString *chip; NSMutableArray *chipButtons; }
++@interface APController : NSObject <NSTextFieldDelegate> { NSPanel *win; NSTextField *field; NSScrollView *scroll, *chipScroll; NSView *grid; NSMutableArray *apps; NSString *chip; NSMutableArray *chipButtons; NSMutableDictionary *buttonsByPath; NSArray *visibleApps; NSUInteger buildGeneration; }
+ + (instancetype)shared; - (void)toggle;
++- (void)buildButtonsForGeneration:(NSUInteger)generation from:(NSUInteger)start;
+ @end
+ 
+ static NSString *CategoryOf(NSString *bundle)
+@@ -36,53 +105,149 @@ static NSString *CategoryOf(NSString *bundle)
+ - (void)scan
+ {
+ 	apps = [NSMutableArray array]; NSFileManager *fm = [NSFileManager defaultManager]; NSMutableSet *seen = [NSMutableSet set];
+-	for (NSString *dir in @[ @"/Applications", @"/System/Applications", @"/System/Applications/Utilities", @"/Applications/Utilities", [NSHomeDirectory() stringByAppendingPathComponent: @"Applications"] ])
+-		for (NSString *n in [fm contentsOfDirectoryAtPath: dir error: NULL]) {
+-			if (![n hasSuffix: @".app"]) continue; NSString *p = [dir stringByAppendingPathComponent: n], *nm = [n stringByDeletingPathExtension]; if ([seen containsObject: nm]) continue; [seen addObject: nm];
+-			APApp *a = [APApp new]; a->name = nm; a->path = p; a->cat = CategoryOf(p); a->icon = [[NSWorkspace sharedWorkspace] iconForFile: p]; [apps addObject: a];
++	for (NSString *dir in @[ @"/Applications", @"/System/Applications", [NSHomeDirectory() stringByAppendingPathComponent: @"Applications"] ]) {
++		/* pearOS installs bundles in nested application directories. Enumerate
++		 * those directories but never treat an app's contents as other apps.
++		 * Pull one entry at a time: fast enumeration can prefetch entries,
++		 * making skipDescendants apply to a different directory. */
++		NSLog(@"Applications: scanning %@", dir);
++		NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath: dir];
++		NSString *n;
++		while ((n = [enumerator nextObject])) {
++			if ([n.lastPathComponent hasPrefix: @"."]) { [enumerator skipDescendants]; continue; }
++			if (![n.pathExtension.lowercaseString isEqual: @"app"]) continue;
++			[enumerator skipDescendants];
++			NSString *p = [dir stringByAppendingPathComponent: n], *nm = [n.lastPathComponent stringByDeletingPathExtension]; if ([seen containsObject: p]) continue; [seen addObject: p];
++			APApp *a = [APApp new]; a->name = nm; a->path = p; a->cat = CategoryOf(p); [apps addObject: a];
+ 		}
++	}
+ 	[apps sortUsingComparator: ^NSComparisonResult(APApp *x, APApp *y) { return [x->name caseInsensitiveCompare: y->name]; }];
++	NSLog(@"Applications: scan complete (%lu bundles)", (unsigned long)apps.count);
++}
++- (void)loadIcons:(NSArray *)snapshot
++{
++	/* Icon decoding is expensive on the software-rendered desktop. Do not
++	 * block the main queue before showing the panel; publish each completed
++	 * image on the main queue, including after filtering or reopening. */
++	static dispatch_queue_t queue;
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{ queue = dispatch_queue_create("org.pearos.applications.icons", DISPATCH_QUEUE_SERIAL); });
++	dispatch_async(queue, ^{
++		NSUInteger decoded = 0, missing = 0;
++		for (APApp *app in snapshot) {
++			@autoreleasepool {
++				NSImage *image = [[NSWorkspace sharedWorkspace] iconForFile: app->path];
++				if (image) decoded++; else missing++;
++				dispatch_async(dispatch_get_main_queue(), ^{
++					if (![self->apps containsObject: app]) return;
++					app->icon = image;
++					if (image) [image setSize: NSMakeSize(ICON, ICON)];
++					NSButton *button = self->buttonsByPath[app->path];
++					[button setImage: image];
++					if (decoded <= 3)
++						NSLog(@"Applications: icon %@ image=%@ cellImage=%@", app->path.lastPathComponent, image ? NSStringFromSize([image size]) : @"nil", [[button cell] image]);
++				});
++			}
++		}
++		NSLog(@"Applications: icon loading complete (%lu bundles, %lu images, %lu missing)", (unsigned long)snapshot.count, (unsigned long)decoded, (unsigned long)missing);
++	});
+ }
+ - (void)build
+ {
+-	NSRect sc = [[NSScreen mainScreen] frame];
+-	win = [[NSPanel alloc] initWithContentRect: NSMakeRect((sc.size.width - AW) / 2, MAX(8.0, sc.size.height - MIN(0.29 * sc.size.height, sc.size.height - AH - 8) - AH), AW, AH) styleMask: NSBorderlessWindowMask backing: NSBackingStoreBuffered defer: NO];
+-	[win setOpaque: NO]; [win setBackgroundColor: [NSColor clearColor]]; [win setHasShadow: YES]; [win setLevel: 22]; [win setHidesOnDeactivate: NO]; [win setReleasedWhenClosed: NO];
+-	NSVisualEffectView *ev = [[NSVisualEffectView alloc] initWithFrame: NSMakeRect(0, 0, AW, AH)]; [ev setMaterial: NSVisualEffectMaterialPopover]; [ev setBlendingMode: NSVisualEffectBlendingModeBehindWindow]; [ev setState: NSVisualEffectStateActive]; [win setContentView: ev];
+-	[(id)NSClassFromString(@"WsdFinderSupport") roundWindow: win radius: 30];
+-	CGFloat (^Y)(CGFloat, CGFloat) = ^CGFloat(CGFloat top, CGFloat h) { return AH - top - h; };
+-	NSButton *back = [NSButton buttonWithTitle: @"" target: self action: @selector(back:)]; [back setFrame: NSMakeRect(191, Y(28, 26), 34, 26)]; [back setBezelStyle: NSRoundedBezelStyle]; [back setTitle: @"‹"]; [back setFont: [NSFont systemFontOfSize: 18]]; [ev addSubview: back];
+-	field = [[NSSearchField alloc] initWithFrame: NSMakeRect(235, Y(29, 28), 377, 28)]; [field setPlaceholderString: @"Applications"]; [field setDelegate: self]; [ev addSubview: field];
+-	NSButton *more = [NSButton buttonWithTitle: @"…" target: nil action: NULL]; [more setFrame: NSMakeRect(624, Y(28, 28), 23, 28)]; [more setBezelStyle: NSRoundedBezelStyle]; [ev addSubview: more];
+-	chipButtons = [NSMutableArray array]; CGFloat x = 20;
+-	for (NSString *c in @[ @"Utilities", @"Productivity & Finance", @"Social", @"Developer Tools", @"Entertainment", @"Creativity", @"Information & Reading", @"Other" ]) {
+-		NSButton *b = [NSButton buttonWithTitle: c target: self action: @selector(chip:)]; [b setBezelStyle: NSRoundedBezelStyle]; [b setFont: [NSFont systemFontOfSize: 12]]; [b sizeToFit]; NSRect f = [b frame]; f.origin = NSMakePoint(x, Y(117, 26)); f.size.height = 26; [b setFrame: f]; [ev addSubview: b]; [chipButtons addObject: b]; x += f.size.width + 8;
++	NSScreen *screen = [NSScreen mainScreen];
++	NSRect sc = [screen frame], available = [screen visibleFrame];
++	if (NSIsEmptyRect(available)) available = sc;
++	/* Some X11 sessions do not publish _NET_WORKAREA. In that case keep a
++	 * proportional bottom reserve for the Dock instead of trusting a full
++	 * screen visibleFrame that would place this panel over it. */
++	if (NSEqualRects(available, sc)) {
++		CGFloat dockReserve = MAX(72.0, NSHeight(sc) * 0.10);
++		available.origin.y += dockReserve;
++		available.size.height -= dockReserve;
++	}
++	/* Honor the desktop's reserved regions instead of letting a fixed-height
++	 * panel cover the Dock. Keep the header and scroll viewport together. */
++	CGFloat height = MIN(AH, MAX(1, NSHeight(available) - 16));
++	CGFloat top = MIN(NSMaxY(available) - 8, NSMaxY(sc) - 0.14 * NSHeight(sc));
++	CGFloat bottom = MAX(NSMinY(available) + 8, top - height);
++	height = MIN(height, NSMaxY(available) - 8 - bottom);
++	NSRect panelFrame = NSMakeRect(NSMidX(available) - AW / 2, bottom, AW, height);
++	NSLog(@"Applications: screen=%@ visible=%@ panel=%@", NSStringFromRect(sc), NSStringFromRect(available), NSStringFromRect(panelFrame));
++	win = [[NSPanel alloc] initWithContentRect: panelFrame styleMask: NSBorderlessWindowMask backing: NSBackingStoreBuffered defer: NO];
++	/* The glass material already paints its own rim; a native rectangular
++	 * window shadow creates the unwanted dark outline around the capsule. */
++	[win setOpaque: NO]; [win setBackgroundColor: [NSColor clearColor]]; [win setHasShadow: NO]; [win setLevel: 22]; [win setHidesOnDeactivate: NO]; [win setReleasedWhenClosed: NO];
++	APGlass *ev = [[APGlass alloc] initWithFrame: NSMakeRect(0, 0, AW, height)];
++	[ev setCornerRadius: 30]; [win setContentView: ev];
++	NSButton *back = [[APHeaderButton alloc] initWithFrame:NSMakeRect(20, 16, 32, 32)];
++	[back setTitle:@"Applications"]; [back setTarget:self]; [back setAction:@selector(back:)]; [ev addSubview:back];
++	field = [[NSTextField alloc] initWithFrame:NSMakeRect(66, 12, AW - 132, 40)];
++	[field setBezeled:NO]; [field setBordered:NO]; [field setDrawsBackground:NO]; [field setEditable:YES];
++	[field setFont:[NSFont systemFontOfSize:26]]; [field setPlaceholderString:@"Applications"]; [field setDelegate:self]; [ev addSubview:field];
++	NSButton *more = [[APHeaderButton alloc] initWithFrame:NSMakeRect(AW - 52, 16, 32, 32)];
++	[more setTitle:@"…"]; [ev addSubview:more];
++	chipButtons = [NSMutableArray array];
++	chipScroll = [[NSScrollView alloc] initWithFrame: NSMakeRect(22, 75, AW - 22, 28)];
++	[chipScroll setHasHorizontalScroller: NO]; [chipScroll setHasVerticalScroller: NO]; [chipScroll setDrawsBackground: NO]; [chipScroll setBorderType: NSNoBorder];
++	APClip *chipRow = [[APClip alloc] initWithFrame: NSMakeRect(0, 0, AW - 40, 26)];
++	[chipScroll setDocumentView: chipRow]; [ev addSubview: chipScroll];
++	CGFloat x = 0;
++	NSFont *chipFont = [NSFont systemFontOfSize:16];
++	for (NSString *c in @[ @"Utilities", @"Social", @"Productivity & Finance", @"Developer Tools", @"Entertainment", @"Creativity", @"Information & Reading", @"Other" ]) {
++		CGFloat width = ceil([c sizeWithAttributes:@{NSFontAttributeName:chipFont}].width) + 20;
++		NSButton *b = [[APHeaderButton alloc] initWithFrame:NSMakeRect(x, 0, width, 26)];
++		[b setTitle:c]; [b setFont:chipFont]; [b setTarget:self]; [b setAction:@selector(chip:)];
++		[chipRow addSubview:b]; [chipButtons addObject:b]; x += width + 8;
+ 	}
+-	scroll = [[NSScrollView alloc] initWithFrame: NSMakeRect(0, 0, AW, 459)]; [scroll setHasVerticalScroller: YES]; [scroll setDrawsBackground: NO]; [scroll setBorderType: NSNoBorder]; [ev addSubview: scroll];
+-	grid = [[APClip alloc] initWithFrame: NSMakeRect(0, 0, AW, 459)]; [scroll setDocumentView: grid];
++	[chipRow setFrame: NSMakeRect(0, 0, x, 26)];
++	CGFloat viewportHeight = MAX(1, height - GRID_TOP);
++	scroll = [[NSScrollView alloc] initWithFrame: NSMakeRect(0, GRID_TOP, AW, viewportHeight)]; [scroll setHasVerticalScroller: YES]; [scroll setDrawsBackground: NO]; [scroll setBorderType: NSNoBorder]; [ev addSubview: scroll];
++	grid = [[APClip alloc] initWithFrame: NSMakeRect(0, 0, AW, viewportHeight)]; [scroll setDocumentView: grid];
+ }
+ - (void)relayout
+ {
+ 	NSString *q = [[field stringValue] lowercaseString]; NSMutableArray *shown = [NSMutableArray array];
+ 	for (APApp *a in apps) { if (chip && ![a->cat isEqual: chip]) continue; if ([q length] && [[a->name lowercaseString] rangeOfString: q].location == NSNotFound) continue; [shown addObject: a]; }
+ 	for (NSView *v in [[grid subviews] copy]) [v removeFromSuperview];
+-	NSUInteger rows = ([shown count] + 6) / 7; CGFloat h = MAX(459, 12 + rows * 102 + 12); [grid setFrame: NSMakeRect(0, 0, AW, h)];
+-	for (NSUInteger i = 0; i < [shown count]; i++) {
+-		APApp *a = shown[i]; NSButton *b = [[NSButton alloc] initWithFrame: NSMakeRect(20 + (i % 7) * 112.5, 12 + (i / 7) * 102, 112, 92)];
+-		[b setBordered: NO]; [b setImagePosition: NSImageAbove]; [b setImage: a->icon]; [[b image] setSize: NSMakeSize(64, 64)]; [b setTitle: a->name]; [b setFont: [NSFont systemFontOfSize: 12]]; [[b cell] setLineBreakMode: NSLineBreakByTruncatingTail];
+-		[b setTarget: self]; [b setAction: @selector(open:)]; [b setToolTip: a->path]; [grid addSubview: b];
++	buttonsByPath = [NSMutableDictionary dictionary]; visibleApps = [shown copy];
++	NSUInteger generation = ++buildGeneration;
++	/* Five generous columns keep icon labels legible like the Launchpad
++	 * reference; the scroll view handles the remaining rows. */
++	NSUInteger rows = ([shown count] + 4) / 5; CGFloat h = MAX(NSHeight([scroll bounds]), rows * ROW + SECTION_GAP + 12); [grid setFrame: NSMakeRect(0, 0, AW, h)];
++	for (NSButton *b in chipButtons) [b setState: [chip isEqual: [b title]] ? NSOnState : NSOffState];
++	[self buildButtonsForGeneration: generation from: 0];
++}
++- (void)buildButtonsForGeneration:(NSUInteger)generation from:(NSUInteger)start
++{
++	if (generation != buildGeneration) return;
++	NSUInteger end = MIN(start + 20, visibleApps.count);
++	for (NSUInteger i = start; i < end; i++) {
++		CGFloat pitch = (AW - 34) / 5;
++		CGFloat y = 6 + (i / 5) * ROW + (i >= 5 ? SECTION_GAP : 0);
++		APApp *a = visibleApps[i]; NSButton *b = [[NSButton alloc] initWithFrame: NSMakeRect(17 + (i % 5) * pitch, y, pitch, 107)];
++		[b setBordered: NO]; [b setImagePosition: NSImageAbove]; [b setImage: a->icon]; [b setTitle: a->name]; [b setFont: [NSFont systemFontOfSize: 14]]; [[b cell] setLineBreakMode: NSLineBreakByTruncatingTail];
++		[b setTarget: self]; [b setAction: @selector(open:)]; buttonsByPath[a->path] = b; [grid addSubview: b];
+ 	}
+ 	[grid setNeedsDisplay: YES];
+-	for (NSButton *b in chipButtons) [b setState: [chip isEqual: [b title]] ? NSOnState : NSOffState];
++	if (end < visibleApps.count)
++		dispatch_async(dispatch_get_main_queue(), ^{ [self buildButtonsForGeneration: generation from: end]; });
+ }
+ - (void)controlTextDidChange:(NSNotification *)n { [self relayout]; }
+ - (void)chip:(NSButton *)b { chip = [chip isEqual: [b title]] ? nil : [b title]; [self relayout]; }
+-- (void)open:(NSButton *)b { NSString *p = [b toolTip]; [win orderOut: nil]; [[NSWorkspace sharedWorkspace] launchApplication: p]; }
+-- (void)back:(id)s { [win orderOut: nil]; [[NSDistributedNotificationCenter defaultCenter] postNotificationName: @"com.wsbsd.spotlight.toggle" object: nil userInfo: nil deliverImmediately: YES]; }       /* the search window */
++- (void)open:(NSButton *)b
++{
++	NSString *path = [[buttonsByPath allKeysForObject: b] firstObject];
++	if (!path) { NSLog(@"Applications: no path for selected button %@", b); return; }
++	[win orderOut: nil]; [[NSWorkspace sharedWorkspace] launchApplication: path];
++}
++- (void)back:(id)s { [win orderOut: nil]; if (notify_post("org.pearos.spotlight.show") != NOTIFY_STATUS_OK) NSLog(@"Applications: failed to show Spotlight"); }
+ - (void)toggle
+ {
+ 	if (win && [win isVisible]) { [win orderOut: nil]; return; }
+ 	[self scan]; if (!win) [self build]; chip = nil; [field setStringValue: @""]; [self relayout];
++	/* Decode while the first frame renders, before ordering can block. */
++	[self loadIcons: [apps copy]];
++	NSLog(@"Applications: ordering panel (%lu bundles)", (unsigned long)apps.count);
+ 	[NSApp activateIgnoringOtherApps: YES]; [win makeKeyAndOrderFront: nil]; [win makeFirstResponder: field];
+ }
+ @end
+@@ -94,4 +259,11 @@ void ApplicationsStart(void)
+ {
+ 	static APObserver *o; if (o) return; o = [[APObserver alloc] init];
+ 	[[NSDistributedNotificationCenter defaultCenter] addObserver: o selector: @selector(toggle:) name: @"com.wsbsd.apps.toggle" object: nil suspensionBehavior: NSNotificationSuspensionBehaviorDeliverImmediately];
++	/* Apps.app signals through notifyd; all AppKit work stays on the main queue. */
++	static int token;
++	uint32_t status = notify_register_dispatch("com.apple.launchpad.toggle", &token, dispatch_get_main_queue(), ^(int unused) {
++		NSLog(@"Applications: received launchpad toggle");
++		[o toggle: nil];
++	});
++	if (status != NOTIFY_STATUS_OK) NSLog(@"Applications: launchpad registration failed: %u", status);
+ }

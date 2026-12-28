@@ -1,0 +1,22 @@
+diff --git a/decompiled/src/NSWorkspace.m b/decompiled/src/NSWorkspace.m
+index 14df76166be436acc6bf95f367fda685849d9c84..fce487220670bf9fc244d91bc167a730220a11be 100644
+--- a/decompiled/src/NSWorkspace.m
++++ b/decompiled/src/NSWorkspace.m
+@@ -131,7 +131,16 @@ static NSImage *WSBundleResourceIcon(NSString *path)
+                 [stem stringByAppendingPathExtension:candidateExtension]];
+             if (![[NSFileManager defaultManager] fileExistsAtPath:candidate])
+                 continue;
+-            NSImage *image = [[NSImage alloc] initWithContentsOfFile:candidate];
++            NSImage *image = nil;
++            if ([candidateExtension caseInsensitiveCompare:@"icns"] == NSOrderedSame &&
++                [NSImage respondsToSelector:sel_registerName("pearIconImageWithICNSContentsOfFile:")]) {
++                /* Select the icon's 1x/2x renditions instead of decoding every
++                 * embedded ICNS image in the general-purpose NSImage loader. */
++                image = WS_MSG(NSImage *, Class, SEL, id)(
++                    NSClassFromString(@"NSImage"),
++                    sel_registerName("pearIconImageWithICNSContentsOfFile:"), candidate);
++            }
++            if (!image) image = [[NSImage alloc] initWithContentsOfFile:candidate];
+             if (image.representations.count) {
+                 image.size = NSMakeSize(128, 128);
+                 return image;

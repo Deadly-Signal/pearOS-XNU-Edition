@@ -79,6 +79,11 @@ cp -R "$SRC/." "$WORK/source/"
 # CGEvent. Use PureDarwin's implemented event value model until that port is
 # available, then layer the pearOS socket-backed event taps onto that file.
 cp "$PD_SRC/CGEvent.m" "$WORK/source/CGEvent.m"
+# The event overlay is generated against PureDarwin's file, independently of
+# the ravynOS source mirror; give Git its exact base for a three-way apply.
+git -C "$WORK/source" init -q
+git -C "$WORK/source" add CGEvent.m
+git -C "$WORK/source" apply --3way "$ROOT/patches/coregraphics/0028-pearos-event-cursor-location.patch"
 cp "$PD_SRC/CGWindowList.m" "$WORK/source/CGWindowList.m"
 cp "$PD_SRC/CGWindowList.h" "$WORK/source/CGWindowList.h"
 cp "$ROOT/src/display/pearos-cgeventtap.inc" "$WORK/source/"

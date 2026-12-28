@@ -1,0 +1,30 @@
+diff --git a/decompiled/src/NSView.m b/decompiled/src/NSView.m
+index bcae465233b1bf65c8bfe067c669042da05b7576..2baf1f70f5d2ec8da280c06180a3e4e1e7b1817f 100644
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -139,6 +139,25 @@ enum { NSViewVFlagInitialised = 0x00800000u };
+     [view _setWindow:_window];
+ }
+ 
++/* Subviews are stored back to front for both painting and hit testing. */
++- (void)addSubview:(NSView *)view positioned:(NSInteger)place relativeTo:(NSView *)otherView
++{
++    if (!view || view == self || view == otherView)
++        return;
++    if (otherView && [otherView superview] != self)
++        return;
++    [view removeFromSuperview];
++    if (!_subviews)
++        _subviews = [NSMutableArray array];
++    NSUInteger index = otherView ? [_subviews indexOfObjectIdenticalTo:otherView] :
++        (place < 0 ? 0 : [_subviews count]);
++    if (otherView && place > 0)
++        index++;
++    [_subviews insertObject:view atIndex:index];
++    [view _setSuperview:self];
++    [view _setWindow:_window];
++}
++
+ /* -[NSView removeFromSuperview]  — evidence: 0x184f364d8
+  * Observable core: drop from superview's _subviews, clear _superview and the
+  * window chain. TODO(stage2): window unregister (@0x188051890), cursor-rect

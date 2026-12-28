@@ -62,7 +62,8 @@ NOTIFYD=$SRC/darwin/notifyd
 CONSOLE=$ROOT/src/userspace/console
 console_out=$OUT/pear-console-session
 if [ "$FORCE" != 1 ] && [ -f "$out" ] && [ "$out" -nt "$D/launchd.c" ] &&
-   [ "$out" -nt "$D/libSystem.tbd" ] &&
+    [ "$out" -nt "$D/libSystem.tbd" ] &&
+    [ "$out" -nt "$ROOT/patches/pearOS-d/0003-initialize-hostname.patch" ] &&
    [ -f "$notifyd_out" ] && [ "$notifyd_out" -nt "$NOTIFYD/notifyd.c" ] &&
    [ "$notifyd_out" -nt "$NOTIFYD/libSystem.tbd" ] &&
    [ -f "$console_out" ] && [ "$console_out" -nt "$CONSOLE/console_session.c" ] &&
@@ -85,7 +86,14 @@ build_daemon() {
     file "$OUT/$name"
 }
 
-build_daemon launchd "$D/launchd.c" "$D/libSystem.tbd"
+# Apply the project boot configuration patch to an isolated upstream mirror.
+mirror=$OUT/.obj/launchd-source
+mkdir -p "$mirror/darwin/launchd"
+cp "$D/launchd.c" "$D/libSystem.tbd" "$mirror/darwin/launchd/"
+git -C "$mirror" init -q
+git -C "$mirror" add darwin/launchd/launchd.c darwin/launchd/libSystem.tbd
+git -C "$mirror" apply --3way "$ROOT/patches/pearOS-d/0003-initialize-hostname.patch"
+build_daemon launchd "$mirror/darwin/launchd/launchd.c" "$mirror/darwin/launchd/libSystem.tbd"
 build_daemon pear-console-session "$CONSOLE/console_session.c" "$CONSOLE/libSystem.tbd"
 
 # notifyd is the system notification service; launchd starts it by default, so

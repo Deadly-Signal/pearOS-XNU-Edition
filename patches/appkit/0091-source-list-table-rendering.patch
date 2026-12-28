@@ -1,0 +1,360 @@
+diff --git a/decompiled/src/OpenControls.m b/decompiled/src/OpenControls.m
+index 6e7359a40a346ad7e25521726ddf2ba0aedf841c..1ddf508075fed899d0f0dbb32e324f5277c1c115 100644
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -126,7 +126,8 @@ static char kBKind, kBState;
+ @end
+ 
+ /* ---- table: the rows of the data source, one line per row, the columns side by side ---- */
+-static char kTDS, kTDG, kTSel, kTReuse, kTSort;
++static char kTDS, kTDG, kTSel, kTReuse, kTSort, kTStyle, kTBackground, kTAllowsEmpty;
++static char kTHeader;
+ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+ 
+ @interface NSView (OpenTableCellIdentifier)
+@@ -139,6 +140,7 @@ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+ @end
+ 
+ @interface NSTableView (OpenViewBasedTable)
++- (NSView *)_openViewForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
+ - (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
+ - (NSImage *)_openImageForTableColumn:(NSTableColumn *)column row:(NSInteger)row;
+ - (void)_openDrawHeaderInContext:(CGContextRef)cg bounds:(CGRect)bounds rowHeight:(CGFloat)rowHeight;
+@@ -158,59 +160,188 @@ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+ @end
+ 
+ @implementation NSTableView (OpenControls)
++- (NSInteger)style { return [STORE(self, kTStyle) integerValue]; }
++- (void)setStyle:(NSInteger)style { PUT(self, kTStyle, @(style)); [self setNeedsDisplay:YES]; }
++- (NSColor *)backgroundColor { return STORE(self, kTBackground); }
++- (void)setBackgroundColor:(NSColor *)color
++{
++    objc_setAssociatedObject(self, &kTBackground, color, OBJC_ASSOCIATION_RETAIN);
++    [self setNeedsDisplay:YES];
++}
+ - (void)setDataSource:(id)d { PUT(self, kTDS, d); }
+ - (id)dataSource { return STORE(self, kTDS); }
+ - (void)setDelegate:(id)d { PUT(self, kTDG, d); }
+ - (id)delegate { return STORE(self, kTDG); }
+-- (NSInteger)selectedRow { NSNumber *n = STORE(self, kTSel); return n ? [n integerValue] : -1; }
++- (NSIndexSet *)selectedRowIndexes { return STORE(self, kTSel) ?: [NSIndexSet indexSet]; }
++- (NSInteger)selectedRow
++{
++    NSUInteger row = [[self selectedRowIndexes] lastIndex];
++    return row == NSNotFound ? -1 : (NSInteger)row;
++}
++- (BOOL)allowsEmptySelection
++{
++    NSNumber *value = STORE(self, kTAllowsEmpty);
++    return value ? value.boolValue : YES;
++}
++- (void)setAllowsEmptySelection:(BOOL)allowsEmpty { PUT(self, kTAllowsEmpty, @(allowsEmpty)); }
++- (void)selectRowIndexes:(NSIndexSet *)indexes byExtendingSelection:(BOOL)extend
++{
++    NSIndexSet *previous = [self selectedRowIndexes];
++    NSMutableIndexSet *selection = extend ? [previous mutableCopy] : [NSMutableIndexSet indexSet];
++    NSUInteger rowCount = (NSUInteger)MAX(0, [self numberOfRows]);
++    [indexes enumerateIndexesUsingBlock:^(NSUInteger row, BOOL *stop) {
++        if (row >= rowCount) { *stop = YES; return; }
++        [selection addIndex:row];
++    }];
++    if (getenv("PEAROS_TABLE_TRACE"))
++        NSLog(@"pear-table-select: rows=%lu prev=%@ new=%@ emptyOK=%d", (unsigned long)rowCount,
++              [previous description], [selection description], [self allowsEmptySelection]);
++    if ((!selection.count && ![self allowsEmptySelection]) || [selection isEqual:previous]) return;
++    PUT(self, kTSel, [selection copy]);
++    [self setNeedsDisplay:YES];
++    NSNotification *note = [NSNotification notificationWithName:
++        @"NSTableViewSelectionDidChangeNotification" object:self];
++    id delegate = [self delegate];
++    if ([delegate respondsToSelector:@selector(tableViewSelectionDidChange:)])
++        [delegate performSelector:@selector(tableViewSelectionDidChange:) withObject:note];
++    [[NSNotificationCenter defaultCenter] postNotification:note];
++}
+ extern CGFloat PearTableScrollOffset(NSView *table);
+ - (CGFloat)_openRowHeight { CGFloat h = [self rowHeight]; return h > 0 ? h : 24; }
++- (void)setHeaderView:(NSView *)header
++{
++    PUT(self, kTHeader, header ?: (id)[NSNull null]);
++    [self setNeedsDisplay:YES];
++}
++/* The header band keeps its height even when headerView is nil (rows
++ * start below it), but only a real header view is painted: Settings
++ * clears headerView and expects the sidebar material there, not a strip. */
++- (CGFloat)_openHeaderHeight { return [self _openRowHeight]; }
++- (BOOL)_openPaintsHeader { return STORE(self, kTHeader) != [NSNull null]; }
++/* View-based tables may give individual rows their own height (the
++ * Settings account row and section gaps do); AppKit asks the delegate. */
++- (CGFloat)_openHeightForRow:(NSInteger)r
++{
++    id delegate = [self delegate];
++    SEL sel = @selector(tableView:heightOfRow:);
++    if ([delegate respondsToSelector:sel]) {
++        CGFloat h = ((CGFloat (*)(id, SEL, id, NSInteger))objc_msgSend)(delegate, sel, self, r);
++        if (h > 0) return h;
++    }
++    return [self _openRowHeight];
++}
++extern void OpenDrawTableCellView(NSView *view, CGContextRef cg, CGRect row);
+ - (void)drawRect:(CGRect)dirty
+ {
+     CGContextRef cg = CG(); if (!cg) return;
+-    id<OpenTableDS> ds = [self dataSource]; CGRect b = [self bounds]; CGFloat rh = [self _openRowHeight];
++    id<OpenTableDS> ds = [self dataSource]; CGRect b = [self bounds]; CGFloat rh = [self _openHeaderHeight];
+     NSInteger n = [ds respondsToSelector:@selector(numberOfRowsInTableView:)] ? [ds numberOfRowsInTableView:self] : 0;
++    BOOL sourceList = [self style] == 3;
++    NSColor *background = [self backgroundColor];
++    if (sourceList && background) {
++        [background setFill];
++        CGContextSaveGState(cg);
++        CGContextSetBlendMode(cg, kCGBlendModeNormal);
++        CGContextFillRect(cg, dirty);
++        CGContextRestoreGState(cg);
++    }
+     /* Keep the header at the inset viewport top as the document moves. */
+     CGRect header = b;
+     header.size.height -= PearTableScrollOffset(self);
+-    [self _openDrawHeaderInContext:cg bounds:header rowHeight:rh];
++    if (rh > 0 && [self _openPaintsHeader]) [self _openDrawHeaderInContext:cg bounds:header rowHeight:rh];
+     CGRect rows = CGRectMake(0, 0, b.size.width, MAX(0, header.size.height - rh));
+     CGContextSaveGState(cg);
+     CGContextClipToRect(cg, rows);
+     dirty = CGRectIntersection(dirty, rows);
+     BOOL dark = PearThemeIsDark();
+     /* Avoid constructing view-based cells outside the invalidated rows. */
++    CGFloat cursorTop = b.size.height - rh;
+     for (NSInteger r = 0; r < n; r++) {
+-        CGFloat y = b.size.height - (r + 2) * rh;
+-        if (y + rh <= CGRectGetMinY(dirty)) break;
++        CGFloat h = [self _openHeightForRow:r];
++        CGFloat y = cursorTop - h;
++        cursorTop -= h;
++        if (y + h <= CGRectGetMinY(dirty)) break;
+         if (y >= CGRectGetMaxY(dirty)) continue;
+-        if (y + rh <= CGRectGetMinY(b)) break;
+-        BOOL selected = r == [self selectedRow];
+-        if (dark)
+-            CGContextSetRGBFillColor(cg, selected ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0),
+-                selected ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0),
+-                selected ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);
+-        else if (selected)
+-            CGContextSetRGBFillColor(cg, 0, 122 / 255.0, 1, 1);
+-        else {
+-            CGFloat v = (r & 1) ? 245 / 255.0 : 1.0;
+-            CGContextSetRGBFillColor(cg, v, v, v, 1);
++        if (y + h <= CGRectGetMinY(b)) break;
++        BOOL selected = [[self selectedRowIndexes] containsIndex:(NSUInteger)r];
++        /* Source lists sit over their sidebar material; unlike ordinary
++         * striped tables, their unselected rows must not cover it. */
++        if (!sourceList || selected) {
++            if (dark)
++                CGContextSetRGBFillColor(cg, selected ? 63 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0),
++                    selected ? 96 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0),
++                    selected ? 130 / 255.0 : (r & 1 ? 38 / 255.0 : 30 / 255.0), 1);
++            else if (selected && sourceList)
++                /* Measured on the pearOS reference: sidebar selection is
++                 * dark navy, not the system blue of ordinary tables. */
++                CGContextSetRGBFillColor(cg, 1 / 255.0, 1 / 255.0, 128 / 255.0, 1);
++            else if (selected)
++                CGContextSetRGBFillColor(cg, 0, 122 / 255.0, 1, 1);
++            else {
++                CGFloat v = (r & 1) ? 245 / 255.0 : 1.0;
++                CGContextSetRGBFillColor(cg, v, v, v, 1);
++            }
++            if (sourceList) {
++                /* Reference pill is symmetric: inset ~13 pt from both
++                 * the sidebar edge and the scrollbar edge, radius ~7 pt,
++                 * so every row's highlight gives the same geometry. */
++                CGRect highlight = CGRectMake(14, y + 1, MAX(0, b.size.width - 33), h - 2);
++                if (!CGRectIsEmpty(highlight)) {
++                    Round(cg, highlight, MIN(7, highlight.size.height / 2));
++                    CGContextFillPath(cg);
++                }
++            } else {
++                CGContextFillRect(cg, CGRectMake(0, y, b.size.width, h));
++            }
+         }
+-        CGContextFillRect(cg, CGRectMake(0, y, b.size.width, rh));
+-        CGFloat x = 6;
++        CGFloat boundary = 0;
+         for (NSTableColumn *c in [self tableColumns]) {
+-            NSString *value = [self _openTextForTableColumn:c row:r];
++            /* Source lists carry a leading content inset in the reference
++             * (measured: icon ~28 pt and label ~62 pt from the sidebar
++             * edge); ordinary tables start at the usual 6 pt. */
++            CGFloat lead = (sourceList && boundary == 0) ? 22 : 0;
++            CGFloat x = boundary + 6 + lead;
++            boundary += [c width];
++            NSView *cellView = [self _openViewForTableColumn:c row:r];
++            if (cellView && ![cellView isKindOfClass:[NSTableCellView class]]) {
++                /* Plain container rows (Settings' account row) start a
++                 * little further left than cell rows and end clear of
++                 * the overlay scrollbar. */
++                CGFloat plainX = boundary - [c width] + 6 + (sourceList && boundary - [c width] == 0 ? 12 : 0);
++                CGFloat plainW = [c width] - 6 - (sourceList ? 16 : 0);
++                OpenDrawTableCellView(cellView, cg, CGRectMake(plainX, y, MAX(0, plainW), h));
++                continue;
++            }
++            NSString *value = cellView ? [(NSTableCellView *)cellView textField].stringValue
++                                       : [self _openTextForTableColumn:c row:r];
+             /* View-based cells carry their artwork in imageView; this
+              * text-oriented backend must draw it beside the text itself. */
+-            NSImage *image = [self _openImageForTableColumn:c row:r];
++            NSImage *image = cellView ? [(NSTableCellView *)cellView imageView].image : nil;
+             if (image) {
+-                CGFloat side = MIN(16, MAX(8, rh - 8));
+-                [image drawInRect:CGRectMake(x, y + (rh - side) / 2, side, side)
++                /* Reference sidebar tiles are 24 pt; ordinary table icons
++                 * stay at the backend's traditional 16 pt. */
++                CGFloat side = sourceList ? MIN(24, MAX(8, h - 6)) : MIN(16, MAX(8, h - 8));
++                [image drawInRect:CGRectMake(x, y + (h - side) / 2, side, side)
+                         fromRect:NSZeroRect operation:2 fraction:1];
+-                x += side + 8;
++                x += side + 10;
++            }
++            if (value.length) {
++                /* Truncate into the remaining column width with an
++                 * ellipsis, as AppKit cells do, instead of overflowing
++                 * under the scrollbar ("Pear Intelligence & Siri"). */
++                /* Keep source-list labels clear of the overlay scrollbar
++                 * at the sidebar's right edge, not just the column end. */
++                CGFloat avail = boundary - x - 2 - (sourceList ? 20 : 0);
++                NSDictionary *textAttrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:13] };
++                if (avail > 12 && [value sizeWithAttributes:textAttrs].width > avail) {
++                    NSString *fit = value;
++                    while (fit.length > 1 &&
++                           [[fit stringByAppendingString:@"…"] sizeWithAttributes:textAttrs].width > avail)
++                        fit = [fit substringToIndex:fit.length - 1];
++                    value = [fit stringByAppendingString:@"…"];
++                }
++                TextInk(value, CGPointMake(x, y + h / 2), 13, 0.85, dark || selected);
+             }
+-            if (value.length) TextInk(value, CGPointMake(x, y + rh / 2), 13, 0.85, dark || selected);
+-            x += [c width];
+         }
+     }
+     CGContextRestoreGState(cg);
+@@ -274,13 +405,21 @@ extern CGFloat PearTableScrollOffset(NSView *table);
+     id<OpenTableDS> source = [self dataSource];
+     NSInteger rows = [source respondsToSelector:@selector(numberOfRowsInTableView:)] ?
+         [source numberOfRowsInTableView:self] : 0;
+-    CGFloat contentH = (CGFloat)(rows + 1) * [self _openRowHeight];
++    CGFloat contentH = [self _openHeaderHeight];
++    for (NSInteger r = 0; r < rows; r++) contentH += [self _openHeightForRow:r];
+     NSView *clip = [self superview];
+     CGFloat minH = contentH;
+-    if (clip && [clip isKindOfClass:NSClassFromString(@"NSClipView")])
++    CGFloat fitW = 0;
++    if (clip && [clip isKindOfClass:NSClassFromString(@"NSClipView")]) {
+         minH = MAX(minH, [clip bounds].size.height);
++        fitW = [clip bounds].size.width;
++    }
+     NSRect f = [self frame];
+-    if (f.size.height < minH - 0.5 || f.size.height > minH + 0.5) {
++    /* A document wider than its clip loses its right edge under the
++     * scrollbar (Settings' 223 pt table in a ~206 pt sidebar clip). */
++    BOOL widthChanged = fitW > 0 && f.size.width > fitW + 0.5;
++    if (widthChanged) f.size.width = fitW;
++    if (widthChanged || f.size.height < minH - 0.5 || f.size.height > minH + 0.5) {
+         f.size.height = minH;
+         [self setFrame:f];
+         NSView *scroll = [clip superview];
+@@ -292,35 +431,41 @@ extern CGFloat PearTableScrollOffset(NSView *table);
+     }
+ }
+ - (void)reloadData { [self _pearFitDocumentHeight]; [self display]; }
+-- (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row
++- (NSView *)_openViewForTableColumn:(NSTableColumn *)column row:(NSInteger)row
+ {
+     id<OpenTableDS> source = [self dataSource];
+     SEL viewSelector = @selector(tableView:viewForTableColumn:row:);
+-    if ([source respondsToSelector:viewSelector]) {
+-        NSView *view = [source tableView:self viewForTableColumn:column row:row];
+-        if (view) {
+-            NSMutableDictionary *reuse = STORE(self, kTReuse);
+-            if (!reuse) {
+-                reuse = [NSMutableDictionary dictionary];
+-                PUT(self, kTReuse, reuse);
+-            }
+-            if (column.identifier) reuse[column.identifier] = view;
+-            if ([view isKindOfClass:[NSTableCellView class]]) {
+-                NSTextField *field = [(NSTableCellView *)view textField];
+-                if (field) return field.stringValue;
+-            }
++    id provider = [[self delegate] respondsToSelector:viewSelector] ? [self delegate] : source;
++    if (![provider respondsToSelector:viewSelector]) return nil;
++    NSView *view = [provider tableView:self viewForTableColumn:column row:row];
++    if ([view isKindOfClass:[NSTableCellView class]]) {
++        /* A column can supply several cell types. Only a cell's own
++         * reuse identifier can match makeViewWithIdentifier:owner:. */
++        NSString *identifier = [(NSTableCellView *)view identifier];
++        NSMutableDictionary *reuse = STORE(self, kTReuse);
++        if (identifier.length && !reuse) {
++            reuse = [NSMutableDictionary dictionary];
++            PUT(self, kTReuse, reuse);
+         }
++        if (identifier.length) reuse[identifier] = view;
+     }
++    return view;
++}
++- (NSString *)_openTextForTableColumn:(NSTableColumn *)column row:(NSInteger)row
++{
++    NSView *view = [self _openViewForTableColumn:column row:row];
++    if ([view isKindOfClass:[NSTableCellView class]]) {
++        NSTextField *field = [(NSTableCellView *)view textField];
++        if (field) return field.stringValue;
++    }
++    id<OpenTableDS> source = [self dataSource];
+     if ([source respondsToSelector:@selector(tableView:objectValueForTableColumn:row:)])
+         return [[source tableView:self objectValueForTableColumn:column row:row] description];
+     return nil;
+ }
+ - (NSImage *)_openImageForTableColumn:(NSTableColumn *)column row:(NSInteger)row
+ {
+-    id<OpenTableDS> source = [self dataSource];
+-    SEL viewSelector = @selector(tableView:viewForTableColumn:row:);
+-    if (![source respondsToSelector:viewSelector]) return nil;
+-    NSView *view = [source tableView:self viewForTableColumn:column row:row];
++    NSView *view = [self _openViewForTableColumn:column row:row];
+     if ([view isKindOfClass:[NSTableCellView class]]) {
+         NSImageView *imageView = [(NSTableCellView *)view imageView];
+         return imageView ? imageView.image : nil;
+@@ -404,7 +549,7 @@ extern CGFloat PearTableScrollOffset(NSView *table);
+     CGFloat offset = PearTableScrollOffset(self);
+     CGFloat fromTop = [self bounds].size.height - offset - point.y;
+     if (fromTop < 0) return;
+-    CGFloat rowHeight = [self _openRowHeight];
++    CGFloat rowHeight = [self _openHeaderHeight];
+     if (fromTop < rowHeight) {
+         CGFloat x = 0;
+         for (NSTableColumn *column in [self tableColumns]) {
+@@ -430,10 +575,26 @@ extern CGFloat PearTableScrollOffset(NSView *table);
+         }
+         return;
+     }
+-    NSInteger row = (NSInteger)((fromTop + offset - rowHeight) / rowHeight);
++    CGFloat belowHeader = fromTop + offset - rowHeight;
++    if (getenv("PEAROS_TABLE_TRACE"))
++        NSLog(@"pear-table-mouse: point=%.1f,%.1f bounds=%.1fx%.1f origin=%.1f,%.1f offset=%.1f fromTop=%.1f below=%.1f rows=%ld",
++              point.x, point.y, [self bounds].size.width, [self bounds].size.height,
++              [self bounds].origin.x, [self bounds].origin.y, offset, fromTop, belowHeader,
++              (long)[self numberOfRows]);
++    NSInteger row = -1;
++    CGFloat accumulated = 0;
++    for (NSInteger r = 0; r < [self numberOfRows]; r++) {
++        CGFloat h = [self _openHeightForRow:r];
++        if (belowHeader < accumulated + h) { row = r; break; }
++        accumulated += h;
++    }
+     if (row >= 0 && row < [self numberOfRows]) {
+-        PUT(self, kTSel, @(row));
+-        [self display];
++        id delegate = [self delegate];
++        SEL shouldSelect = @selector(tableView:shouldSelectRow:);
++        if ([delegate respondsToSelector:shouldSelect] &&
++            !((BOOL (*)(id, SEL, id, NSInteger))objc_msgSend)(delegate, shouldSelect, self, row))
++            return;
++        [self selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
+     }
+ }
+ @end

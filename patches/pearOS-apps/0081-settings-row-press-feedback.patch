@@ -1,0 +1,51 @@
+diff --git a/settings-cocoa/SSUI.m b/settings-cocoa/SSUI.m
+index 369e5e35ea3809aa9b880de0405915348d20d9b0..cdf02935bbeee08da5c4eb2b5bfb169acb470fd7 100644
+--- a/settings-cocoa/SSUI.m
++++ b/settings-cocoa/SSUI.m
+@@ -42,7 +42,7 @@ NSSwitch *SSSwitch(BOOL on, id target, SEL action)
+ @end
+ 
+ @implementation SSRow
+-{ NSImageView *iconView; NSImageView *chevron; }
++{ NSImageView *iconView; NSImageView *chevron; BOOL pressed; }
+ + (instancetype)rowWithTitle:(NSString *)t subtitle:(NSString *)sub accessory:(NSView *)a
+ {
+ 	SSRow *r = [[SSRow alloc] initWithFrame: NSMakeRect(0, 0, 460, sub.length ? 52 : 37)];
+@@ -77,7 +77,36 @@ NSSwitch *SSSwitch(BOOL on, id target, SEL action)
+ 	if (_subtitleField) { _titleField.frame = NSMakeRect(x, 8, tw, 16); _subtitleField.frame = NSMakeRect(x, 25, tw, 24); }
+ 	else _titleField.frame = NSMakeRect(x, (h - 16) / 2, tw, 16);
+ }
+-- (void)mouseDown:(NSEvent *)e { if (_onClick) _onClick(); else [super mouseDown: e]; }
++/* Navigable rows provide the same subtle pressed feedback as other controls.
++ * Activate on release inside the row, so dragging away cancels the action. */
++- (void)drawRect:(NSRect)dirty
++{
++	(void)dirty;
++	if (!pressed) return;
++	[[NSColor.labelColor colorWithAlphaComponent: 0.08] setFill];
++	[[NSBezierPath bezierPathWithRoundedRect: NSInsetRect(self.bounds, 2, 1)
++	                                xRadius: 8 yRadius: 8] fill];
++}
++- (void)mouseDown:(NSEvent *)e
++{
++	if (!_onClick) { [super mouseDown: e]; return; }
++	pressed = YES;
++	[self display];
++}
++- (void)mouseDragged:(NSEvent *)e
++{
++	if (!_onClick) { [super mouseDragged: e]; return; }
++	BOOL inside = NSPointInRect([self convertPoint: e.locationInWindow fromView: nil], self.bounds);
++	if (inside != pressed) { pressed = inside; [self setNeedsDisplay: YES]; }
++}
++- (void)mouseUp:(NSEvent *)e
++{
++	if (!_onClick) { [super mouseUp: e]; return; }
++	BOOL activate = pressed && NSPointInRect([self convertPoint: e.locationInWindow fromView: nil], self.bounds);
++	pressed = NO;
++	[self setNeedsDisplay: YES];
++	if (activate) _onClick();
++}
+ @end
+ 
+ @implementation SSGroup

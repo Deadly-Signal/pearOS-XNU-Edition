@@ -415,8 +415,9 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
     NSInteger count = [self segmentCount];
     if (count <= 0) return;
     BOOL dark = PearThemeIsDark();
-    /* Activity Monitor and Finder use the same softly raised outer bezel. */
-    PearToolbarDrawCapsule(b, dark);
+    /* The toolbar paints the bezel outside the child view's frame clip. */
+    if (![self.superview isKindOfClass:NSClassFromString(@"PearToolbarHost")])
+        PearToolbarDrawCapsule(b, dark);
 
     NSInteger selected = [self selectedSegment];
     CGFloat x = 1.0;
@@ -428,8 +429,11 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
         if ([self respondsToSelector:enabledSel])
             enabled = ((BOOL (*)(id, SEL, NSInteger))objc_msgSend)(self, enabledSel, i) != NO;
         if (i == selected) {
-            NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:CGRectInset(seg, 1, 1)
-                                                                 xRadius:12 yRadius:12];
+            NSRect selectedFrame = CGRectInset(seg, 1, 1);
+            CGFloat radius = MIN(16.0, selectedFrame.size.height / 2.0);
+            NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:selectedFrame
+                                                                 xRadius:radius
+                                                                 yRadius:radius];
             if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.20] setFill];
             else [[NSColor colorWithCalibratedWhite:230.0 / 255.0 alpha:1] setFill];
             [pill fill];
@@ -1345,9 +1349,11 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
         for (NSUInteger i = 0; i < views.count;) {
             NSView *first = views[i];
             if (![first isKindOfClass:[PearToolbarButton class]]) {
-                /* Native search controls keep their text editor and event
-                 * handling, while the shared host supplies the outer bezel. */
-                if ([first isKindOfClass:[NSSearchField class]]) {
+                /* Plain search fields have no outer shadow. Expanded search
+                 * items can still opt into a raised bezel. */
+                if (([first isKindOfClass:[NSSearchField class]] &&
+                     [(NSSearchField *)first isBezeled]) ||
+                    [first isKindOfClass:[NSSegmentedControl class]]) {
                     NSRect frame = first.frame;
                     PearToolbarDrawCapsule(frame, dark);
                 }

@@ -1,0 +1,30 @@
+diff --git a/decompiled/src/OpenTheme.m b/decompiled/src/OpenTheme.m
+index 3fabfcdab24f324b4be8f4553ec781a2f3f16466..7a3f290632cf3337cd48f04728035beb3d4634d3 100644
+--- a/decompiled/src/OpenTheme.m
++++ b/decompiled/src/OpenTheme.m
+@@ -365,7 +365,24 @@ void OpenDrawPopUp(CGContextRef cg, CGRect frame, NSString *title, BOOL enabled)
+ {
+     CGRect r = frame; if (r.size.height > 24) { r.origin.y += (r.size.height - 24) / 2; r.size.height = 24; }
+     CGFloat c[3]; OnBG(enabled ? 0.08 : 0.04, c); FillRound(cg, r, 5, c[0], c[1], c[2], 1);
+-    Label(title ?: @"", CGPointMake(r.origin.x + 11, CGRectGetMidY(r)), enabled ? 0.85 : 0.25, NO);
++    /* Reserve the right-hand chevron area; long selected titles should not
++     * paint over the control indicator, even for a very narrow popup. */
++    NSString *text = title ?: @"";
++    NSDictionary *attrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:13] };
++    CGFloat available = MAX(0, r.size.width - 33);
++    if ([text sizeWithAttributes:attrs].width > available) {
++        NSUInteger length = text.length;
++        NSString *shortened = text;
++        while (length && [shortened sizeWithAttributes:attrs].width > available) {
++            length--;
++            shortened = [[text substringToIndex:length] stringByAppendingString:@"…"];
++        }
++        text = [shortened sizeWithAttributes:attrs].width <= available ? shortened : @"";
++    }
++    CGContextSaveGState(cg);
++    CGContextClipToRect(cg, CGRectMake(r.origin.x + 11, r.origin.y, available, r.size.height));
++    Label(text, CGPointMake(r.origin.x + 11, CGRectGetMidY(r)), enabled ? 0.85 : 0.25, NO);
++    CGContextRestoreGState(cg);
+     CGFloat cx = CGRectGetMaxX(r) - 14, ink = PearThemeIsDark() ? 1 : 0;
+     CGContextSetRGBStrokeColor(cg, ink, ink, ink, enabled ? 0.85 : 0.25); CGContextSetLineWidth(cg, 1.4); CGContextSetLineCap(cg, kCGLineCapRound); CGContextSetLineJoin(cg, kCGLineJoinRound);
+     for (int k = 0; k < 2; k++) { CGFloat cy = CGRectGetMidY(r) + (k == 0 ? 3.5 : -3.5), d = k == 0 ? 1 : -1;			/* y up: the upper chevron points up */

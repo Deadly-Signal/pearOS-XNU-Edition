@@ -1,0 +1,65 @@
+diff --git a/src/blur.c b/src/blur.c
+index 84d62128f2cdf12184a8d4f38eb35d2b9b6864f9..eebb1346a1ffec404886b16ac4c3c0c77a6a0bc6 100644
+--- a/src/blur.c
++++ b/src/blur.c
+@@ -56,9 +56,20 @@ static void box_pass_v(const uint8_t *src, uint8_t *dst, int w, int h, size_t st
+ /* Effect cache. A glass or blur region is a function of the pixels it covers (the backdrop) and its parameters; the backdrop of the Dock, the menu bar or a panel rarely changes from one frame to the next,
+  * while the effect costs far more than reading the pixels once. Each call site (parameters hashed into `key`) keeps its last result; when the backdrop hash is the same the result is copied back. */
+ #include <stdint.h>
+-typedef struct { uint64_t key, in_hash; int x0, y0, x1, y1; uint8_t *out; size_t cap; } fxslot;
++typedef struct { uint64_t key, in_hash, used; int x0, y0, x1, y1; uint8_t *out; size_t cap; } fxslot;
+ #define FXSLOTS 24
+-static fxslot fxs[FXSLOTS]; static int fxnext, fx_off;
++static fxslot fxs[FXSLOTS]; static int fx_off;
++static uint64_t fxclock, fxhits, fxmisses;
++static void fx_stats(int hit)
++{
++	static int enabled = -1;
++	if (enabled < 0) enabled = getenv("WS_FX_CACHE_STATS") != NULL;
++	if (!enabled) return;
++	if (hit) fxhits++; else fxmisses++;
++	if ((fxhits + fxmisses) % 128 == 0)
++		fprintf(stderr, "glass-cache: hits=%llu misses=%llu\n",
++		        (unsigned long long)fxhits, (unsigned long long)fxmisses);
++}
+ static uint64_t fx_mix(uint64_t h, uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); return h * 0xff51afd7ed558ccdULL; }
+ static uint64_t fx_hash_rect(const ws_surface *img, int x0, int y0, int x1, int y1)
+ {
+@@ -75,7 +86,13 @@ static fxslot *fx_find(uint64_t key) { for (int i = 0; i < FXSLOTS; i++) if (fxs
+ static int fx_restore(ws_surface *img, uint64_t key, uint64_t in_hash, int x0, int y0, int x1, int y1)
+ {
+ 	if (fx_off) return 0;
+-	fxslot *f = fx_find(key); if (!f || f->in_hash != in_hash || f->x0 != x0 || f->y0 != y0 || f->x1 != x1 || f->y1 != y1) return 0;
++	fxslot *f = fx_find(key);
++	if (!f || f->in_hash != in_hash || f->x0 != x0 || f->y0 != y0 || f->x1 != x1 || f->y1 != y1) {
++		fx_stats(0);
++		return 0;
++	}
++	f->used = ++fxclock;
++	fx_stats(1);
+ 	size_t rb = (size_t)(x1 - x0) * 4;
+ 	for (int y = y0; y < y1; y++) memcpy(img->px + (size_t)y * img->stride + (size_t)x0 * 4, f->out + (size_t)(y - y0) * rb, rb);
+ 	return 1;
+@@ -83,11 +100,20 @@ static int fx_restore(ws_surface *img, uint64_t key, uint64_t in_hash, int x0, i
+ static void fx_store(const ws_surface *img, uint64_t key, uint64_t in_hash, int x0, int y0, int x1, int y1)
+ {
+ 	if (fx_off || x1 <= x0 || y1 <= y0) return;
+-	fxslot *f = fx_find(key); if (!f) { f = &fxs[fxnext]; fxnext = (fxnext + 1) % FXSLOTS; }
++	/* Preserve frequently reused desktop glass when transient effects fill the
++	 * cache. Match both effect parameters and the actual backdrop as before. */
++	fxslot *f = fx_find(key);
++	if (!f) {
++		f = &fxs[0];
++		for (int i = 0; i < FXSLOTS; i++) {
++			if (!fxs[i].out) { f = &fxs[i]; break; }
++			if (fxs[i].used < f->used) f = &fxs[i];
++		}
++	}
+ 	size_t rb = (size_t)(x1 - x0) * 4, need = rb * (size_t)(y1 - y0);
+ 	if (f->cap < need) { free(f->out); f->out = malloc(need); f->cap = f->out ? need : 0; if (!f->out) return; }
+ 	for (int y = y0; y < y1; y++) memcpy(f->out + (size_t)(y - y0) * rb, img->px + (size_t)y * img->stride + (size_t)x0 * 4, rb);
+-	f->key = key; f->in_hash = in_hash; f->x0 = x0; f->y0 = y0; f->x1 = x1; f->y1 = y1;
++	f->key = key; f->in_hash = in_hash; f->used = ++fxclock; f->x0 = x0; f->y0 = y0; f->x1 = x1; f->y1 = y1;
+ }
+ 
+ float ws_blur_sigma(int radius) { return (float)radius * 0.5f; }

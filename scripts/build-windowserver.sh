@@ -60,6 +60,14 @@ patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
 cp "$WS/src/server.c" "$OBJ/server.c"
 patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
     < "$ROOT/patches/windowserver/0005-stationary-cursor.patch"
+# Keep hot backdrop effects across transient glass updates without changing
+# the compositor's pixel-exact backdrop-hash invalidation.
+mkdir -p "$OBJ/cache-source/src"
+cp "$WS/src/blur.c" "$OBJ/cache-source/src/blur.c"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$OBJ/cache-source" apply \
+    "$ROOT/patches/windowserver/0011-glass-cache-lru.patch"
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$OBJ/cache-source" apply \
+    "$ROOT/patches/windowserver/0012-optimize-glass-effect-path.patch"
 # The scene painter blends premultiplied layer images with the premultiplied
 # source-over path; straight colour there darkened the antialiased edges of
 # every native-size icon and image a second time.
@@ -128,7 +136,7 @@ SOURCES=(
 	"$WS/src/cursor.c"
 	"$WS/src/fps.c"
 	"$WS/src/compositor_sw.c"
-	"$WS/src/blur.c"
+	"$OBJ/cache-source/src/blur.c"
 	"$OBJ/server.c"
 	"$WS/src/shadow.c"
 	"$WS/src/region.c"

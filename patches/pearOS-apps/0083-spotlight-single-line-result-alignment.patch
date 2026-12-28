@@ -1,0 +1,24 @@
+diff --git a/spotlight-cocoa/main.m b/spotlight-cocoa/main.m
+index 04672f57a64c220cd3d0616e95152fe558b454a2..83775364f45ede2710404e5b2f757ab7605bb7e0 100644
+--- a/spotlight-cocoa/main.m
++++ b/spotlight-cocoa/main.m
+@@ -133,8 +133,17 @@ static void listDraw(id self, SEL _cmd, CGRect dirty)
+ 		MSG(void, id, SEL, CGRect, CGRect, unsigned long, CGFloat, BOOL, id)(icon, SEL_("drawInRect:fromRect:operation:fraction:respectFlipped:hints:"), CGRectMake(20, y + (PITCH - 32) / 2 - 1, 32, 32), CGRectZero, 2 /* source over */, 1.0, YES, nil);
+ 		BOOL sub = [r[@"sub"] length] > 0;
+ 		NSDictionary *ta = @{ @"NSFont": font(15, NO), @"NSColor": ink(0.92) };
+-		MSG(void, id, SEL, CGPoint, id)(r[@"name"], SEL_("drawAtPoint:withAttributes:"), CGPointMake(71, y + (sub ? 9 : 18)), ta);	/* NSString (NSStringDrawing) of AppKit */
+-		if (sub) MSG(void, id, SEL, CGPoint, id)(r[@"sub"], SEL_("drawAtPoint:withAttributes:"), CGPointMake(71, y + 29), @{ @"NSFont": font(12, NO), @"NSColor": ink(0.55) });
++		if (sub) {
++			MSG(void, id, SEL, CGPoint, id)(r[@"name"], SEL_("drawAtPoint:withAttributes:"), CGPointMake(71, y + 9), ta);
++			MSG(void, id, SEL, CGPoint, id)(r[@"sub"], SEL_("drawAtPoint:withAttributes:"), CGPointMake(71, y + 29), @{ @"NSFont": font(12, NO), @"NSColor": ink(0.55) });
++		} else {
++			/* A single-line result has no subtitle line to balance the two-line block:
++			 * center it on the icon and selection pill instead of using the name offset. */
++			CGSize nameSize = MSG(CGSize, id, SEL, id)(r[@"name"], SEL_("sizeWithAttributes:"), ta);
++			CGFloat centerY = y + (PITCH - 32) / 2.0 - 1.0 + 16.0;
++			MSG(void, id, SEL, CGPoint, id)(r[@"name"], SEL_("drawAtPoint:withAttributes:"),
++				CGPointMake(71, centerY - nameSize.height / 2.0), ta);
++		}
+ 	}
+ 	/* the line under the search row */
+ 	MSG(void, id, SEL)(ink(0.12), SEL_("setFill"));

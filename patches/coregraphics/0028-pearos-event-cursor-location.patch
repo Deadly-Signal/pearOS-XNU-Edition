@@ -1,0 +1,49 @@
+diff --git a/CGEvent.m b/CGEvent.m
+index 79b322c3787f62f228a44a9962681d8c95e36aa1..47067c42842e078c44192bee3374a073572385b6 100755
+--- a/CGEvent.m
++++ b/CGEvent.m
+@@ -29,6 +29,7 @@
+ #include <mach/mach_time.h>
+ #include <stdarg.h>
+ #include <dlfcn.h>
++#include <pthread.h>
+ 
+ // an event, and an event source, is a mutable dictionary of its values, so CFRetain, CFRelease and CFAutorelease work on it
+ // local, remote mouse and remote keyboard events
+@@ -125,6 +126,36 @@ static uint64_t PDAppKitUnsigned(const char *selector)
+ 
+ static CGPoint PDCurrentLocation(void)
+ {
++    /* Quartz event locations use WindowServer's top-left global coordinates.
++     * Obtain them without depending on AppKit, which headless clients such as
++     * the Dock deliberately do not load. Reconnect after server restarts. */
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    static void *connection;
++    static void *(*connectServer)(const char *);
++    static void (*disconnectServer)(void *);
++    static int (*cursorPosition)(void *, int *, int *);
++    static bool resolved;
++    int x = 0, y = 0;
++    pthread_mutex_lock(&lock);
++    if (!resolved) {
++        void *framework = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
++        if (framework) {
++            connectServer = (void *(*)(const char *))dlsym(framework, "ws_connect");
++            disconnectServer = (void (*)(void *))dlsym(framework, "ws_disconnect");
++            cursorPosition = (int (*)(void *, int *, int *))dlsym(framework, "ws_cursor_position");
++            resolved = connectServer && disconnectServer && cursorPosition;
++        }
++    }
++    if (resolved && !connection) connection = connectServer(NULL);
++    if (connection) {
++        if (cursorPosition(connection, &x, &y) == 0) {
++            pthread_mutex_unlock(&lock);
++            return CGPointMake(x, y);
++        }
++        disconnectServer(connection);
++        connection = NULL;
++    }
++    pthread_mutex_unlock(&lock);
+     Class event = objc_getClass("NSEvent");
+ 
+     if (event == Nil)

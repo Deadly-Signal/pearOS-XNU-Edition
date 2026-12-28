@@ -1,0 +1,117 @@
+diff --git a/src/blur.c b/src/blur.c
+index eebb1346a1ffec404886b16ac4c3c0c77a6a0bc6..ee6d0b1c374e8fa1a2be3b779c8abaf845f4a0b4 100644
+--- a/src/blur.c
++++ b/src/blur.c
+@@ -188,6 +188,7 @@ static float glass_sdf(const ws_glass *g, int ox, int oy, float x, float y)
+ /* all the glass shapes of a window as one: the polynomial smooth minimum makes shapes that come close (the buttons of a toolbar, the groups of a container) melt into each other */
+ static float glass_field(const ws_glass *g, int n, int ox, int oy, float x, float y, int *mode)
+ {
++	if (n == 1 && g[0].mode > 0) { *mode = g[0].mode; return glass_sdf(&g[0], ox, oy, x, y); }
+ 	float f = 1e9f; *mode = 1; const float k = 14.0f;
+ 	for (int i = 0; i < n; i++) {
+ 		if (g[i].mode <= 0) continue;
+@@ -260,6 +261,36 @@ void ws_glass_regions(ws_surface *img, const ws_glass *g, int n, int ox, int oy)
+ 	if (bl10) { memcpy(bl10->px, tmp->px, (size_t)tmp->stride * tmp->h); ws_blur_region(bl10, (ws_rect){ 0, 0, bl10->w, bl10->h }, (ws_rect){ 0, 0, bl10->w, bl10->h }, g9a("WS_G10_SIGMA", 2.59f, -1e9f)); }       /* the small shapes of a container: a narrower blur (the system sets smaller blur opacities and bleed for them) */
+ 	if (bls) { memcpy(bls->px, tmp->px, (size_t)tmp->stride * tmp->h); ws_blur_region(bls, (ws_rect){ 0, 0, bls->w, bls->h }, (ws_rect){ 0, 0, bls->w, bls->h }, g9a("WS_GS_SIGMA", 3.93f, -1e9f)); }       /* the narrow blur that the pattern shows through (the real glass keeps the backdrop readable at the centre: the blur opacities of the filter mix a near and a far blur) */
+ 	fx_off--;
++	/* The tuning environment is read at the start of each effect, not once
++	 * per pixel: the original per-pixel g9a() did a snprintf/getenv lookup.
++	 * Hoisting leaves every parameter and output unchanged. */
++	const float g9_shoff = g9a("WS_G9_SHOFF", 8.0f, -1e9f);
++	const float g9_sh = g9a("WS_G9_SH", 0.2f, -1e9f);
++	const float g9_shk = g9a("WS_G10_SHK", 0.6f, -1e9f);
++	const float g9_shsig = g9a("WS_G9_SHSIG", 12.0f, -1e9f);
++	const float g9_rh = g9a("WS_G9_RH", 19.8f, -1e9f);
++	const float g9_refr9 = g9a("WS_G9_REFR", 0.87f, -1e9f);
++	const float g9_refr10 = g9a("WS_G10_REFR", 0.815f, -1e9f);
++	const float g9_smix9 = g9a("WS_G9_SMIX", 0.18f, -1e9f);
++	const float g9_smix10 = g9a("WS_G10_SMIX", 1.0f, -1e9f);
++	const float g9_depth = g9a("WS_GS_DEPTH", 10.3f, -1e9f);
++	const float g9_rim9 = g9a("WS_G9_RIM", 1.2f, -1e9f);
++	const float g9_rim10 = g9a("WS_G10_RIM", 0.392f, -1e9f);
++	const float g9_sat9 = g9a("WS_G9_SAT", 1.3f, -1e9f);
++	const float g9_sat10 = g9a("WS_G10_SAT", 1.43f, -1e9f);
++	const float g9_dgain9 = g9a("WS_G9_DGAIN", 0.88f, -1e9f);
++	const float g9_dgain10 = g9a("WS_G10_DGAIN", 0.78f, -1e9f);
++	const float g9_lgain9 = g9a("WS_G9_LGAIN", 0.84f, -1e9f);
++	const float g9_lgain10 = g9a("WS_G10_LGAIN", 0.80f, -1e9f);
++	const float g9_dlift9 = g9a("WS_G9_DLIFT", 0.058f, -1e9f);
++	const float g9_dlift10 = g9a("WS_G10_DLIFT", 0.131f, -1e9f);
++	const float g9_llift9 = g9a("WS_G9_LLIFT", 0.16f, -1e9f);
++	const float g9_llift10 = g9a("WS_G10_LLIFT", 0.20f, -1e9f);
++	const float g9_ring9 = g9a("WS_G9_RING", 0.177f, -1e9f);
++	const float g9_ring10 = g9a("WS_G10_RING", 0.164f, -1e9f);
++	const float g9_ringw9 = g9a("WS_G9_RINGW", 40.0f, -1e9f);
++	const float g9_ringw10 = g9a("WS_G10_RINGW", 30.0f, -1e9f);
++	const float g9_k = g9a("WS_G10_K", 1.1f, 1.1f);
+ 	int x0 = bx0 < 0 ? 0 : bx0, y0 = by0 < 0 ? 0 : by0, x1 = bx1 > img->w ? img->w : bx1, y1 = by1 > img->h ? img->h : by1;
+ 	/* a single regular / clear shape: the part of it that lies deeper than 26 px (and than the corner radius) inside is the backdrop tinted, whatever the edge does; found without the distance field */
+ 	int ix0 = 1 << 30, iy0 = 1 << 30, ix1 = -(1 << 30), iy1 = -(1 << 30);
+@@ -276,8 +307,12 @@ void ws_glass_regions(ws_surface *img, const ws_glass *g, int n, int ox, int oy)
+ 		float cover = clampf(0.5f - sdf, 0, 1);
+ 		if (cover <= 0) {                   /* outside the glass: the shadow of the regular glass (glassBackground ShadowOpacity 0.6, ShadowRadius 24, ShadowOffset (0, 8)): the backdrop darkened by a gaussian-blurred copy of the shape moved down by the offset (an erfc edge, sigma radius / 2); under the glass itself it does not show */
+ 			if (sdf > 40.0f) continue;
+-			int dm2; float sd2 = glass_field(g, n, ox, oy, fx, fy - g9a("WS_G9_SHOFF", 8.0f, -1e9f), &dm2); if (dm2 != 9 && dm2 != 10) continue;
+-			float strength = g9a("WS_G9_SH", 0.2f, -1e9f) * (dm2 == 10 ? g9a("WS_G10_SHK", 0.6f, -1e9f) : 1.0f) * 0.5f * erfcf(sd2 / (1.41421356f * g9a("WS_G9_SHSIG", 12.0f, -1e9f))); if (strength < 0.004f) continue;
++			int dm2; float sd2 = glass_field(g, n, ox, oy, fx, fy - g9_shoff, &dm2); if (dm2 != 9 && dm2 != 10) continue;
++			float z = sd2 / (1.41421356f * g9_shsig), shadow_scale = g9_sh * (dm2 == 10 ? g9_shk : 1.0f) * 0.5f;
++			/* erfc(1.5) = 0.0339: when the maximum possible shadow
++			 * strength is already below the cutoff, skip erfc entirely. */
++			if (z >= 1.5f && fabsf(shadow_scale) * 0.0339f < 0.004f) continue;
++			float strength = shadow_scale * erfcf(z); if (strength < 0.004f) continue;
+ 			uint8_t *dp = img->px + (size_t)y * img->stride + (size_t)x * 4; float k = 1.0f - strength;
+ 			dp[0] = (uint8_t)(dp[0] * k + 0.5f); dp[1] = (uint8_t)(dp[1] * k + 0.5f); dp[2] = (uint8_t)(dp[2] * k + 0.5f);
+ 			continue;
+@@ -305,26 +340,43 @@ void ws_glass_regions(ws_surface *img, const ws_glass *g, int n, int ox, int oy)
+ 		if ((mode == 9 && bl9) || (mode == 10 && bl10)) {                                                                          /* regular Liquid Glass (macOS 26, GlassBackgroundFilter as set by NSGlassEffectView: Solarium docs/REAL-GLASS-VALUES.md): the backdrop blurred wide, pulled from inside at the rim by the inner refraction (amount -60 over 20 px, a quarter circle), a light tone, a faint rim; the face colour term is off in the fits */
+ 			ws_surface *blq = mode == 10 ? bl10 : bl9; int bxp = x - cx0, byp = y - cy0; if (bxp < 0 || byp < 0 || bxp >= blq->w || byp >= blq->h) continue;
+ 			float dd = -sdf; if (dd < 0) dd = 0;
+-			int dm; float gx = glass_field(g, n, ox, oy, fx + 1, fy, &dm) - glass_field(g, n, ox, oy, fx - 1, fy, &dm), gy = glass_field(g, n, ox, oy, fx, fy + 1, &dm) - glass_field(g, n, ox, oy, fx, fy - 1, &dm);
+-			float gl = sqrtf(gx * gx + gy * gy), nxo = gl > 1e-4f ? gx / gl : 0, nyo = gl > 1e-4f ? gy / gl : -1;
+ 			int m10 = mode == 10;
+-			float t = clampf(dd / g9a("WS_G9_RH", 19.8f, -1e9f), 0, 1), prof = 1.0f - sqrtf(t * (2.0f - t)), s = -60.0f * g9a(m10 ? "WS_G10_REFR" : "WS_G9_REFR", m10 ? 0.815f : 0.87f, -1e9f) * gi * prof;
+-			float s3[3], s4[3]; sample_bilinear(blq, (fx + nxo * s) - cx0, (fy + nyo * s) - cy0, s3); sample_bilinear(bls, (fx + nxo * s) - cx0, (fy + nyo * s) - cy0, s4);
+-			float smix = clampf(g9a(m10 ? "WS_G10_SMIX" : "WS_G9_SMIX", m10 ? 1.0f : 0.18f, -1e9f) * clampf(dd / g9a("WS_GS_DEPTH", 10.3f, -1e9f), 0, 1), 0, 1); for (int k = 0; k < 3; k++) s3[k] = s3[k] * (1 - smix) + s4[k] * smix;
++			float nxo, nyo, s3[3], s4[3];
++			/* A single rounded shape's deep interior is far beyond the rim
++			 * refraction radius. Evaluate its SDF neighbours analytically
++			 * (exactly the value glass_field returns there) and read the two
++			 * blur layers directly instead of four SDF field calls and two
++			 * bilinear interpolations per pixel. */
++			if (n == 1 && cover >= 1.0f && dd >= 46.0f && g[0].radius >= 0 && g[0].radius <= 32) {
++				float hw = g[0].rect.w / 2.0f, hh = g[0].rect.h / 2.0f, r0 = (float)g[0].radius;
++				float px = fx - (ox + g[0].rect.x + hw), py = fy - (oy + g[0].rect.y + hh);
++				float wx = hw - r0, wy = hh - r0, qx = fabsf(px) - wx, qy = fabsf(py) - wy;
++				float gx = (fmaxf(fabsf(px + 1) - wx, qy) - r0) - (fmaxf(fabsf(px - 1) - wx, qy) - r0);
++				float gy = (fmaxf(qx, fabsf(py + 1) - wy) - r0) - (fmaxf(qx, fabsf(py - 1) - wy) - r0);
++				float gl = sqrtf(gx * gx + gy * gy); nxo = gl > 1e-4f ? gx / gl : 0; nyo = gl > 1e-4f ? gy / gl : -1;
++				const uint8_t *p3 = blq->px + (size_t)byp * blq->stride + (size_t)bxp * 4, *p4 = bls->px + (size_t)byp * bls->stride + (size_t)bxp * 4;
++				for (int k = 0; k < 3; k++) { s3[k] = p3[k] / 255.0f; s4[k] = p4[k] / 255.0f; }
++			} else {
++				int dm; float gx = glass_field(g, n, ox, oy, fx + 1, fy, &dm) - glass_field(g, n, ox, oy, fx - 1, fy, &dm), gy = glass_field(g, n, ox, oy, fx, fy + 1, &dm) - glass_field(g, n, ox, oy, fx, fy - 1, &dm);
++				float gl = sqrtf(gx * gx + gy * gy); nxo = gl > 1e-4f ? gx / gl : 0; nyo = gl > 1e-4f ? gy / gl : -1;
++				float t = clampf(dd / g9_rh, 0, 1), prof = 1.0f - sqrtf(t * (2.0f - t)), s = -60.0f * (m10 ? g9_refr10 : g9_refr9) * gi * prof;
++				sample_bilinear(blq, (fx + nxo * s) - cx0, (fy + nyo * s) - cy0, s3); sample_bilinear(bls, (fx + nxo * s) - cx0, (fy + nyo * s) - cy0, s4);
++			}
++			float smix = clampf((m10 ? g9_smix10 : g9_smix9) * clampf(dd / g9_depth, 0, 1), 0, 1); for (int k = 0; k < 3; k++) s3[k] = s3[k] * (1 - smix) + s4[k] * smix;
+ 			float c[3] = { s3[2], s3[1], s3[0] }, L = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+ 			static int dark = -1; if (dark < 0) { const char *ap = getenv("WSD_APPEARANCE"); dark = ap && !strcmp(ap, "dark"); }
+ 			/* the lit rim: CASDFKeyFillHighlightEffect as NSGlassEffectView sets it (key light at angle 0, fill light at angle pi, spread pi / 2, amount 0.5 each, height 1) */
+ 			float kl = nxo * 1.0f, fl = -nxo * 1.0f; kl = kl < 0 ? 0 : kl; fl = fl < 0 ? 0 : fl;
+-			float lit = 0.5f * kl + 0.5f * fl, top = nyo < 0 ? -nyo : 0, rs = g9a(m10 ? "WS_G10_RIM" : "WS_G9_RIM", m10 ? 0.392f : 1.2f, -1e9f);
++			float lit = 0.5f * kl + 0.5f * fl, top = nyo < 0 ? -nyo : 0, rs = m10 ? g9_rim10 : g9_rim9;
+ 			float rim = rs * (expf(-dd / 1.3f) * (0.10f + 0.40f * lit + 0.12f * top) + expf(-dd / 7.0f) * 0.05f * (lit + top));
+-			float sat = g9a(m10 ? "WS_G10_SAT" : "WS_G9_SAT", m10 ? 1.43f : 1.3f, -1e9f), gain = dark ? g9a(mode == 10 ? "WS_G10_DGAIN" : "WS_G9_DGAIN", mode == 10 ? 0.78f : 0.88f, -1e9f) : g9a(mode == 10 ? "WS_G10_LGAIN" : "WS_G9_LGAIN", mode == 10 ? 0.80f : 0.84f, -1e9f), lift = dark ? g9a(mode == 10 ? "WS_G10_DLIFT" : "WS_G9_DLIFT", mode == 10 ? 0.131f : 0.058f, -1e9f) : g9a(mode == 10 ? "WS_G10_LLIFT" : "WS_G9_LLIFT", mode == 10 ? 0.20f : 0.16f, -1e9f);
+-			float ring = g9a(m10 ? "WS_G10_RING" : "WS_G9_RING", m10 ? 0.164f : 0.177f, -1e9f) * expf(-dd / g9a(m10 ? "WS_G10_RINGW" : "WS_G9_RINGW", m10 ? 30.0f : 40.0f, -1e9f));          /* a darker band inside the rim (the bleed / blur-fill terms of the real filter) */
++			float sat = m10 ? g9_sat10 : g9_sat9, gain = dark ? (m10 ? g9_dgain10 : g9_dgain9) : (m10 ? g9_lgain10 : g9_lgain9), lift = dark ? (m10 ? g9_dlift10 : g9_dlift9) : (m10 ? g9_llift10 : g9_llift9);
++			float ring = (m10 ? g9_ring10 : g9_ring9) * expf(-dd / (m10 ? g9_ringw10 : g9_ringw9));          /* a darker band inside the rim (the bleed / blur-fill terms of the real filter) */
+ 			uint8_t *dp = img->px + (size_t)y * img->stride + (size_t)x * 4;
+ 			float f10 = 0; if (m10) {      /* the small regular glass (the controls of Control Center): the tone is a curve of the luma of the backdrop and the colour is amplified round it, measured with uniform backdrops on a real Mac (Solarium tools/tone-probe: a 140 x 63 pill and a 63 x 63 disc gave the same values): out = f(L) + k (c - L) */
+ 				static const float xs[9] = { 0, 32, 64, 96, 128, 160, 192, 224, 255 }, yd[9] = { 32, 62, 89, 113, 134, 151, 165, 176, 184 }, yl[9] = { 101, 121, 141, 160, 179, 198, 216, 235, 252 };
+ 				const float *ys = dark ? yd : yl; float lv = clampf(L, 0, 1) * 255.0f; int q = 0; while (q < 7 && lv > xs[q + 1]) q++;
+ 				f10 = (ys[q] + (ys[q + 1] - ys[q]) * (lv - xs[q]) / (xs[q + 1] - xs[q])) / 255.0f; }
+-			for (int k = 0; k < 3; k++) { float o = m10 ? f10 + g9a("WS_G10_K", 1.1f, 1.1f) * (c[k] - L) : (L + (c[k] - L) * sat) * gain + lift; o = o * (1.0f - ring); o = clampf(o, 0, 1); o = o * (1 - rim) + rim; dp[2 - k] = (uint8_t)(dp[2 - k] * (1 - cover) + o * 255.0f * cover + 0.5f); }
++			for (int k = 0; k < 3; k++) { float o = m10 ? f10 + g9_k * (c[k] - L) : (L + (c[k] - L) * sat) * gain + lift; o = o * (1.0f - ring); o = clampf(o, 0, 1); o = o * (1 - rim) + rim; dp[2 - k] = (uint8_t)(dp[2 - k] * (1 - cover) + o * 255.0f * cover + 0.5f); }
+ 			continue;
+ 		}
+ 		if (mode >= 3 && mode < 5 && bl) {                                                               /* Mica: Menu.caar of Aqua.car / DarkAqua.car: a backdrop (gaussian blur 30, saturate), the fill colour over it, the tone layer in darken (light) or lighten (dark) blend */

@@ -146,6 +146,12 @@ patch --silent --forward -p1 -d "$QC_PATCHED" \
     < "$ROOT/patches/quartzcore/0002-layer-commit-encoder.patch"
 patch --silent --forward -p1 -d "$QC_PATCHED" \
     < "$ROOT/patches/quartzcore/0003-ca-context-publisher.patch"
+git -C "$QC_PATCHED" init -q
+git -C "$QC_PATCHED" add -f src/CAInternal.h src/CARender.m src/CAStreamEncoder.m src/CALayer.m src/CALayerPrivate.h
+git -C "$QC_PATCHED" apply --3way \
+    "$ROOT/patches/quartzcore/0004-shape-text-layer-publication.patch"
+git -C "$QC_PATCHED" apply --3way \
+    "$ROOT/patches/quartzcore/0005-sublayer-autoresize-old-size.patch"
 patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
     < "$ROOT/patches/appkit/0002-puredarwin-coretext-objc.patch"
 patch --silent --forward -p1 -d "$APPKIT_PATCHED" \
@@ -275,6 +281,27 @@ for appearance_patch in \
             < "$ROOT/patches/appkit/$appearance_patch.patch"
     fi
 done
+# The generated source mirror is not a Git checkout; apply the Git-generated
+# patch there without discovering the enclosing project repository.
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0086-positioned-subview-order.patch" \
+    "$ROOT/patches/appkit/0087-fixed-table-header.patch" \
+    "$ROOT/patches/appkit/0088-popup-menu-delegate-lifecycle.patch" \
+    "$ROOT/patches/appkit/0089-workspace-document-artwork.patch" \
+    "$ROOT/patches/appkit/0090-pear-system-menu.patch" \
+    "$ROOT/patches/appkit/0091-source-list-table-rendering.patch" \
+    "$ROOT/patches/appkit/0092-view-layout-pass.patch" \
+    "$ROOT/patches/appkit/0093-rect-fill-operation.patch" \
+    "$ROOT/patches/appkit/0094-view-subview-redraw.patch" \
+    "$ROOT/patches/appkit/0095-window-shadow-control.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0096-button-artwork-and-field-edits.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0097-popup-title-clipping.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0099-workspace-icon-timing.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0100-workspace-selective-icns-icons.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the
@@ -599,6 +626,8 @@ compile_appkit() {
     cp "$WS_SRC/src/client.c" "$WS_SRC/src/ipc.c" "$ws_patch_dir/src/"
     patch --silent --forward --fuzz=0 -p1 -d "$ws_patch_dir" \
         < "$ROOT/patches/windowserver/0007-client-serialize-transport.patch"
+    GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$ws_patch_dir" apply \
+        "$ROOT/patches/windowserver/0010-client-partial-flush.patch"
     for base in client ipc buffer evrec region compositor_sw; do
         ws_source=$WS_SRC/src/$base.c
         if [ -f "$ws_patch_dir/src/$base.c" ]; then

@@ -119,6 +119,7 @@ ROOTFS_DIRS=(
     var
     var/log
     var/root
+    var/root/Desktop
     var/root/Library
     var/root/Library/Caches
     var/root/Library/Preferences

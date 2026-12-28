@@ -1,0 +1,362 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index 539e474a2be1def752cbb764726af07538b6905d..35136b305600600bc12d3de88eeb4972d293599a 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -64,7 +64,7 @@ static ws_conn *OpenConn(void)
+ 
+ /* the wsd window of an NSWindow: kept with the object */
+ #define OPEN_TITLEBAR 32		/* measured on macOS (docs/UI-MAC.md) */
+-@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; uint16_t glassSlots; BOOL dirty, pending, mini, zoomed; CGRect normal; } @end
++@interface OpenWin : NSObject { @public ws_win win; CGContextRef cg; NSMutableData *bitmap; NSMutableSet *priorKeyIDs; BOOL shown; int tb; BOOL hover; int pressed; BOOL glassSet; uint16_t glassSlots; BOOL dirty, pending, mini, zoomed; CGRect normal, dirtyRect; } @end
+ @implementation OpenWin @end
+ static const void *kOpenWinKey = &kOpenWinKey;
+ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+@@ -146,11 +146,20 @@ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: bitmap context create begin %dx%d stride=%zu\n",
+             o->win.px->w, o->win.px->h, o->win.px->stride);
+-    o->cg = CGBitmapContextCreate(o->win.px->px, o->win.px->w, o->win.px->h, 8, o->win.px->stride, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++    /* The compositor may sample shared pixels during another window's flush.
++     * Keep clears and in-progress view drawing private until publication. */
++    o->bitmap = [[NSMutableData alloc] initWithLength:o->win.px->stride * (size_t)o->win.px->h];
++    if (o->bitmap)
++        o->cg = CGBitmapContextCreate([o->bitmap mutableBytes], o->win.px->w, o->win.px->h, 8, o->win.px->stride, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: bitmap context=%p\n", (void *)o->cg);
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: bitmap context create complete %p\n", (void *)o->cg);
+     CGColorSpaceRelease(cs);
++    if (!o->cg) {
++        NSLog(@"open: failed to allocate backing for %dx%d", o->win.px->w, o->win.px->h);
++        ws_win_release(c, &o->win);
++        return nil;
++    }
+     objc_setAssociatedObject(w, kOpenWinKey, o, OBJC_ASSOCIATION_RETAIN);
+     /* Track the NSWindow in NSApp.windows so delegates, reopen handling and the
+      * Window menu can enumerate every window the application created. */
+@@ -202,12 +211,16 @@ static char kOpenLayoutPending, kOpenLayoutSize;
+ 
+ /* a view and its subviews into the current CGContext: the origin of the view, flipped views get a y axis that goes down */
+ extern void OpenLayerPaint(NSView *v, CGContextRef cg, CGRect b);
+-static void OpenDrawView(NSView *v, CGContextRef cg)
++static void OpenDrawVisibleView(NSView *v, CGContextRef cg, CGRect visible)
+ {
+     /* Skip the entire hidden subtree, including opaque document views. */
+     if ([v isHidden]) return;
+     if ([v isKindOfClass:NSClassFromString(@"NSClipView")]) for (NSView *d in [v subviews]) if ([d frame].size.width <= 0 || [d frame].size.height <= 0) [d setFrame:[v bounds]];		/* a document view without a size takes the one of its clip view (as the scroll view does) */
+     CGRect fr = [v frame], b = [v bounds];
++    /* The backend clips every view to its frame. Propagate that same
++     * intersection so offscreen rows never rasterize text or artwork. */
++    CGRect region = CGRectIntersection(visible, fr);
++    if (CGRectIsEmpty(region)) return;
+     CGContextSaveGState(cg);
+     CGContextTranslateCTM(cg, fr.origin.x, fr.origin.y);
+     CGContextClipToRect(cg, CGRectMake(0, 0, fr.size.width, fr.size.height));
+@@ -232,7 +245,10 @@ static void OpenDrawView(NSView *v, CGContextRef cg)
+     /* Keep the view's frame clip active while drawing its subviews: scroll
+      * views rely on their clip view to hide document content (and rows
+      * scrolled above the top) instead of painting it over the toolbar. */
+-    for (NSView *s in [v subviews]) OpenDrawView(s, cg);
++    region.origin.x += b.origin.x - fr.origin.x;
++    region.origin.y = b.origin.y + (reflect ? CGRectGetMaxY(fr) - CGRectGetMaxY(region)
++                                           : region.origin.y - fr.origin.y);
++    for (NSView *s in [v subviews]) OpenDrawVisibleView(s, cg, region);
+     CGContextRestoreGState(cg);
+ }
+ 
+@@ -242,7 +258,7 @@ void OpenDrawTableCellView(NSView *view, CGContextRef cg, CGRect row)
+     CGContextSaveGState(cg);
+     CGContextClipToRect(cg, row);
+     CGContextTranslateCTM(cg, row.origin.x, row.origin.y);
+-    OpenDrawView(view, cg);
++    OpenDrawVisibleView(view, cg, [view frame]);
+     CGContextRestoreGState(cg);
+ }
+ 
+@@ -283,7 +299,12 @@ static BOOL OpenWindowToolbarIsUnified(NSWindow *w)
+         style = ((NSInteger (*)(id, SEL))objc_msgSend)(w, @selector(toolbarStyle));
+     return style == 3 || style == 4;		/* NSWindowToolbarStyleUnified / UnifiedCompact */
+ }
+-void OpenWindowDisplay(NSWindow *w)
++extern int ws_win_flush_rect(ws_conn *, ws_win *, ws_rect);
++static CGRect OpenGlassRectInWindow(NSView *, NSView *, CGFloat);
++
++/* A NULL damage rectangle retains the synchronous full-paint contract.
++ * Partial rectangles use WindowServer's top-left backing coordinates. */
++static void OpenWindowDisplayDamage(NSWindow *w, const CGRect *damage)
+ {
+     if (!w) return;
+     /*
+@@ -299,6 +320,9 @@ void OpenWindowDisplay(NSWindow *w)
+     static int dumped; if (getenv("OPEN_DEBUG") && dumped++ < 2) OpenDump([w contentView], 0);
+     OpenWin *o = OpenWinOf(w, NO);
+     if (!o) return;
++    CGRect area = damage ? CGRectIntersection(*damage, CGRectMake(0, 0, o->win.px->w, o->win.px->h))
++                         : CGRectMake(0, 0, o->win.px->w, o->win.px->h);
++    if (CGRectIsNull(area) || CGRectIsEmpty(area)) return;
+     /* Every draw of a window runs under the window's effective appearance so
+      * semantic colors (PearThemeIsDark) agree for chrome and controls. */
+     NSAppearance *previousAppearance = PearThemePushWindowAppearance(w);
+@@ -319,13 +343,18 @@ void OpenWindowDisplay(NSWindow *w)
+     if (o->glassSlots)
+         OpenWindowGlassRefresh([w contentView]);
+     o->dirty = NO; /* A synchronous display also satisfies pending invalidations. */
++    o->dirtyRect = CGRectNull;
+     static int renderStats = -1; /* Avoid getenv on every repaint when diagnostics are disabled. */
+     if (renderStats < 0)
+         renderStats = getenv("OPEN_RENDER_STATS") != NULL;
+     double displayStart = renderStats ? OpenMonotonicMilliseconds() : 0.0;
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display context=%p\n", (void *)o->cg);
+     CGContextSaveGState(o->cg);
+-    CGContextClearRect(o->cg, CGRectMake(0, 0, o->win.px->w, o->win.px->h));
++    CGRect clip = CGRectMake(floor(area.origin.x), o->win.px->h - ceil(CGRectGetMaxY(area)),
++                             ceil(CGRectGetMaxX(area)) - floor(area.origin.x),
++                             ceil(CGRectGetMaxY(area)) - floor(area.origin.y));
++    if (damage) CGContextClipToRect(o->cg, clip);
++    CGContextClearRect(o->cg, clip);
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window clear complete\n");
+     BOOL slotGlass = o->glassSlots != 0;
+@@ -371,7 +400,7 @@ void OpenWindowDisplay(NSWindow *w)
+         }
+     }
+     NSView *cv = [w contentView];
+-    if (cv) { @try { [cv layoutSubtreeIfNeeded]; OpenDrawView(cv, o->cg); } @catch (NSException *ex) { fprintf(stderr, "open: exception while drawing: %s: %s\n", [[ex name] UTF8String], [[ex reason] UTF8String]); } }
++    if (cv) { @try { [cv layoutSubtreeIfNeeded]; OpenDrawVisibleView(cv, o->cg, clip); } @catch (NSException *ex) { fprintf(stderr, "open: exception while drawing: %s: %s\n", [[ex name] UTF8String], [[ex reason] UTF8String]); } }
+     if (o->tb || unifiedToolbar) {
+         NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:o->cg flipped:NO];
+         NSGraphicsContext *old = [NSGraphicsContext currentContext]; [NSGraphicsContext setCurrentContext:gc];
+@@ -404,7 +433,19 @@ void OpenWindowDisplay(NSWindow *w)
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window drawing complete\n");
+     double flushStart = renderStats ? OpenMonotonicMilliseconds() : 0.0;
+-    int fr_ = ws_win_flush(sConn, &o->win); if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display flush rc %d\n", fr_);
++    ws_rect dirty = { (int)floor(area.origin.x), (int)floor(area.origin.y),
++                      (int)ceil(CGRectGetMaxX(area)) - (int)floor(area.origin.x),
++                      (int)ceil(CGRectGetMaxY(area)) - (int)floor(area.origin.y) };
++    const uint8_t *pixels = [o->bitmap bytes];
++    for (int y = dirty.y; y < dirty.y + dirty.h; ++y) {
++        size_t offset = (size_t)y * o->win.px->stride + (size_t)dirty.x * 4;
++        memcpy((uint8_t *)o->win.px->px + offset, pixels + offset, (size_t)dirty.w * 4);
++    }
++    /* Separate the local publication copy from the synchronous server call:
++     * a slow compositor reply must not be mistaken for bitmap-copy cost. */
++    double requestStart = renderStats ? OpenMonotonicMilliseconds() : 0.0;
++    int fr_ = damage ? ws_win_flush_rect(sConn, &o->win, dirty) : ws_win_flush(sConn, &o->win);
++    if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: display flush rc %d damage=%d,%d %dx%d\n", fr_, dirty.x, dirty.y, dirty.w, dirty.h);
+     if (getenv("PEAROS_DESKTOP_TRACE"))
+         fprintf(stderr, "pearos trace: window flush complete rc=%d\n", fr_);
+     if (renderStats) {
+@@ -412,6 +453,8 @@ void OpenWindowDisplay(NSWindow *w)
+             double reportStart;
+             double rasterMilliseconds;
+             double flushMilliseconds;
++            double copyMilliseconds;
++            double requestMilliseconds;
+             unsigned long long surfacePixels;
+             unsigned calls;
+         } stats;
+@@ -420,21 +463,26 @@ void OpenWindowDisplay(NSWindow *w)
+             stats.reportStart = displayStart;
+         stats.rasterMilliseconds += flushStart - displayStart;
+         stats.flushMilliseconds += finished - flushStart;
+-        stats.surfacePixels += (unsigned long long)o->win.px->w *
+-            (unsigned long long)o->win.px->h;
++        stats.copyMilliseconds += requestStart - flushStart;
++        stats.requestMilliseconds += finished - requestStart;
++        stats.surfacePixels += (unsigned long long)dirty.w * dirty.h;
+         stats.calls++;
+         if (finished - stats.reportStart >= 1000.0) {
+             fprintf(stderr, "open-render: pid=%d calls=%u raster=%.2f "
+-                "ms/call flush=%.2f ms/call surface=%.2f Mpixels/call "
+-                "last-window=%dx%d rc=%d\n",
++                "ms/call flush=%.2f copy=%.2f request=%.2f ms/call damage=%.2f Mpixels/call "
++                "last-window=%dx%d rect=%d,%d %dx%d rc=%d\n",
+                 (int)getpid(), stats.calls,
+                 stats.rasterMilliseconds / stats.calls,
+                 stats.flushMilliseconds / stats.calls,
++                stats.copyMilliseconds / stats.calls,
++                stats.requestMilliseconds / stats.calls,
+                 (double)stats.surfacePixels / stats.calls / 1000000.0,
+-                o->win.px->w, o->win.px->h, fr_);
++                o->win.px->w, o->win.px->h, dirty.x, dirty.y, dirty.w, dirty.h, fr_);
+             stats.reportStart = finished;
+             stats.rasterMilliseconds = 0.0;
+             stats.flushMilliseconds = 0.0;
++            stats.copyMilliseconds = 0.0;
++            stats.requestMilliseconds = 0.0;
+             stats.surfacePixels = 0;
+             stats.calls = 0;
+         }
+@@ -442,6 +490,8 @@ void OpenWindowDisplay(NSWindow *w)
+     }
+ }
+ 
++void OpenWindowDisplay(NSWindow *w) { OpenWindowDisplayDamage(w, NULL); }
++
+ NSWindow *OpenKeyWindow(void) { return sKeyWindow; }
+ NSWindow *OpenMainWindow(void) { return sMainWindow; }
+ BOOL OpenWindowIsOrdered(NSWindow *w) { OpenWin *o = OpenWinOf(w, NO); return o && o->shown; }
+@@ -637,6 +687,21 @@ static NSInteger OpenClickCountForEvent(const ws_event *e)
+ static void OpenDispatch(const ws_event *e, NSInteger clickCount)
+ {
+     NSWindow *w = [sWindows objectForKey:@(e->wid)];
++    /* Queued keys retain the surface id that was focused when they arrived.
++     * Only the same logical key window may accept them after a resize. */
++    ws_event redirected;
++    if (e->type == WS_EV_KEY_DOWN || e->type == WS_EV_KEY_UP) {
++        OpenWin *key = sKeyWindow ? OpenWinOf(sKeyWindow, NO) : nil;
++        if (!w && key && key->shown && [key->priorKeyIDs containsObject:@(e->wid)]) {
++            redirected = *e;
++            redirected.wid = key->win.id;
++            if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: queued key surface %u -> %u\n", e->wid, redirected.wid);
++            e = &redirected;
++            w = sKeyWindow;
++        } else if (key && e->wid == key->win.id) {
++            key->priorKeyIDs = nil;
++        }
++    }
+     if (!w) return;
+     OpenWin *o = OpenWinOf(w, NO);
+     if (PearTrackResize(w, o, e)) return;
+@@ -821,14 +886,25 @@ void OpenRunLoop(void)
+     NSWindow *w = flag ? [self _openWindow] : nil;
+     OpenWin *o = w ? OpenWinOf(w, NO) : nil;
+     if (!o) return;
++    NSView *root = [w contentView];
++    NSView *ancestor = self;
++    while (ancestor && ancestor != root) ancestor = [ancestor superview];
++    CGRect rect = root && ancestor == root
++        ? OpenGlassRectInWindow(self, root, o->win.px->h - CGRectGetMaxY([root frame]))
++        : CGRectMake(0, 0, o->win.px->w, o->win.px->h);
++    /* Whole-view invalidation is conservative even for nested clipped views;
++     * union updates until the main loop paints their common rectangle. */
++    o->dirtyRect = o->dirty ? CGRectUnion(o->dirtyRect, rect) : rect;
+     o->dirty = YES;
+     if (o->pending) return;
+     o->pending = YES;
+     /* Match the event reader's common modes, including nested modal loops. */
+     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+         o->pending = NO;
+-        if (o->dirty && o->shown && OpenWinOf(w, NO) == o)
+-            OpenWindowDisplay(w);
++        if (o->dirty && o->shown && OpenWinOf(w, NO) == o) {
++            CGRect damage = o->dirtyRect;
++            OpenWindowDisplayDamage(w, &damage);
++        }
+     });
+     CFRunLoopWakeUp(CFRunLoopGetMain());
+ }
+@@ -1102,6 +1178,12 @@ static CTLineRef OpenLine(NSString *s, NSDictionary *attrs, CGFloat *ascent, CGF
+ @interface NSImage (OpenButtonImageDrawing)
+ - (void)drawInRect:(CGRect)rect fromRect:(CGRect)fromRect operation:(NSInteger)op fraction:(CGFloat)fraction;
+ @end
++@interface NSButton (OpenButtonDrawingState)
++- (NSImage *)image;
++- (NSInteger)imagePosition;
++- (BOOL)isBordered;
++- (NSFont *)font;
++@end
+ static const void *kOpenPressed = &kOpenPressed;
+ @implementation NSButton (OpenDrawing)
+ - (void)drawRect:(CGRect)dirty
+@@ -1119,6 +1201,55 @@ static const void *kOpenPressed = &kOpenPressed;
+         return;
+     }
+     BOOL def = [self respondsToSelector:@selector(keyEquivalent)] && [[self performSelector:@selector(keyEquivalent)] isEqual:@"\r"];
++    id image = [self respondsToSelector:@selector(image)] ? [self image] : nil;
++    if (![image isKindOfClass:[NSImage class]]) image = nil;
++    CGSize imageSize = image ? [image size] : CGSizeZero;
++    BOOL hasImage = imageSize.width > 0 && imageSize.height > 0;
++    BOOL bordered = ![self respondsToSelector:@selector(isBordered)] || [self isBordered];
++    NSInteger imagePosition = [self respondsToSelector:@selector(imagePosition)] ? [self imagePosition] : 1;
++    /* A layer-backed, borderless color well has no button artwork of its
++     * own. Do not paint the default rectangular bezel over its round layer. */
++    if (!bordered && !hasImage && ![[self title] length]) return;
++    /* Borderless image buttons (Apps' icon grid, image tiles) paint artwork
++     * and a centered label rather than a push-button bezel. */
++    if (!bordered && (imagePosition == 5 || (hasImage && imagePosition == 1))) {
++        BOOL flipped = [[NSGraphicsContext currentContext] isFlipped];
++        NSString *title = [self title];
++        NSFont *font = [self respondsToSelector:@selector(font)] && [self font]
++            ? [self font] : [NSFont systemFontOfSize:12];
++        CGFloat ink = PearThemeIsDark() ? 1 : 0;
++        NSDictionary *attrs = @{ NSFontAttributeName: font,
++                                 NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:ink alpha:0.92] };
++        CGFloat titleH = imagePosition == 5 && [title length] ? 16 : 0;
++        CGFloat scale = hasImage ? MIN(1, MIN((b.size.width - 8) / imageSize.width,
++                                   (b.size.height - titleH - 4) / imageSize.height)) : 0;
++        if (scale > 0) {
++            CGFloat iw = imageSize.width * scale, ih = imageSize.height * scale;
++            CGRect dest;
++            if (imagePosition == 5) {               /* NSImageAbove */
++                dest = CGRectMake(round(b.origin.x + (b.size.width - iw) / 2),
++                                  flipped ? b.origin.y + 2 : b.origin.y + b.size.height - 2 - ih,
++                                  iw, ih);
++            } else {
++                dest = CGRectMake(round(b.origin.x + (b.size.width - iw) / 2),
++                                  round(b.origin.y + (b.size.height - ih) / 2), iw, ih);
++            }
++            [image drawInRect:dest fromRect:CGRectZero operation:2 fraction:1];
++        }
++        if ([title length] && imagePosition == 5) {
++            NSString *shown = title;
++            NSUInteger n = shown.length;
++            while (n > 1 && [shown sizeWithAttributes:attrs].width > b.size.width - 6) {
++                shown = [[title substringToIndex:--n] stringByAppendingString:@"…"];
++            }
++            CGFloat tw = [shown sizeWithAttributes:attrs].width;
++            CGFloat ty = flipped ? b.origin.y + b.size.height - titleH
++                                 : b.origin.y + 2;
++            [shown drawAtPoint:CGPointMake(round(b.origin.x + (b.size.width - tw) / 2), ty)
++                withAttributes:attrs];
++        }
++        return;
++    }
+     OpenDrawPushButton(cg, CGRectInset(b, 1, 0), [self title], def, YES, down);
+     /* Image-only buttons (toolbar Share/Tags): draw the image centred. */
+     if (![[self title] length] && [self respondsToSelector:@selector(image)]) {
+@@ -1255,10 +1386,19 @@ static const void *kOpenPressed = &kOpenPressed;
+ - (void)keyDown:(NSEvent *)e
+ {
+     NSString *c = [e characters], *s = [self stringValue];
+-    if ([c isEqualToString:@"\x7f"]) { if ([s length]) [self setStringValue:[s substringToIndex:[s length] - 1]]; }
++    NSString *edited = nil;
++    if ([c isEqualToString:@"\x7f"]) {
++        if (s.length) edited = [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:s.length - 1].location];
++    }
+     else if ([c isEqualToString:@"\r"]) { if ([self action]) [[self target] performSelector:[self action] withObject:self]; }
+-    else if ([c length] && [c characterAtIndex:0] >= 32) [self setStringValue:[s stringByAppendingString:c]];
+-    [self display];
++    else if ([c length] && [c characterAtIndex:0] >= 32) edited = [(s ?: @"") stringByAppendingString:c];
++    if (edited) {
++        /* Direct editing bypasses the field editor that normally notifies delegates. */
++        [self setStringValue:edited];
++        [[NSNotificationCenter defaultCenter] postNotificationName:@"NSControlTextDidChangeNotification" object:self];
++    }
++    /* Coalesce editing paints with delegate-driven view invalidations. */
++    [self setNeedsDisplay:YES];
+ }
+ @end
+ 
+diff --git a/decompiled/src/OpenDocument.m b/decompiled/src/OpenDocument.m
+index 753e8cfd249638515cc43e8ebea419d9c0994e83..4dd91d0093e7035a93aeb3d11619fddcaa2536d6 100644
+--- a/decompiled/src/OpenDocument.m
++++ b/decompiled/src/OpenDocument.m
+@@ -131,10 +131,15 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
+ @interface NSWindow (OpenGeom) - (CGRect)_openFrame; - (void)_openSetFrame:(CGRect)f; @end
+ @implementation NSWindow (OpenGeometry)
+ - (CGRect)frame { return [self _openFrame]; }
+-- (void)setFrame:(CGRect)f display:(BOOL)d { if (f.size.width > 1 && f.size.height > 1) [self _openSetFrame:f]; }
++- (void)setFrame:(CGRect)f display:(BOOL)d
++{
++    if (f.size.width <= 1 || f.size.height <= 1) return;
++    extern void PearSetWindowFrame(NSWindow *, CGRect, BOOL);
++    PearSetWindowFrame(self, f, d);
++}
+ - (void)setFrame:(CGRect)f display:(BOOL)d animate:(BOOL)a { [self setFrame:f display:d]; }
+ - (void)setFrameOrigin:(CGPoint)p { CGRect f = [self _openFrame]; f.origin = p; [self _openSetFrame:f]; }
+-- (void)setContentSize:(CGSize)s { if (s.width <= 1 || s.height <= 1) return; CGRect f = [self _openFrame]; f.size = s; [self _openSetFrame:f]; }
++- (void)setContentSize:(CGSize)s { CGRect f = [self _openFrame]; f.size = s; [self setFrame:f display:YES]; }
+ - (CGRect)frameRectForContentRect:(CGRect)c { return c; }
+ - (CGRect)contentRectForFrameRect:(CGRect)f { return f; }
+ + (CGRect)frameRectForContentRect:(CGRect)c styleMask:(NSUInteger)m { return c; }

@@ -1,0 +1,16 @@
+diff --git a/finder-cocoa/FCSidebar.m b/finder-cocoa/FCSidebar.m
+index 1f97f5f31bce676e053814e280796f32c4313e3c..2261dbfcfc48a497ccc4c96f86c57052b1a9083c 100644
+--- a/finder-cocoa/FCSidebar.m
++++ b/finder-cocoa/FCSidebar.m
+@@ -52,8 +52,9 @@ void FCSidebarSetShows(NSString *key, BOOL on)
+ - (void)layout
+ {
+ 	[super layout]; NSRect b = self.bounds; BOOL hasImage = self.iconView != nil;       /* item rows keep the icon column even when a glyph is missing */ CGFloat x = 0;
+-	if (hasImage) { self.iconView.frame = NSMakeRect(x, floor((NSHeight(b) - 18) / 2), 20, 18); x += 28; }
+-	self.textField.frame = NSMakeRect(x, floor((NSHeight(b) - 17) / 2), MAX(10, NSWidth(b) - x - 4), 17);
++	CGFloat rowOffset = hasImage ? 0 : 3;      /* center items in their selection; section headings sit 3 pt higher */
++	if (hasImage) { self.iconView.frame = NSMakeRect(x, floor((NSHeight(b) - 18) / 2) + rowOffset, 20, 18); x += 28; }
++	self.textField.frame = NSMakeRect(x, floor((NSHeight(b) - 17) / 2) + rowOffset, MAX(10, NSWidth(b) - x - 4), 17);
+ }
+ @end
+ 

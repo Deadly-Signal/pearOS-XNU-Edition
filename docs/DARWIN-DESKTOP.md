@@ -106,6 +106,11 @@ the matching source-built compatibility library so desktop clients receive its
 additional CoreGraphics APIs. The LaunchServices build also supplies the
 bounded `xpc_copy` implementation needed for independent record snapshots,
 because the pinned open `libxpc` declares but does not export that API.
+Staged system metadata keeps the pearOS `ProductVersion` separate from
+`PearOSMacOSCompatibilityVersion`, which LaunchServices uses for macOS bundle
+minimum-version checks. `PEAROS_MACOS_COMPAT_VERSION` selects that target at
+staging time (default `26.0`, matching the previous LaunchServices fallback);
+it is not a guarantee of complete macOS API support.
 `NSScreen` queries the primary display bounds from the open WindowServer backend,
 so clients position windows against the active framebuffer rather than its
 synthetic off-server fallback.
@@ -410,6 +415,10 @@ contexts. The daemon step rebuilds `carender-stub`, whose growable receive
 buffer is required for commits carrying inline layer images; staging installs
 its launchd job with the other desktop services.
 
+The root image provisions the live user's Desktop before Finder starts.
+Desktop staging adds Photos, Projects, Documents Archive, and sample text,
+CSV, and PNG files under `/var/root/Desktop`.
+
 When building CoreGraphics from source, `build-onyx2d.sh` pairs it with
 PureDarwin's current `O2Font` interface and FreeType implementation in a
 private generated source tree; the software-renderer overlay removes only the
@@ -590,7 +599,7 @@ content, while the final capture verifies the desktop remains visible.
 ## Scope and limits
 
 This is the basic desktop session, not a complete pearOS release.
-Control Center, Spotlight, broad application compatibility, login
+Control Center, broad application compatibility, login
 experience, and physical-hardware validation remain future work. The first
 WindowServer transport is the upstream Darwin stream-socket path, not native
 Mach IPC; PearFramebuffer and PearHID are project-owned adapters, not Apple's
@@ -600,3 +609,19 @@ AppKit, CoreGraphics, and Onyx2D currently implement the APIs exercised by the
 desktop and GUI regression, not the full Apple frameworks or profile-accurate
 color management. Compilation and QEMU success do not establish support for
 untested classes, services, hardware, or applications.
+
+## Desktop redraw and glass
+
+AppKit coalesces view invalidations into window-local damage rectangles,
+draws into a private bitmap and copies changed rows to WindowServer's shared
+surface before flushing. Explicit synchronous window
+displays still repaint the complete surface. WindowServer's software glass
+cache keys effects by geometry, material and the sampled backdrop pixels; it
+retains recently used entries. Set `OPEN_RENDER_STATS` for AppKit timing or
+`WS_FX_CACHE_STATS` for cache hit/miss counts when diagnosing rendering.
+
+The userland staging step generates `SystemVersion.plist` from the Meson
+project version. If missing, it also supplies `/etc/hostname` and `/etc/hosts`
+defaults; installations changing the host name must update its local hosts
+entry as well. Launchd initializes an unset kernel hostname before starting
+jobs, while preserving a hostname already provided by the boot environment.

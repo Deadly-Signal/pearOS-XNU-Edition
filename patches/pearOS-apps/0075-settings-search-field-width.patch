@@ -1,0 +1,54 @@
+diff --git a/settings-cocoa/main.m b/settings-cocoa/main.m
+index df198d1c4e05ce2e0400e14e3a0cefd56fcfa03e..3b447c279bcc599c249807dc1d0ae56c9e7484f6 100644
+--- a/settings-cocoa/main.m
++++ b/settings-cocoa/main.m
+@@ -174,10 +174,14 @@ static NSImage *Tile(SSEntryObj *e)
+ 
+ 	/* sidebar: search field above the list */
+ 	NSViewController *sideVC = [NSViewController new];
+-	NSView *side = [[NSView alloc] initWithFrame: NSMakeRect(0, 0, 223, 625)]; sideVC.view = side;
+-	search = [[NSSearchField alloc] initWithFrame: NSMakeRect(18, 625 - 90, 195, 28)];
+-	search.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin; search.placeholderString = @"Search"; search.delegate = self;
+-	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame: NSMakeRect(0, 0, 223, 625 - 98)];
++	/* The reference has roughly 18 more points before the scrollbar than
++	 * the previous split position; preserve room for the account subtitle. */
++	NSView *side = [[NSView alloc] initWithFrame: NSMakeRect(0, 0, 233, 625)]; sideVC.view = side;
++	/* Match the selection pill's initial width while leaving the overlay
++	 * scrollbar unobscured; keep the height and leading position unchanged. */
++	search = [[NSSearchField alloc] initWithFrame: NSMakeRect(20, 625 - 86, 169, 22)];
++	search.autoresizingMask = NSViewMinYMargin; search.placeholderString = @"Search"; search.delegate = self;
++	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame: NSMakeRect(0, 0, 233, 625 - 98)];
+ 	scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; scroll.hasVerticalScroller = YES; scroll.drawsBackground = NO; scroll.autohidesScrollers = YES;
+ 	table = [[NSTableView alloc] initWithFrame: scroll.bounds];
+ 	NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier: @"pane"]; col.resizingMask = NSTableColumnAutoresizingMask; col.width = 200;
+@@ -192,11 +196,11 @@ static NSImage *Tile(SSEntryObj *e)
+ 	detail = [[NSView alloc] initWithFrame: NSMakeRect(0, 0, 500, 625)]; detailVC.view = detail;
+ 
+ 	NSSplitViewController *svc = [NSSplitViewController new];
+-	NSSplitViewItem *si = [NSSplitViewItem sidebarWithViewController: sideVC]; si.minimumThickness = 215; si.maximumThickness = 320;
++	NSSplitViewItem *si = [NSSplitViewItem sidebarWithViewController: sideVC]; si.minimumThickness = 233; si.maximumThickness = 320;
+ 	[svc addSplitViewItem: si]; [svc addSplitViewItem: [NSSplitViewItem splitViewItemWithViewController: detailVC]];
+ 	window.contentViewController = svc; [window setContentSize: NSMakeSize(723, 625)];
+ 	window.initialFirstResponder = table; [window center];
+-	dispatch_async(dispatch_get_main_queue(), ^{ [svc.splitView setPosition: 215 ofDividerAtIndex: 0]; });
++	dispatch_async(dispatch_get_main_queue(), ^{ [svc.splitView setPosition: 233 ofDividerAtIndex: 0]; });
+ }
+ 
+ /* toolbar: back and forward (one group), as the real window */
+@@ -253,11 +257,13 @@ static NSImage *Tile(SSEntryObj *e)
+ 		NSView *v = [[NSView alloc] initWithFrame: NSMakeRect(0, 0, 200, 52)];
+ 		NSImage *pic = SSAsset(@"pearid");
+ 		NSImageView *iv = [NSImageView imageViewWithImage: pic ?: [NSImage imageWithSystemSymbolName: @"person.crop.circle.fill" accessibilityDescription: nil] ?: [NSImage new]];
+-		iv.frame = NSMakeRect(8, 6, 40, 40); iv.imageScaling = NSImageScaleProportionallyUpOrDown;
++		/* Reference: ~36 pt avatar ~29 pt from the sidebar edge, labels
++		 * starting ~78 pt in. */
++		iv.frame = NSMakeRect(10, 8, 36, 36); iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+ 		if (!pic) { iv.contentTintColor = NSColor.tertiaryLabelColor; iv.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize: 36 weight: NSFontWeightRegular]; }
+ 		[v addSubview: iv];
+-		NSTextField *a = SSLabel(@"Sign in", 13, NSFontWeightSemibold, nil); a.frame = NSMakeRect(56, 28, 140, 17); [v addSubview: a];
+-		NSTextField *b = SSLabel(@"with your Pear Account", 11, NSFontWeightRegular, NSColor.secondaryLabelColor); b.font = [NSFont systemFontOfSize: 10]; b.frame = NSMakeRect(54, 10, 126, 14); [v addSubview: b];
++		NSTextField *a = SSLabel(@"Sign in", 13, NSFontWeightSemibold, nil); a.frame = NSMakeRect(60, 30, 140, 17); [v addSubview: a];
++		NSTextField *b = SSLabel(@"with your Pear Account", 11, NSFontWeightRegular, NSColor.secondaryLabelColor); b.font = [NSFont systemFontOfSize: 10]; b.frame = NSMakeRect(58, 12, 126, 14); [v addSubview: b];
+ 		return v;
+ 	}
+ 	SSEntryObj *e = rows[(NSUInteger)r - 1];

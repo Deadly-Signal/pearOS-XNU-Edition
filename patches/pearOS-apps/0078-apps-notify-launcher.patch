@@ -1,0 +1,21 @@
+diff --git a/launchers/src/apps.c b/launchers/src/apps.c
+index 7b047435ca1b91b8e6e87eb2db71c4a7088cf276..531b3cd848908dd7d4290f4f493e991ba2b00280 100644
+--- a/launchers/src/apps.c
++++ b/launchers/src/apps.c
+@@ -1,4 +1,13 @@
+ /* Apps.app (com.apple.apps.launcher): asks the Dock to show or hide the applications grid, as macOS 26.7.2 does (main = one call). */
+-#include <CoreFoundation/CoreFoundation.h>
+-extern int CoreDockSendNotification(CFStringRef name, int flags);
+-int main(void) { CoreDockSendNotification(CFSTR("com.apple.launchpad.toggle"), 0); return 0; }
++#include <notify.h>
++#include <stdio.h>
++
++/* The Applications host listens for the same launchpad toggle name as Dock.
++ * notifyd provides a cross-process signal without depending on CoreDock. */
++int main(void)
++{
++	int status = notify_post("com.apple.launchpad.toggle");
++	if (status != NOTIFY_STATUS_OK)
++		fprintf(stderr, "Apps: unable to post launchpad toggle (%d)\n", status);
++	return status == NOTIFY_STATUS_OK ? 0 : 1;
++}

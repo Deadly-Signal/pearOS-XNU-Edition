@@ -289,6 +289,10 @@ done < "$ROOT/patches/pearOS-apps/series"
 
 SDK_WORK=${PEAROS_APP_SDK_WORK:-$WORKSPACE/sdk-work}
 mkdir -p "$SDK_WORK/sdk/ravyn" "$SDK_WORK/sdk/stubs"
+# The launcher sends cross-process notifications through libSystem. Provide
+# the matching pinned public header to upstream recipes using this SDK overlay.
+install -m 0644 "$ROOT/third_party/PureDarwin/src/Libraries/XPC/notify/notify.h" \
+    "$SDK_WORK/sdk/stubs/notify.h"
 if [ ! -e "$SDK_WORK/sdk/usr" ]; then
     mkdir -p "$SDK_WORK/sdk"
     ln -s "$PEAROS_DARWIN_SDK/usr" "$SDK_WORK/sdk/usr"

@@ -1,0 +1,82 @@
+diff --git a/dock-cocoa/DockController.m b/dock-cocoa/DockController.m
+index fbbe022c29294d275996c1b9b2b44409b2c1c5eb..015fb669413eb980c901d488b7ec76a869282e40 100644
+--- a/dock-cocoa/DockController.m
++++ b/dock-cocoa/DockController.m
+@@ -24,7 +24,7 @@ static void DockDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSu
+ }
+ @implementation DockController
+ { DockWindow *win, *wall; DockMagnify *magnify; DockHover *hover; DockInput *input; NSTimer *refresh; NSString *signature; }
+-- (NSString *)runtimeSignature { NSMutableString *s = [NSMutableString string]; [s appendFormat: @"%@|%@|", _prefs.values[@"orientation"], _prefs.values[@"tilesize"]]; for (DockTile *t in _model.tiles) [s appendFormat: @"%@|%d|%@;", t.path, t.running, t.badge]; return s; }
++- (NSString *)runtimeSignature { NSMutableString *s = [NSMutableString string]; [s appendFormat: @"%@|%@|%@|%@|", _prefs.values[@"orientation"], _prefs.values[@"tilesize"], _prefs.values[@"magnification"], _prefs.values[@"largesize"]]; for (DockTile *t in _model.tiles) [s appendFormat: @"%@|%d|%@;", t.path, t.running, t.badge]; return s; }
+ - (id)hoverObject { return hover; }
+ - (void)start
+ {
+@@ -50,8 +50,10 @@ static void DockDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSu
+ 	refresh = [NSTimer scheduledTimerWithTimeInterval: 1.5 repeats: YES block: ^(NSTimer *t) {
+ 		if ([input busy]) return;
+ 		DockPrefs *p = [[DockPrefs alloc] initFromPreferences]; DockModel *m = [[DockModel alloc] initWithPrefs: p displayBounds: self->_display];
+-		NSMutableString *s = [NSMutableString string]; [s appendFormat: @"%@|%@|", p.values[@"orientation"], p.values[@"tilesize"]]; for (DockTile *x in m.tiles) [s appendFormat: @"%@|%d|%@;", x.path, x.running, x.badge];
+-		if (![s isEqualToString: self->signature]) { [self reload]; self->signature = [self runtimeSignature]; }
++		/* Magnification changes must rebuild the model just like tile size:
++		 * otherwise the Settings slider only takes effect after a restart. */
++		NSMutableString *s = [NSMutableString string]; [s appendFormat: @"%@|%@|%@|%@|", p.values[@"orientation"], p.values[@"tilesize"], p.values[@"magnification"], p.values[@"largesize"]]; for (DockTile *x in m.tiles) [s appendFormat: @"%@|%d|%@;", x.path, x.running, x.badge];
++		if (![s isEqualToString: self->signature]) { if (getenv("DOCK_LOG")) NSLog(@"dock: preferences/model changed magnification=%@ largesize=%@", p.values[@"magnification"], p.values[@"largesize"]); [self reload]; self->signature = [self runtimeSignature]; }
+ 	}];
+ 	if (getenv("DOCK_LOG")) NSLog(@"dock: window id %u, %lu tiles, tilesize %d, bar %@", win.windowID, (unsigned long)_model.tiles.count, _model.tileSize, NSStringFromRect(NSRectFromCGRect(_model.barRect)));
+ }
+diff --git a/dock-cocoa/DockHover.m b/dock-cocoa/DockHover.m
+index 295fc9be3c4fd65c4b103530c199498d63330e14..fcbf0c685b933734899c6394b4626bf867e39ebe 100644
+--- a/dock-cocoa/DockHover.m
++++ b/dock-cocoa/DockHover.m
+@@ -57,18 +57,33 @@
+ {
+ 	if (!label || shown < 0 || shown >= (NSInteger)self.model.tiles.count) return; DockTile *t = self.model.tiles[shown]; CGRect bar = self.model.baseBarRect; int ori = self.model.orientation;
+ 	[CATransaction begin]; [CATransaction setDisableActions: YES]; CGRect f = label.frame;
+-	if (ori == 0) { f.origin.x = round(CGRectGetMidX(t.frame) - f.size.width / 2); f.origin.y = CGRectGetMinY(bar) - 40 - (t.iconLayer ? t.baseIcon.origin.y - t.iconLayer.frame.origin.y : 0); }
+-	else { f.origin.y = round(CGRectGetMidY(t.frame) - f.size.height / 2); }
++	/* A label can be created after magnification has already settled; place
++	 * it outside both the bar and the current icon, not its resting frame. */
++	CGRect icon = t.iconLayer ? t.iconLayer.frame : bar;
++	if (ori == 0) {
++		f.origin.x = round(CGRectGetMidX(t.frame) - f.size.width / 2);
++		f.origin.y = MIN(CGRectGetMinY(bar), CGRectGetMinY(icon)) - 7 - f.size.height;
++	} else {
++		f.origin.y = round(CGRectGetMidY(t.frame) - f.size.height / 2);
++		f.origin.x = ori == 1 ? MAX(CGRectGetMaxX(bar), CGRectGetMaxX(icon)) + 9 : MIN(CGRectGetMinX(bar), CGRectGetMinX(icon)) - 9 - f.size.width;
++	}
+ 	label.frame = f; [CATransaction commit];
+ }
+ - (void)tick
+ {
+ 	CGEventRef ev = CGEventCreate(NULL); CGPoint p = CGEventGetLocation(ev); CFRelease(ev);
+ 	if (ctl.root == nil) return; NSInteger i = [self tileAt: p]; if (shown == -2) { if (i < 0) shown = -1; return; }       /* -2: hidden on purpose (drag, menu) until the pointer leaves the bar */
++	if (getenv("DOCK_LOG")) {
++		static CGPoint last = { -1, -1 }; static NSInteger lastTile = -99;
++		if (!CGPointEqualToPoint(last, p) || lastTile != i) {
++			NSLog(@"dock: hover pointer=(%.0f,%.0f) tile=%ld previous=%ld hit=%@", p.x, p.y, (long)i, (long)shown, NSStringFromRect(NSRectFromCGRect(self.model.hitRect)));
++			last = p; lastTile = i;
++		}
++	}
+ 	if (i == shown) return; shown = i; DockModel *model = self.model; CALayer *root = self.root;
+ 	[CATransaction begin]; [CATransaction setDisableActions: YES];
+ 	[label removeFromSuperlayer]; label = nil;
+-	if (i >= 0 && model.tiles[i].label.length + (model.tiles[i].kind == DOCK_TRASH) > 0) { label = [self labelFor: model.tiles[i]]; [root addSublayer: label]; }
++	if (i >= 0 && model.tiles[i].label.length + (model.tiles[i].kind == DOCK_TRASH) > 0) { label = [self labelFor: model.tiles[i]]; [root addSublayer: label]; [self relayoutLabel]; if (getenv("DOCK_LOG")) NSLog(@"dock: hover label=%@ frame=%@ icon=%@", model.tiles[i].label, NSStringFromRect(NSRectFromCGRect(label.frame)), NSStringFromRect(NSRectFromCGRect(model.tiles[i].iconLayer.frame))); }
+ 	[CATransaction commit]; [CATransaction flush];
+ }
+ @end
+diff --git a/dock-cocoa/DockPrefs.m b/dock-cocoa/DockPrefs.m
+index b9688630e990c527b6cd56d69b5e6bc21184bdeb..f91ebbe9de95d025c863f969b602da0161434da9 100644
+--- a/dock-cocoa/DockPrefs.m
++++ b/dock-cocoa/DockPrefs.m
+@@ -40,6 +40,10 @@
+ {
+ 	if (!(self = [super init])) return nil;
+ 	NSMutableDictionary *m = [NSMutableDictionary dictionary];
++	/* Settings writes from another process; refresh the preferences domain
++	 * before polling instead of repeatedly reading this process's cache. */
++	if (!CFPreferencesAppSynchronize(CFSTR("com.apple.dock")) && getenv("DOCK_LOG"))
++		NSLog(@"dock: failed to synchronize com.apple.dock preferences");
+ 	for (NSString *k in [DockPrefs keys]) {
+ 		CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, CFSTR("com.apple.dock"));
+ 		if (v) { m[k] = CFBridgingRelease(v); }

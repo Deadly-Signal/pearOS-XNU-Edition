@@ -1,0 +1,19 @@
+diff --git a/src/client.c b/src/client.c
+index d2dcedfa2b25b92edb5efb768c333f0a1460af29..52ae6065a96a86da54d22bbc9ad6784f43ba159a 100644
+--- a/src/client.c
++++ b/src/client.c
+@@ -322,6 +322,14 @@ int ws_win_glass_slot(ws_conn *c, ws_win *w, int slot, ws_rect r, int radius, in
+ int ws_win_glass(ws_conn *c, ws_win *w, ws_rect r, int radius, int mode) { return ws_win_glass_slot(c, w, 0, r, radius, mode); }
+ int ws_win_shadow(ws_conn *c, ws_win *w, int cr, int on) { int32_t a[3] = { (int32_t)w->id, cr, on }; return wsx_call(c, WSX_SET_SHADOW, a, 3, NULL, NULL); }
+ int ws_win_flush(ws_conn *c, ws_win *w) { int32_t a[1] = { (int32_t)w->id }; return wsx_call(c, WSX_FLUSH, a, 1, NULL, NULL); }
++/* Optional damage rectangle; the server retains full-flush compatibility for
++ * clients that send only the window id. Coordinates are backing-pixel top left. */
++int ws_win_flush_rect(ws_conn *c, ws_win *w, ws_rect r)
++{
++	int32_t a[5] = { (int32_t)w->id, r.x, r.y, r.w, r.h };
++	if (r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0) return -1;
++	return wsx_call(c, WSX_FLUSH, a, 5, NULL, NULL);
++}
+ ws_wid ws_win_find(ws_conn *c, int x, int y)
+ {
+ 	sls_find_req q; memset(&q, 0, sizeof q);

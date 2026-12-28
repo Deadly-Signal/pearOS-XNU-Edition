@@ -1,0 +1,18 @@
+diff --git a/LaunchServices.c b/LaunchServices.c
+index 73d98ff62fa8dca4e57a0846918bfc8ee0cf5d84..83741040ddc747d19945c0ed6ce10a1d85f865d4 100644
+--- a/LaunchServices.c
++++ b/LaunchServices.c
+@@ -585,7 +585,12 @@ static void systemVersion(char *out, size_t len)
+         CFReadStreamClose(stream);
+     }
+     if (plist != NULL && CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
+-        CFStringRef v = CFDictionaryGetValue(plist, CFSTR("ProductVersion"));
++        /* A derivative's product release is not a macOS ABI version.  Use
++         * its explicitly configured compatibility target for app minimum
++         * checks, while retaining ProductVersion for ordinary Darwin plists. */
++        CFStringRef v = CFDictionaryGetValue(plist, CFSTR("PearOSMacOSCompatibilityVersion"));
++        if (v == NULL || CFGetTypeID(v) != CFStringGetTypeID())
++            v = CFDictionaryGetValue(plist, CFSTR("ProductVersion"));
+         if (v != NULL && CFGetTypeID(v) == CFStringGetTypeID())
+             CFStringGetCString(v, out, len, kCFStringEncodingUTF8);
+     }

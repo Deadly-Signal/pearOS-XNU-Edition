@@ -17,9 +17,12 @@
 #import <AppKit/NSGraphics.h>
 #import <AppKit/NSGraphicsContext.h>
 #import <AppKit/NSEvent.h>
+#import <AppKit/NSTableView.h>
+#import <AppKit/NSTableColumn.h>
 #import <AppKit/NSImageSymbolConfiguration.h>
 #import <AppKit/NSAppearance.h>
 #import <AppKit/NSBitmapImageRep.h>
+#import <AppKit/NSButtonCell.h>
 #import <CoreGraphics/CGImageSource.h>
 #import <AppKit/NSImageView.h>
 #import <AppKit/NSSearchField.h>
@@ -47,6 +50,7 @@ extern NSWindow *OpenKeyWindow(void);
 extern NSWindow *OpenMainWindow(void);
 extern void OpenWindowMakeKey(NSWindow *w);
 extern BOOL OpenWindowIsOrdered(NSWindow *w);
+extern void OpenWindowSetShadow(NSWindow *w, BOOL on);
 extern CGFloat OpenScreenWidth(void);
 extern CGFloat OpenScreenHeight(void);
 extern void PearInstallWindowToolbar(NSWindow *window);
@@ -126,6 +130,7 @@ static NSMutableDictionary *PearViewDict(id v)
 @property (readonly) NSInteger windowNumber;
 @property (getter=isExcludedFromWindowsMenu) BOOL excludedFromWindowsMenu;
 @property (getter=isDocumentEdited) BOOL documentEdited;
+@property (getter=hasShadow, setter=setHasShadow:) BOOL shadow;
 @property (copy) NSString *accessibilitySubrole;
 @property (getter=isZoomed) BOOL zoomed;
 @property (strong) NSViewController *contentViewController;
@@ -173,6 +178,16 @@ static NSMutableDictionary *PearViewDict(id v)
 
 @implementation NSWindow (PearOSWindowAPI)
 
+- (BOOL)hasShadow
+{
+    NSNumber *value = PearWindowDict(self)[@"hasShadow"];
+    return value ? value.boolValue : YES;
+}
+- (void)setHasShadow:(BOOL)on
+{
+    PearWindowDict(self)[@"hasShadow"] = @(on);
+    OpenWindowSetShadow(self, on);
+}
 - (BOOL)isKeyWindow
 {
     return OpenKeyWindow() == self;
@@ -616,13 +631,33 @@ static NSMutableDictionary *PearViewDict(id v)
     return b;
 }
 - (NSImage *)image { return PearViewDict(self)[@"image"]; }
-- (void)setImage:(NSImage *)image { PearViewDict(self)[@"image"] = image; [self display]; }
+- (void)setImage:(NSImage *)image
+{
+    PearViewDict(self)[@"image"] = image;
+    /* Keep cell clients in sync and coalesce asynchronous image updates
+     * instead of repainting the whole window once per button. */
+    id cell = [self cell];
+    if ([cell respondsToSelector:@selector(setImage:)]) [cell setImage:image];
+    [self setNeedsDisplay:YES];
+}
 - (NSInteger)imagePosition { return [PearViewDict(self)[@"imagePosition"] integerValue]; }
-- (void)setImagePosition:(NSInteger)p { PearViewDict(self)[@"imagePosition"] = @(p); }
+- (void)setImagePosition:(NSInteger)p
+{
+    PearViewDict(self)[@"imagePosition"] = @(p);
+    id cell = [self cell];
+    if ([cell respondsToSelector:@selector(setImagePosition:)]) [cell setImagePosition:p];
+    [self display];
+}
 - (NSInteger)imageScaling { return [PearViewDict(self)[@"imageScaling"] integerValue]; }
 - (void)setImageScaling:(NSInteger)s { PearViewDict(self)[@"imageScaling"] = @(s); }
 - (BOOL)isBordered { NSNumber *v = PearViewDict(self)[@"bordered"]; return v ? v.boolValue : YES; }
-- (void)setBordered:(BOOL)b { PearViewDict(self)[@"bordered"] = @(b); [self display]; }
+- (void)setBordered:(BOOL)b
+{
+    PearViewDict(self)[@"bordered"] = @(b);
+    id cell = [self cell];
+    if ([cell respondsToSelector:@selector(setBordered:)]) [cell setBordered:b];
+    [self display];
+}
 - (BOOL)isHighlighted { return [PearViewDict(self)[@"highlighted"] boolValue]; }
 - (void)highlight:(BOOL)flag { PearViewDict(self)[@"highlighted"] = @(flag); [self display]; }
 - (NSString *)keyEquivalent { return PearViewDict(self)[@"keyEquivalent"] ?: @""; }
@@ -635,6 +670,40 @@ static NSMutableDictionary *PearViewDict(id v)
 - (void)setContentTintColor:(NSColor *)c { PearViewDict(self)[@"tint"] = c; [self display]; }
 - (NSColor *)bezelColor { return PearViewDict(self)[@"bezel"]; }
 - (void)setBezelColor:(NSColor *)c { PearViewDict(self)[@"bezel"] = c; [self display]; }
+@end
+
+/* NSButtonCell's image getter is absent in the hosted AppKit runtime even
+ * though NSCell owns the image ivar and setter. The cell draws through this
+ * getter, so retain the compatibility image alongside the superclass state. */
+static const void *kPearButtonCellImageKey = &kPearButtonCellImageKey;
+/* NSButtonCell's public header does not redeclare these inherited selectors
+ * on NSActionCell, so expose their real NSCell signatures to this compiler. */
+@interface NSActionCell (PearOSCellSuperclassAPI)
+- (nullable NSImage *)image;
+- (void)setImage:(nullable NSImage *)image;
+- (NSInteger)lineBreakMode;
+- (void)setLineBreakMode:(NSInteger)mode;
+@end
+@interface NSButtonCell (PearOSButtonCellImage)
+- (nullable NSImage *)image;
+- (void)setImage:(nullable NSImage *)image;
+- (NSInteger)lineBreakMode;
+- (void)setLineBreakMode:(NSInteger)mode;
+@end
+@implementation NSButtonCell (PearOSButtonCellImage)
+- (NSImage *)image
+{
+    NSImage *image = objc_getAssociatedObject(self, kPearButtonCellImageKey);
+    return image ?: [super image];
+}
+- (void)setImage:(NSImage *)image
+{
+    objc_setAssociatedObject(self, kPearButtonCellImageKey, image,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [super setImage:image];
+}
+- (NSInteger)lineBreakMode { return [super lineBreakMode]; }
+- (void)setLineBreakMode:(NSInteger)mode { [super setLineBreakMode:mode]; }
 @end
 
 /* ------------------------------------------------------------- NSTextField */
@@ -679,16 +748,28 @@ static NSMutableDictionary *PearViewDict(id v)
 {
     return [self labelWithString:[string string] ?: @""];
 }
+/* A label's natural size must follow its content, not NSView's generic
+ * fallback dimensions: accessory rows use it to place values correctly. */
+- (void)sizeToFit
+{
+    NSString *value = self.stringValue ?: @"";
+    NSSize measured = [value sizeWithAttributes:@{ NSFontAttributeName: self.font }];
+    NSRect frame = self.frame;
+    frame.size = NSMakeSize(ceil(measured.width) + 4, ceil(measured.height) + 4);
+    self.frame = frame;
+}
 - (NSColor *)textColor { return PearViewDict(self)[@"textColor"] ?: [NSColor labelColor]; }
 - (void)setTextColor:(NSColor *)c { PearViewDict(self)[@"textColor"] = c; [self display]; }
 - (NSFont *)font { return PearViewDict(self)[@"font"] ?: [NSFont systemFontOfSize:13]; }
 - (void)setFont:(NSFont *)font { PearViewDict(self)[@"font"] = font; [self display]; }
 - (NSInteger)alignment { return [PearViewDict(self)[@"alignment"] integerValue]; }
 - (void)setAlignment:(NSInteger)a { PearViewDict(self)[@"alignment"] = @(a); [self display]; }
-- (NSInteger)lineBreakMode { return [self.textCell respondsToSelector:@selector(lineBreakMode)] ? [(id)self.textCell lineBreakMode] : 4; }
-- (void)setLineBreakMode:(NSInteger)m { if ([self.textCell respondsToSelector:@selector(setLineBreakMode:)]) [(id)self.textCell setLineBreakMode:m]; [self display]; }
-- (NSInteger)maximumNumberOfLines { return [self.textCell respondsToSelector:@selector(maximumNumberOfLines)] ? [(id)self.textCell maximumNumberOfLines] : 0; }
-- (void)setMaximumNumberOfLines:(NSInteger)n { if ([self.textCell respondsToSelector:@selector(setMaximumNumberOfLines:)]) [(id)self.textCell setMaximumNumberOfLines:n]; [self display]; }
+/* The cell core does not store these; keep them beside alignment so
+ * wrapping labels (Settings pane descriptions) can actually wrap. */
+- (NSInteger)lineBreakMode { NSNumber *v = PearViewDict(self)[@"lineBreakMode"]; return v ? v.integerValue : ([self.textCell respondsToSelector:@selector(lineBreakMode)] ? [(id)self.textCell lineBreakMode] : 4); }
+- (void)setLineBreakMode:(NSInteger)m { PearViewDict(self)[@"lineBreakMode"] = @(m); if ([self.textCell respondsToSelector:@selector(setLineBreakMode:)]) [(id)self.textCell setLineBreakMode:m]; [self display]; }
+- (NSInteger)maximumNumberOfLines { NSNumber *v = PearViewDict(self)[@"maxLines"]; return v ? v.integerValue : ([self.textCell respondsToSelector:@selector(maximumNumberOfLines)] ? [(id)self.textCell maximumNumberOfLines] : 0); }
+- (void)setMaximumNumberOfLines:(NSInteger)n { PearViewDict(self)[@"maxLines"] = @(n); if ([self.textCell respondsToSelector:@selector(setMaximumNumberOfLines:)]) [(id)self.textCell setMaximumNumberOfLines:n]; [self display]; }
 - (NSString *)placeholderString { return PearViewDict(self)[@"placeholder"]; }
 - (void)setPlaceholderString:(NSString *)s { PearViewDict(self)[@"placeholder"] = [s copy]; [self display]; }
 - (NSString *)placeholderAttributedString { return nil; }
@@ -696,7 +777,27 @@ static NSMutableDictionary *PearViewDict(id v)
 - (BOOL)drawsBackground { NSNumber *v = PearViewDict(self)[@"drawsBackground"]; return v ? v.boolValue : NO; }
 - (void)setDrawsBackground:(BOOL)b { PearViewDict(self)[@"drawsBackground"] = @(b); [self display]; }
 - (id)delegate { return PearViewDict(self)[@"delegate"]; }
-- (void)setDelegate:(id)d { PearViewDict(self)[@"delegate"] = d; }
+- (void)setDelegate:(id)d
+{
+    /* NSTextField delegates receive the control-editing notifications, not
+     * just a stored pointer. Keep this bridge consistent with AppKit when
+     * delegates are replaced or cleared. */
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    id old = PearViewDict(self)[@"delegate"];
+    NSArray *names = @[@"NSControlTextDidBeginEditingNotification",
+                       @"NSControlTextDidChangeNotification",
+                       @"NSControlTextDidEndEditingNotification"];
+    NSArray *selectors = @[@"controlTextDidBeginEditing:",
+                           @"controlTextDidChange:",
+                           @"controlTextDidEndEditing:"];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        if (old) [center removeObserver:old name:names[i] object:self];
+        SEL selector = NSSelectorFromString(selectors[i]);
+        if ([d respondsToSelector:selector])
+            [center addObserver:d selector:selector name:names[i] object:self];
+    }
+    PearViewDict(self)[@"delegate"] = d;
+}
 - (NSColor *)backgroundColor { return PearViewDict(self)[@"bg"] ?: [NSColor clearColor]; }
 - (void)setBackgroundColor:(NSColor *)c { PearViewDict(self)[@"bg"] = c; [self display]; }
 - (void)selectText:(id)sender { (void)sender; }
@@ -727,22 +828,22 @@ extern BOOL PearThemeIsDark(void);
     if (!cg) return;
     BOOL dark = PearThemeIsDark();
     BOOL collapsed = b.size.width <= 44.0;
-    if (!collapsed) {
-        /* capsule background: very soft grey fill with a hairline rim in
-         * light, translucent fill in dark (matches reference search fields) */
+    /* A standalone search field (Settings' sidebar) carries the capsule
+     * fill measured on the reference (~6% black over the sidebar tint);
+     * toolbar search fields (Activity Monitor, Finder) stay bare, as
+     * their hosts already decide that presentation. */
+    BOOL inToolbar = NO;
+    for (NSView *v = [self superview]; v; v = [v superview]) {
+        if ([NSStringFromClass([v class]) rangeOfString:@"Toolbar"].location != NSNotFound) { inToolbar = YES; break; }
+    }
+    if (!collapsed && ([self isBezeled] || !inToolbar)) {
         CGFloat r = MIN(b.size.height / 2.0, 9.0);
         CGRect rr = CGRectInset(b, 1, 1);
         CGPathRef path = CGPathCreateWithRoundedRect(rr, r, r, NULL);
         if (dark) CGContextSetRGBFillColor(cg, 1, 1, 1, 0.08);
-        else CGContextSetRGBFillColor(cg, 0, 0, 0, 0.035);
+        else CGContextSetRGBFillColor(cg, 0, 0, 0, 0.06);
         CGContextAddPath(cg, path);
         CGContextFillPath(cg);
-        if (!dark) {
-            CGContextSetRGBStrokeColor(cg, 0, 0, 0, 0.10);
-            CGContextSetLineWidth(cg, 1.0);
-            CGContextAddPath(cg, path);
-            CGContextStrokePath(cg);
-        }
         CGPathRelease(path);
     }
     NSImage *glyph = [NSImage imageWithSystemSymbolName:@"magnifyingglass"
@@ -798,13 +899,8 @@ extern BOOL PearThemeIsDark(void);
 
 /* Scroll-view content insets (macOS 10.10+ public API).  The decompiled
  * NSScrollView core does not implement them, but applications set them
- * through KVC (Finder's icon view runs under the unified toolbar with a top
- * content inset), which throws NSUndefinedKeyException without accessors.
- * Applying an inset shifts the document view down/right inside the clip
- * view by the inset delta (top/left), which is how the unified-toolbar
- * content starts below the chrome; scrolling itself still moves the
- * clip bounds origin.  The category also owns the slim overlay scroller
- * thumb the reference windows show on the right edge. */
+ * through KVC. Unified toolbar chrome is reserved in the clip frame itself,
+ * so scrolling can never expose document rows underneath that toolbar. */
 extern BOOL PearThemeIsDark(void);
 extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
 
@@ -814,6 +910,15 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
 @property NSEdgeInsets scrollerInsets;
 - (void)_pearApplyContentInsetsToDocument;
 @end
+/* Table headers use the same logical offset as the overlay scrollbar. */
+CGFloat PearTableScrollOffset(NSView *table)
+{
+    NSView *scroll = table.superview.superview;
+    if (![scroll isKindOfClass:[NSScrollView class]] ||
+        [(NSScrollView *)scroll documentView] != table) return 0;
+    return [PearViewDict(scroll)[@"scrollOffset"] doubleValue];
+}
+
 @implementation NSScrollView (PearOSScrollInsetsAPI)
 - (BOOL)automaticallyAdjustsContentInsets
 {
@@ -864,9 +969,9 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     if (!clip) return;
     NSView *doc = [self documentView];
     NSEdgeInsets insets = [self contentInsets];
-    CGFloat autoTop = [self automaticallyAdjustsContentInsets]
-        ? PearToolbarHeightForWindow([self window]) : 0.0;
-    CGFloat wantTop = insets.top + autoTop;
+    /* _pearSyncClipFrame removes unified chrome from the viewport. Only an
+     * explicit application inset remains to be represented in document space. */
+    CGFloat wantTop = insets.top;
     CGFloat wantLeft = insets.left;
     NSMutableDictionary *state = PearViewDict(self);
     BOOL haveState = state[@"appliedInsetTop"] != nil;
@@ -925,18 +1030,24 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     if (!clip || !doc) return;
     [self _pearApplyContentInsetsToDocument];
     NSEdgeInsets insets = [self contentInsets];
-    CGFloat autoTop = [self automaticallyAdjustsContentInsets]
-        ? PearToolbarHeightForWindow([self window]) : 0.0;
-    CGFloat top = insets.top + autoTop;
+    CGFloat top = insets.top;
     CGFloat clipH = clip.bounds.size.height;
     CGFloat docH = CGRectGetHeight(doc.frame);
     CGFloat maxOffset = docH - clipH + top;
     if (maxOffset < 0) maxOffset = 0;
     NSMutableDictionary *state = PearViewDict(self);
-    CGFloat offset = [state[@"scrollOffset"] doubleValue] - [dy doubleValue];
+    /* Give each discrete wheel step ten points of travel. */
+    CGFloat delta = [dy doubleValue] * 10.0;
+    CGFloat offset = [state[@"scrollOffset"] doubleValue] - delta;
     if (offset < 0) offset = 0;
     if (offset > maxOffset) offset = maxOffset;
     BOOL flipped = [clip isFlipped];
+    /* Opt-in diagnostics separate missing events from clamped scroll geometry. */
+    if (getenv("PEAROS_DEBUG_SCROLL")) {
+        NSLog(@"appkit-scroll: view=%@ document=%@ delta=%.3f docHeight=%.3f clipHeight=%.3f top=%.3f offset=%.3f max=%.3f flipped=%d",
+              NSStringFromClass([self class]), NSStringFromClass([doc class]),
+              delta, docH, clipH, top, offset, maxOffset, flipped);
+    }
     CGFloat base = flipped ? -top : (docH - clipH + top);
     CGFloat originY = flipped ? (base + offset) : (base - offset);
     CGRect b = clip.bounds;
@@ -963,8 +1074,75 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     CGRect cf = clip.frame;
     cf.origin = CGPointMake(0, 0);
     cf.size = CGSizeMake(MAX(0.0, b.size.width - scrollerWidth), b.size.height);
+    CGFloat toolbarTop = [self automaticallyAdjustsContentInsets]
+        ? PearToolbarHeightForWindow([self window]) : 0.0;
+    if (toolbarTop > 0.0 && cf.size.height > toolbarTop)
+        cf.size.height -= toolbarTop;
+    NSView *doc = self.documentView;
+    if (self.hasHorizontalScroller && doc) {
+        /* A table's scrollable extent follows its columns, even when its
+         * initial frame was sized to the old viewport. */
+        if ([doc isKindOfClass:[NSTableView class]]) {
+            CGFloat width = 0;
+            for (NSTableColumn *column in [(NSTableView *)doc tableColumns])
+                width += column.width;
+            CGRect frame = doc.frame;
+            frame.size.width = MAX(width, cf.size.width);
+            if (!CGRectEqualToRect(frame, doc.frame)) doc.frame = frame;
+        }
+        if (doc.frame.size.width > cf.size.width && cf.size.width > 24 && cf.size.height > 15) {
+            cf.origin.y = 15;
+            cf.size.height -= 15;
+        }
+    }
     if (!CGRectEqualToRect(cf, clip.frame))
         clip.frame = cf;
+    if (self.hasHorizontalScroller && doc) {
+        CGRect bounds = clip.bounds;
+        bounds.origin.x = MIN(bounds.origin.x, MAX(0, doc.frame.size.width - cf.size.width));
+        if (!CGRectEqualToRect(bounds, clip.bounds)) clip.bounds = bounds;
+    }
+}
+/* The gutter belongs to the scroll view, so dragging never selects a row. */
+- (CGRect)_pearHorizontalThumb
+{
+    NSView *clip = self.contentView;
+    CGFloat w = clip.frame.size.width, total = self.documentView.frame.size.width;
+    if (!self.hasHorizontalScroller || clip.frame.origin.y <= 0 || total <= w)
+        return CGRectZero;
+    CGFloat length = MAX(24, w * w / total);
+    CGFloat x = clip.bounds.origin.x * (w - length) / (total - w);
+    return CGRectMake(x + 2, 3, length - 4, 10);
+}
+- (void)mouseDown:(NSEvent *)event
+{
+    CGPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    CGRect thumb = [self _pearHorizontalThumb];
+    if (CGRectIsEmpty(thumb) || p.y >= self.contentView.frame.origin.y) {
+        [super mouseDown:event];
+        return;
+    }
+    CGFloat grab = CGRectContainsPoint(thumb, p) ? p.x - thumb.origin.x : thumb.size.width / 2;
+    PearViewDict(self)[@"horizontalGrab"] = @(grab);
+    [self mouseDragged:event];
+}
+- (void)mouseDragged:(NSEvent *)event
+{
+    NSNumber *grab = PearViewDict(self)[@"horizontalGrab"];
+    if (!grab) { [super mouseDragged:event]; return; }
+    CGRect thumb = [self _pearHorizontalThumb];
+    CGRect bounds = self.contentView.bounds;
+    CGFloat travel = bounds.size.width - thumb.size.width - 4;
+    if (CGRectIsEmpty(thumb) || travel <= 0) return;
+    CGFloat x = [self convertPoint:event.locationInWindow fromView:nil].x - grab.doubleValue - 2;
+    bounds.origin.x = MIN(1, MAX(0, x / travel)) * (self.documentView.frame.size.width - bounds.size.width);
+    self.contentView.bounds = bounds;
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)event
+{
+    if (!PearViewDict(self)[@"horizontalGrab"]) { [super mouseUp:event]; return; }
+    [PearViewDict(self) removeObjectForKey:@"horizontalGrab"];
 }
 - (void)setFrame:(CGRect)frame
 {
@@ -990,15 +1168,17 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     (void)dirty;
     NSView *clip = [self contentView];
     NSView *doc = [self documentView];
-    /* Keep the clip narrower than the scroll view by the scroller width so
-     * the thumb (drawn here, before subviews) is not painted over. */
-    CGFloat scrollerWidth = [self hasVerticalScroller] ? 15.0 : 0.0;
-    if (clip && scrollerWidth > 0) {
-        CGRect cf = clip.frame;
-        CGFloat want = MAX(0.0, [self bounds].size.width - scrollerWidth);
-        if (fabs(cf.size.width - want) > 0.5) {
-            cf.size.width = want;
-            clip.frame = cf;
+    [self _pearSyncClipFrame];
+    CGRect horizontal = [self _pearHorizontalThumb];
+    if (!CGRectIsEmpty(horizontal)) {
+        CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+        if (cg) {
+            CGFloat ink = PearThemeIsDark() ? 1 : 0;
+            CGContextSetRGBFillColor(cg, ink, ink, ink, 0.48);
+            CGPathRef path = CGPathCreateWithRoundedRect(horizontal, 5, 5, NULL);
+            CGContextAddPath(cg, path);
+            CGContextFillPath(cg);
+            CGPathRelease(path);
         }
     }
     /* Apply automatic/explicit insets once the scroll view has a window
@@ -1008,9 +1188,7 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
     CGFloat clipH = clip.bounds.size.height;
     CGFloat docH = doc.frame.size.height;
     NSEdgeInsets insets = [self contentInsets];
-    CGFloat autoTop = [self automaticallyAdjustsContentInsets]
-        ? PearToolbarHeightForWindow([self window]) : 0.0;
-    CGFloat insetTop = insets.top + autoTop;
+    CGFloat insetTop = insets.top;
     CGFloat maxOffset = docH - clipH + insetTop;
     if (clipH <= 0 || maxOffset <= 0.5) return;
     CGFloat scrolled = [PearViewDict(self)[@"scrollOffset"] doubleValue];
@@ -1026,7 +1204,7 @@ extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
      * rounded silhouette matches the desktop sidebar and stays easy to see. */
     CGFloat thumbWidth = 10.0;
     CGRect thumb = CGRectMake([self bounds].size.width - thumbWidth - 3.0,
-                              y + 2.0, thumbWidth, thumbH - 4.0);
+                              clip.frame.origin.y + y + 2.0, thumbWidth, thumbH - 4.0);
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
     if (!cg) return;
     CGContextSaveGState(cg);
@@ -1848,8 +2026,11 @@ void PearDrawFolderIcon(CGContextRef context, CGRect rect, BOOL flipped, CGFloat
     CGContextRestoreGState(context);
 }
 
-/* Exported helper for NSWorkspace's iconForFile: fallback. */
-NSImage *PearCreateFolderIcon(CGFloat pointSize)
+static void PearDrawFallbackIcon(NSString *name, CGRect rect,
+                                 CGContextRef context, CGFloat alpha, BOOL flipped);
+
+/* Workspace icons are full-color bitmap artwork rather than template glyphs. */
+static NSImage *PearCreateWorkspaceIcon(NSString *name, CGFloat pointSize)
 {
     if (pointSize <= 0) pointSize = 64;
     size_t pixels = (size_t)ceil(pointSize * 2);
@@ -1863,7 +2044,7 @@ NSImage *PearCreateFolderIcon(CGFloat pointSize)
     /* CGContextDrawImage expects the image in the context's own coordinate
      * system: the bitmap context is unflipped (y up), so pass flipped:NO or the
      * folder comes out upside-down (tab at the bottom) in Finder's icon grid. */
-    PearDrawFolderIcon(bitmap, CGRectMake(0, 0, pixels, pixels), NO, 1);
+    PearDrawFallbackIcon(name, CGRectMake(0, 0, pixels, pixels), bitmap, 1, NO);
     CGImageRef cgImage = CGBitmapContextCreateImage(bitmap);
     CGContextRelease(bitmap);
     if (!cgImage) return nil;
@@ -1874,6 +2055,16 @@ NSImage *PearCreateFolderIcon(CGFloat pointSize)
     NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(pointSize, pointSize)];
     [image addRepresentation:representation];
     return image;
+}
+
+NSImage *PearCreateFolderIcon(CGFloat pointSize)
+{
+    return PearCreateWorkspaceIcon(@"folder", pointSize);
+}
+
+NSImage *PearCreateDocumentIcon(NSString *style)
+{
+    return PearCreateWorkspaceIcon(style, 64);
 }
 
 static void PearDrawFallbackIcon(NSString *name, CGRect rect,
@@ -2000,6 +2191,16 @@ static void PearDrawFallbackIcon(NSString *name, CGRect rect,
             CGContextAddLineToPoint(context, x + page.size.width * 0.06, y);
         }
         CGContextStrokePath(context);
+    } else if ([name isEqualToString:@"doc.table"]) {
+        CGRect grid = CGRectMake(CGRectGetMinX(page) + page.size.width * 0.2,
+                                 CGRectGetMinY(page) + page.size.height * 0.38,
+                                 page.size.width * 0.6, page.size.height * 0.32);
+        CGContextStrokeRect(context, grid);
+        CGContextMoveToPoint(context, CGRectGetMidX(grid), CGRectGetMinY(grid));
+        CGContextAddLineToPoint(context, CGRectGetMidX(grid), CGRectGetMaxY(grid));
+        CGContextMoveToPoint(context, CGRectGetMinX(grid), CGRectGetMidY(grid));
+        CGContextAddLineToPoint(context, CGRectGetMaxX(grid), CGRectGetMidY(grid));
+        CGContextStrokePath(context);
     } else {
         NSInteger lineCount = textDocument ? 3 : 2;
         for (NSInteger line = 0; line < lineCount; line++) {
@@ -2031,12 +2232,20 @@ static void PearDrawFallbackIcon(NSString *name, CGRect rect,
 @implementation PearSymbolImage
 - (instancetype)initWithSymbolName:(NSString *)name description:(NSString *)description configuration:(NSImageSymbolConfiguration *)configuration
 {
-    self = [super initWithSize:NSMakeSize(16, 16)];
+    /* A configured symbol's size follows its point size (Settings tiles
+     * draw the symbol into a bitmap of exactly this size); unconfigured
+     * symbols keep the traditional 16 pt. */
+    CGFloat symbolSide = 16;
+    if (configuration && [configuration respondsToSelector:@selector(pointSize)]) {
+        CGFloat pointSize = configuration.pointSize;
+        if (pointSize > 0) symbolSide = pointSize;
+    }
+    self = [super initWithSize:NSMakeSize(symbolSide, symbolSide)];
     if (self) {
         _symbolName = [name copy];
         _symbolDescription = [description copy];
         _configuration = configuration;
-        _naturalSize = CGSizeMake(16, 16);
+        _naturalSize = CGSizeMake(symbolSide, symbolSide);
         _symbolRaster = NULL;
         _symbolRasterWidth = 0;
         [self setTemplate:YES];
@@ -2222,6 +2431,17 @@ static NSBitmapImageRep *PearRenderDrawingHandlerImage(NSImage *image,
         if (graphics) [NSGraphicsContext setCurrentContext:previous];
     }
 
+    if (getenv("PEAROS_HANDLER_ALPHA_TRACE") && pixelWidth <= 64 && pixelHeight <= 64) {
+        static unsigned traceCount;
+        const unsigned char *pixels = CGBitmapContextGetData(bitmap);
+        if (pixels && traceCount++ < 40) {
+            size_t stride = CGBitmapContextGetBytesPerRow(bitmap);
+            const unsigned char *center = pixels + (pixelHeight / 2) * stride + (pixelWidth / 2) * 4;
+            NSLog(@"pear-handler-alpha: %zux%zu corner=%u,%u,%u,%u center=%u,%u,%u,%u",
+                  pixelWidth, pixelHeight, pixels[0], pixels[1], pixels[2], pixels[3],
+                  center[0], center[1], center[2], center[3]);
+        }
+    }
     CGImageRef raster = CGBitmapContextCreateImage(bitmap);
     CGContextRelease(bitmap);
     if (!raster) return nil;
@@ -2236,6 +2456,77 @@ static NSBitmapImageRep *PearRenderDrawingHandlerImage(NSImage *image,
 }
 
 @implementation NSImage (PearOSImageAPI)
+/* Read an ICNS directory without decoding its entries, then decode only the
+ * rasters needed for a standard icon. ImageIO's general NSImage loader keeps
+ * every rendition as a bitmap rep, which decodes all embedded PNGs on load;
+ * NSWorkspace icons only need the 1x/2x scales for a 128-point icon. */
++ (instancetype)pearIconImageWithICNSContentsOfFile:(NSString *)fileName
+{
+    NSData *data = [NSData dataWithContentsOfFile:fileName ?: @""];
+    if (!data.length) return nil;
+    const uint8_t *bytes = data.bytes;
+    NSUInteger length = data.length;
+    if (length < 8 || memcmp(bytes, "icns", 4) != 0) return nil;
+
+    /* Index PNG renditions first: metadata comes from the IHDR header, so
+     * selecting a scale does not decode any image. */
+    NSMutableArray<NSDictionary *> *chunks = [NSMutableArray array];
+    NSUInteger position = 8;
+    while (position + 8 <= length) {
+        uint32_t chunkLength = ((uint32_t)bytes[position + 4] << 24) |
+            ((uint32_t)bytes[position + 5] << 16) |
+            ((uint32_t)bytes[position + 6] << 8) | bytes[position + 7];
+        if (chunkLength < 8 || chunkLength > length - position) break;
+        const uint8_t *payload = bytes + position + 8;
+        size_t payloadLength = (size_t)chunkLength - 8;
+        if (payloadLength >= 24 &&
+            memcmp(payload, "\x89PNG\r\n\x1a\n", 8) == 0 &&
+            memcmp(payload + 12, "IHDR", 4) == 0) {
+            uint32_t width = ((uint32_t)payload[16] << 24) |
+                ((uint32_t)payload[17] << 16) |
+                ((uint32_t)payload[18] << 8) | payload[19];
+            uint32_t height = ((uint32_t)payload[20] << 24) |
+                ((uint32_t)payload[21] << 16) |
+                ((uint32_t)payload[22] << 8) | payload[23];
+            if (width && height)
+                [chunks addObject:@{ @"offset": @(position + 8),
+                    @"length": @(payloadLength), @"side": @(MAX(width, height)) }];
+        }
+        position += chunkLength;
+    }
+    if (!chunks.count) return nil;
+
+    const CGFloat pointSize = 128;
+    NSMutableArray<NSNumber *> *usedSides = [NSMutableArray array];
+    NSImage *image = [[self alloc] initWithSize:NSMakeSize(pointSize, pointSize)];
+    for (CGFloat scale = 1.0; scale <= 2.0; scale += 1.0) {
+        size_t target = (size_t)ceil(pointSize * scale);
+        NSDictionary *best = nil, *fallback = nil;
+        for (NSDictionary *chunk in chunks) {
+            size_t side = [chunk[@"side"] unsignedIntegerValue];
+            if (side >= target && (!best || side < [best[@"side"] unsignedIntegerValue]))
+                best = chunk;
+            if (!fallback || side > [fallback[@"side"] unsignedIntegerValue])
+                fallback = chunk;
+        }
+        NSDictionary *chunk = best ?: fallback;
+        if (!chunk || [usedSides containsObject:chunk[@"side"]]) continue;
+        NSData *payload = [data subdataWithRange:NSMakeRange(
+            [chunk[@"offset"] unsignedIntegerValue], [chunk[@"length"] unsignedIntegerValue])];
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)payload, NULL);
+        CGImageRef decoded = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        if (source) CFRelease(source);
+        if (!decoded) continue;
+        NSBitmapImageRep *representation = [[NSBitmapImageRep alloc] initWithCGImage:decoded];
+        CGImageRelease(decoded);
+        if (representation) {
+            representation.size = NSMakeSize(pointSize, pointSize);
+            [image addRepresentation:representation];
+            [usedSides addObject:chunk[@"side"]];
+        }
+    }
+    return image.representations.count ? image : nil;
+}
 - (instancetype)initWithContentsOfFile:(NSString *)fileName
 {
     NSData *data = [NSData dataWithContentsOfFile:fileName ?: @""];
@@ -2786,6 +3077,11 @@ static NSBitmapImageRep *PearRenderDrawingHandlerImage(NSImage *image,
 {
     NSImage *image = self.image;
     if (!image) return;
+    /* Image-view symbol configuration affects the rendered image's natural
+     * size, even when the original image was created without a size. */
+    NSImageSymbolConfiguration *configuration = self.symbolConfiguration;
+    if (configuration)
+        image = [image imageWithSymbolConfiguration:configuration] ?: image;
     {
         static volatile int pearViewLog;
         if (pearViewLog < 10) {
@@ -2870,7 +3166,7 @@ static NSBitmapImageRep *PearRenderDrawingHandlerImage(NSImage *image,
 - (BOOL)animates { return NO; }
 - (void)setAnimates:(BOOL)a { (void)a; }
 - (NSImageSymbolConfiguration *)symbolConfiguration { return PearViewDict(self)[@"symbolConfig"]; }
-- (void)setSymbolConfiguration:(NSImageSymbolConfiguration *)c { PearViewDict(self)[@"symbolConfig"] = c; }
+- (void)setSymbolConfiguration:(NSImageSymbolConfiguration *)c { PearViewDict(self)[@"symbolConfig"] = c; [self setNeedsDisplay:YES]; }
 - (NSColor *)contentTintColor { return PearViewDict(self)[@"tint"]; }
 - (void)setContentTintColor:(NSColor *)c { PearViewDict(self)[@"tint"] = c; }
 @end

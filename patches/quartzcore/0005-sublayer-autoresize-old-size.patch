@@ -1,0 +1,50 @@
+diff --git a/src/CALayer.m b/src/CALayer.m
+index 681616336803dfbaebcc07153e008c75332765ca..900983d64a75b3d5ae0dac1fffb7ca7dded0de65 100644
+--- a/src/CALayer.m
++++ b/src/CALayer.m
+@@ -241,6 +241,7 @@ static id CAGetObjProp(CALayer *l, int i) { return *(__unsafe_unretained id *)(v
+ - (void)_changeIndex:(int)i toBytes:(const void *)p isObject:(BOOL)isObj
+ {
+ 	CGRect std;
++	CGSize oldBoundsSize = d.bounds.size;
+ 	if (i == CAP_bounds) { memcpy(&std, p, sizeof std); std = CAStandardizeRect(std); p = &std; }          /* bounds are kept standardized, also in presentation layers */
+ 	const CAPropDesc *pd = &kCAProps[i]; char *slot = (char *)&d + pd->off;
+ 	if (!_isPresentation && !CAEqualBytes(pd->type, slot, p) ) { /* fall through to change */ }
+@@ -255,7 +256,7 @@ static id CAGetObjProp(CALayer *l, int i) { return *(__unsafe_unretained id *)(v
+ 	if (!_isPresentation) {
+ 		CATransactionNoteChange(); CANotify(self);
+ 		if (pd->flags & CAF_X) [self setNeedsDisplay];
+-		if (i == CAP_bounds) { [self _boundsChanged]; }
++		if (i == CAP_bounds) { [self _boundsChangedFromSize:oldBoundsSize]; }
+ 		if (action) [self _runAction:action forKey:@(pd->name)];
+ 	}
+ }
+@@ -542,11 +543,13 @@ static NSArray *CAChain(CALayer *l) { NSMutableArray *a = [NSMutableArray array]
+ 	if ([_delegate respondsToSelector:@selector(drawLayer:inContext:)]) [_delegate drawLayer:self inContext:ctx];
+ }
+ - (void)renderInContext:(CGContextRef)ctx { CARenderLayerTree(self, ctx); }
+-- (void)_boundsChanged
++- (void)_boundsChangedFromSize:(CGSize)oldSize
+ {
+ 	[self setNeedsLayout];
+ 	if (d.needsDisplayOnBoundsChange) [self setNeedsDisplay];
+-	for (CALayer *s in _sublayers) { [s resizeWithOldSuperlayerSize:CGSizeZero]; }
++	/* Flexible sublayers need the actual prior size, not zero, so their
++	 * autoresizing delta follows the parent's change rather than its extent. */
++	for (CALayer *s in _sublayers) { [s resizeWithOldSuperlayerSize:oldSize]; }
+ }
+ - (void)setNeedsLayout { _needsLayout = YES; }
+ - (BOOL)needsLayout { return _needsLayout; }
+diff --git a/src/CALayerPrivate.h b/src/CALayerPrivate.h
+index 3ca975bef828490a46dd966bed2e0ee85b1b86d0..2491cc3dc0c5521158057c0ae36ebcc968421e3c 100644
+--- a/src/CALayerPrivate.h
++++ b/src/CALayerPrivate.h
+@@ -34,7 +34,7 @@ void CARenderLayerTree(CALayer *l, CGContextRef ctx);
+ - (CATransform3D)_localToSuperMatrix;
+ - (void)_markCommitted;
+ - (void)_refreshPresentation;
+-- (void)_boundsChanged;
++- (void)_boundsChangedFromSize:(CGSize)oldSize;
+ - (void)_sublayersChanged;
+ - (void)_copyPropertiesFrom:(CALayer *)o;
+ - (BOOL)_drawsContents;

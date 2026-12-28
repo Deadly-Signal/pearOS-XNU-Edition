@@ -132,7 +132,10 @@ void OpenViewGlassPublish(NSView *view, CGFloat radius, NSInteger style,
     CGFloat maxRadius = MIN(MAX(0, rect.size.width),
                             MAX(0, rect.size.height)) * 0.5;
     radius = MIN(MAX(0, radius), maxRadius);
-    int mode = style == 1 ? 2 : 1;
+    /* Regular NSGlassEffectView uses the compositor's blurred Liquid Glass
+     * material, not its legacy unblurred lens. Clear glass retains the clear
+     * lens material until a distinct clear blurred material is available. */
+    int mode = style == 1 ? 2 : 9;
     if (ws_win_glass_slot(sConn, &openWindow->win, (int)slot, serverRect,
                           (int)lrint(radius), mode) != 0) {
         NSLog(@"open: WindowServer rejected glass slot %u for window %u",

@@ -1,0 +1,30 @@
+diff --git a/decompiled/src/NSView.m b/decompiled/src/NSView.m
+index bc59f0593c974efddccc7ee7b1f198025611f3c2..f6eb4e2af93871801d28224d20e369e4d60144e2 100644
+--- a/decompiled/src/NSView.m
++++ b/decompiled/src/NSView.m
+@@ -220,6 +220,9 @@ static void PearResizeAxis(CGFloat oldExtent, CGFloat newExtent,
+     [view _setSuperview:self];
+     [view setNextResponder:self];
+     [view _setWindow:_window];
++    /* Structural changes (e.g. Settings swapping its pane view) must
++     * repaint the window; without this the old pane stayed on screen. */
++    [self setNeedsDisplay:YES];
+ }
+ 
+ /* Subviews are stored back to front for both painting and hit testing. */
+@@ -239,6 +242,7 @@ static void PearResizeAxis(CGFloat oldExtent, CGFloat newExtent,
+     [_subviews insertObject:view atIndex:index];
+     [view _setSuperview:self];
+     [view _setWindow:_window];
++    [self setNeedsDisplay:YES];
+ }
+ 
+ /* -[NSView removeFromSuperview]  — evidence: 0x184f364d8
+@@ -254,6 +258,7 @@ static void PearResizeAxis(CGFloat oldExtent, CGFloat newExtent,
+     _superview = nil;
+     [self setNextResponder:nil];
+     [self _setWindow:nil];
++    [sv setNeedsDisplay:YES];
+ }
+ 
+ /* -[NSView isDescendantOf:]  — evidence: 0x184f1d238

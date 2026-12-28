@@ -1,0 +1,39 @@
+diff --git a/dock-cocoa/DockView.m b/dock-cocoa/DockView.m
+index 5361d7240e39e74eb45c12e6425587a556c5ede9..2bf8203e8b9aa3f2fda70c83fcf7359313d70418 100644
+--- a/dock-cocoa/DockView.m
++++ b/dock-cocoa/DockView.m
+@@ -41,6 +41,11 @@ CALayer *DockBuildLayers(DockModel *model, CGSize display)
+ 		CALayer *bd = [BD layer]; bd.frame = b; [bd setValue: @[ gf ] forKey: @"filters"];
+ 		CALayer *sdf = [SL layer]; sdf.frame = b;
+ 		CALayer *el = [EL layer]; el.frame = b; el.cornerRadius = bar.cornerRadius; [el setValue: @"continuous" forKey: @"cornerCurve"];
++		/* The glass is a nested layer tree; each level must follow the bar
++		 * when magnification expands or contracts it. */
++		bd.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
++		sdf.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
++		el.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+ 		[sdf addSublayer: el]; [bd addSublayer: sdf]; [bar addSublayer: bd];
+ 	} else {
+ 		CGColorRef dark = CGColorCreateGenericRGB(0, 0, 0, 0.906);      /* matches the real bar over a white desktop (pixel 24); the real one is a blurred material, so on other backgrounds it differs */ bar.backgroundColor = dark; CGColorRelease(dark);
+@@ -84,14 +89,17 @@ CALayer *DockBuildLayers(DockModel *model, CGSize display)
+ 		NSString *ct = @"/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/";
+ 		(void)ct;	/* the types that CoreTypes declares with these icons (com.apple.trash-empty: TrashIcon.icns, com.apple.downloads-folder: DownloadsFolder.icns); an ISIcnsIcon of the file reached the agent without its data */
+ 		NSString *tpath = t.path; int tkind = t.kind;
++		/* Decode enough source pixels for the configured magnified size,
++		 * rather than enlarging the unmagnified tile bitmap. */
++		CGFloat imagePoints = model.magnification ? MAX(a, model.largeSize) : a;
+ 		load = ^{
+ 			/* a request that never answers (an agent that wedged with it) is made again after 8 s */
+ 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (!got && load && ++tries <= 30) load(); });
+-			if (tkind == DOCK_TRASH) DockLoadTypeIcon(@"com.apple.trash-empty", a, scale, done);
+-			else if (t.minimized) { if (tpath.length) DockLoadBundleIcon(tpath, a, scale, done); else DockLoadTypeIcon(@"public.data", a, scale, done); }          /* a minimized window: its application's icon (the real Dock shows the window's image with the icon in a corner) */
+-			else if (tkind == DOCK_OTHER && [tpath.lastPathComponent isEqualToString: @"Downloads"]) DockLoadTypeIcon(@"com.apple.downloads-folder", a, scale, done);
+-			else if (tkind == DOCK_OTHER) DockLoadTypeIcon(@"public.folder", a, scale, done);
+-			else DockLoadBundleIcon(tpath, a, scale, done);
++			if (tkind == DOCK_TRASH) DockLoadTypeIcon(@"com.apple.trash-empty", imagePoints, scale, done);
++			else if (t.minimized) { if (tpath.length) DockLoadBundleIcon(tpath, imagePoints, scale, done); else DockLoadTypeIcon(@"public.data", imagePoints, scale, done); }          /* a minimized window: its application's icon (the real Dock shows the window's image with the icon in a corner) */
++			else if (tkind == DOCK_OTHER && [tpath.lastPathComponent isEqualToString: @"Downloads"]) DockLoadTypeIcon(@"com.apple.downloads-folder", imagePoints, scale, done);
++			else if (tkind == DOCK_OTHER) DockLoadTypeIcon(@"public.folder", imagePoints, scale, done);
++			else DockLoadBundleIcon(tpath, imagePoints, scale, done);
+ 		};
+ 		load();
+ 		t.iconLayer = l; t.baseIcon = l.frame; [root addSublayer: l];

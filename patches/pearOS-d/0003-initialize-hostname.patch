@@ -1,0 +1,72 @@
+diff --git a/darwin/launchd/launchd.c b/darwin/launchd/launchd.c
+index 28a0c9854c3bf0f33cbd3728dfa34944f5c5f863..7f5a36418d0206897e90761f832feb2cd27cf0a4 100644
+--- a/darwin/launchd/launchd.c
++++ b/darwin/launchd/launchd.c
+@@ -43,6 +43,8 @@ extern void *opendir(const char *path);
+  * The symbol is named with __asm because $ is not a C identifier character. */
+ extern void *readdir_inode64(void *dir) __asm("_readdir$INODE64");
+ extern int closedir(void *dir);
++extern int gethostname(char *name, unsigned long len);
++extern int sethostname(const char *name, unsigned long len);
+ 
+ #define	MACH_SEND_MSG	1
+ #define	MACH_RCV_MSG	2
+@@ -97,6 +99,39 @@ out(const char *s)
+ 	write(2, s, n);
+ }
+ 
++/* Initialize the configured host name before any RunAtLoad GUI jobs. Keep a
++ * name supplied by the boot environment and reject malformed configuration. */
++static void
++init_hostname(void)
++{
++	char name[256];
++	int fd, i;
++	long n;
++
++	if (gethostname(name, sizeof(name)) == 0 && name[0]) return;
++	fd = open("/etc/hostname", 0);
++	if (fd < 0) { out("launchd: /etc/hostname unavailable\n"); return; }
++	n = read(fd, name, sizeof(name));
++	close(fd);
++	if (n <= 0 || n >= (long)sizeof(name)) {
++		out("launchd: invalid hostname length\n"); return;
++	}
++	while (n > 0 && (name[n - 1] == '\n' || name[n - 1] == '\r')) n--;
++	if (n == 0) { out("launchd: empty hostname\n"); return; }
++	for (i = 0; i < n; i++)
++		if (!((name[i] >= 'a' && name[i] <= 'z') ||
++		      (name[i] >= 'A' && name[i] <= 'Z') ||
++		      (name[i] >= '0' && name[i] <= '9') ||
++		      name[i] == '-' || name[i] == '.')) {
++			out("launchd: invalid hostname character\n"); return;
++		}
++	if (sethostname(name, (unsigned long)n) != 0) {
++		out("launchd: sethostname failed\n"); return;
++	}
++	name[n] = 0;
++	out("launchd: hostname initialized to "); out(name); out("\n");
++}
++
+ static void
+ outx(u32 v)
+ {
+@@ -1032,6 +1067,7 @@ main(int argc, char **argv, char **envp)
+ 
+ 	init_console();
+ 	out("launchd: entered main\n");
++	init_hostname();
+ 
+ 	if ((kr = mach_port_allocate(mach_task_self_, 1, &port)) != 0 ||
+ 	    (kr = mach_port_insert_right(mach_task_self_, port, port, 20)) != 0 ||
+diff --git a/darwin/launchd/libSystem.tbd b/darwin/launchd/libSystem.tbd
+index 823a9d28ba6367750acae7741663a773bd18fba1..c2921e8f352eba24dbe930b94ead220aae69ce9b 100644
+--- a/darwin/launchd/libSystem.tbd
++++ b/darwin/launchd/libSystem.tbd
+@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
+ current-version: 1351
+ exports:
+   - targets:         [ x86_64-macos ]
+-    symbols:         [ _write, _exit, _getpid, dyld_stub_binder, _mach_task_self_, _mach_msg, _mach_port_allocate, _mach_port_insert_right, _mach_port_type, _mach_port_mod_refs, _open, _read, _close, _dup2, _task_set_special_port, _mach_port_move_member, _mkdir, _chown, _chmod, _bootstrap_look_up, _bootstrap_port, _kill, _posix_spawn, _posix_spawn_file_actions_init, _posix_spawn_file_actions_addopen, _posix_spawn_file_actions_destroy, _wait4, _time, _unlink, _access, _mach_port_destroy, _opendir, _readdir$INODE64, _closedir ]
++    symbols:         [ _write, _exit, _getpid, _gethostname, _sethostname, dyld_stub_binder, _mach_task_self_, _mach_msg, _mach_port_allocate, _mach_port_insert_right, _mach_port_type, _mach_port_mod_refs, _open, _read, _close, _dup2, _task_set_special_port, _mach_port_move_member, _mkdir, _chown, _chmod, _bootstrap_look_up, _bootstrap_port, _kill, _posix_spawn, _posix_spawn_file_actions_init, _posix_spawn_file_actions_addopen, _posix_spawn_file_actions_destroy, _wait4, _time, _unlink, _access, _mach_port_destroy, _opendir, _readdir$INODE64, _closedir ]
+ ...

@@ -1,0 +1,197 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index ee82ea7b31a7dfdae4dbd63e72bffe380199f241..34de5af2d6e8168fe67e8f9d70e4876c08bc45bb 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -164,6 +164,42 @@ static OpenWin *OpenWinOf(NSWindow *w, BOOL create)
+     return o;
+ }
+ 
++@interface NSView (OpenLayout)
++- (id)layer;
++- (void)layout;
++- (void)layoutSubtreeIfNeeded;
++@property BOOL needsLayout;
++@end
++
++static char kOpenLayoutPending, kOpenLayoutSize;
++
++@implementation NSView (OpenLayout)
++- (void)layout {}
++- (BOOL)needsLayout
++{
++    NSValue *size = objc_getAssociatedObject(self, &kOpenLayoutSize);
++    return !size || !CGSizeEqualToSize([size sizeValue], [self bounds].size) ||
++        [objc_getAssociatedObject(self, &kOpenLayoutPending) boolValue];
++}
++- (void)setNeedsLayout:(BOOL)flag
++{
++    objc_setAssociatedObject(self, &kOpenLayoutPending, @(flag), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if (flag) [self setNeedsDisplay:YES];
++}
++- (void)layoutSubtreeIfNeeded
++{
++    if ([self needsLayout]) {
++        /* Save the input size before calling client code, which can resize
++         * the view or invalidate its layout again. */
++        objc_setAssociatedObject(self, &kOpenLayoutSize,
++            [NSValue valueWithSize:[self bounds].size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        [self setNeedsLayout:NO];
++        [self layout];
++    }
++    for (NSView *child in [self subviews]) [child layoutSubtreeIfNeeded];
++}
++@end
++
+ /* a view and its subviews into the current CGContext: the origin of the view, flipped views get a y axis that goes down */
+ extern void OpenLayerPaint(NSView *v, CGContextRef cg, CGRect b);
+ static void OpenDrawView(NSView *v, CGContextRef cg)
+@@ -185,6 +221,10 @@ static void OpenDrawView(NSView *v, CGContextRef cg)
+     NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:cg flipped:[v isFlipped]];
+     NSGraphicsContext *old = [NSGraphicsContext currentContext];
+     [NSGraphicsContext setCurrentContext:gc];
++    if ([v layer] && [v respondsToSelector:@selector(wantsUpdateLayer)] &&
++        ((BOOL (*)(id, SEL))objc_msgSend)(v, @selector(wantsUpdateLayer)) &&
++        [v respondsToSelector:@selector(updateLayer)])
++        [v performSelector:@selector(updateLayer)];
+     OpenLayerPaint(v, cg, b);
+     if (getenv("OPEN_DEBUG") && ([v isKindOfClass:NSClassFromString(@"NSText")] || [v isKindOfClass:NSClassFromString(@"NSScrollView")])) { static int n; if (n++ < 6) { id bc = [v respondsToSelector:@selector(backgroundColor)] ? [v performSelector:@selector(backgroundColor)] : nil; fprintf(stderr, "open: bg %s draws=%d color=%s\n", class_getName([v class]), [v respondsToSelector:@selector(drawsBackground)] ? ((BOOL(*)(id,SEL))objc_msgSend)(v, @selector(drawsBackground)) : -1, bc ? [[bc description] UTF8String] : "nil"); } }
+     [v drawRect:b];
+@@ -196,6 +236,16 @@ static void OpenDrawView(NSView *v, CGContextRef cg)
+     CGContextRestoreGState(cg);
+ }
+ 
++void OpenDrawTableCellView(NSView *view, CGContextRef cg, CGRect row)
++{
++    [view layoutSubtreeIfNeeded];
++    CGContextSaveGState(cg);
++    CGContextClipToRect(cg, row);
++    CGContextTranslateCTM(cg, row.origin.x, row.origin.y);
++    OpenDrawView(view, cg);
++    CGContextRestoreGState(cg);
++}
++
+ static void OpenDump(NSView *v, int d)
+ {
+     CGRect f = [v frame];
+@@ -321,7 +371,7 @@ void OpenWindowDisplay(NSWindow *w)
+         }
+     }
+     NSView *cv = [w contentView];
+-    if (cv) { @try { OpenDrawView(cv, o->cg); } @catch (NSException *ex) { fprintf(stderr, "open: exception while drawing: %s: %s\n", [[ex name] UTF8String], [[ex reason] UTF8String]); } }
++    if (cv) { @try { [cv layoutSubtreeIfNeeded]; OpenDrawView(cv, o->cg); } @catch (NSException *ex) { fprintf(stderr, "open: exception while drawing: %s: %s\n", [[ex name] UTF8String], [[ex reason] UTF8String]); } }
+     if (o->tb || unifiedToolbar) {
+         NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:o->cg flipped:NO];
+         NSGraphicsContext *old = [NSGraphicsContext currentContext]; [NSGraphicsContext setCurrentContext:gc];
+@@ -657,7 +707,16 @@ static void OpenDispatch(const ws_event *e, NSInteger clickCount)
+         NSView *v = (ty == NSEventTypeLeftMouseDragged ||
+             ty == NSEventTypeRightMouseDragged || isUp) && sMouseView
+             ? sMouseView : [cv hitTest:p];
+-        if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: hit %s at %g,%g\n", v ? class_getName([v class]) : "nil", p.x, p.y);
++        if (getenv("OPEN_DEBUG")) {
++            fprintf(stderr, "open: hit %s at %g,%g\n", v ? class_getName([v class]) : "nil", p.x, p.y);
++            NSMutableString *chain = [NSMutableString string];
++            for (NSResponder *r = v, *n = nil; r && chain.length < 240; r = n) {
++                [chain appendFormat:@"%s>", class_getName([r class])];
++                n = [r nextResponder];
++                if (n == r) break;
++            }
++            fprintf(stderr, "open: chain %s\n", [chain UTF8String]);
++        }
+         if (isDown) sMouseView = v;
+         if (isUp) { sMouseView = nil; sMouseRight = NO; }
+         if (ty == NSEventTypeLeftMouseDown) [v mouseDown:ev];
+@@ -728,6 +787,18 @@ void OpenRunLoop(void)
+ }
+ 
+ /* ---- what the views and colours need to draw ---- */
++@implementation NSView (OpenResponderChain)
++/* AppKit's responder chain walks superviews, then the window; the base
++ * NSResponder only returns an explicitly assigned next responder, so a
++ * click on a label inside a clickable row was swallowed by the label
++ * instead of reaching the row (Settings' About/Software Update rows). */
++- (NSResponder *)nextResponder
++{
++    NSResponder *r = [super nextResponder];
++    return r ?: (NSResponder *)[self superview];
++}
++@end
++
+ @implementation NSView (OpenDrawing)
+ - (void)drawRect:(CGRect)dirtyRect { }
+ - (NSWindow *)_openWindow
+@@ -1097,8 +1168,61 @@ static const void *kOpenPressed = &kOpenPressed;
+     if (!color) color = [NSColor colorWithCalibratedWhite:ink alpha:0.85];
+     NSDictionary *at = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: color };
+     NSString *t = [self stringValue]; CGSize ts = [t sizeWithAttributes:at];
++    /* Alignment and wrapping are stored by the compat layer; honor them
++     * here so centered pane headers and wrapping descriptions render as
++     * authored instead of flush-left single lines. */
++    NSInteger alignment = [self respondsToSelector:@selector(alignment)]
++        ? ((NSInteger (*)(id, SEL))objc_msgSend)(self, @selector(alignment)) : 0;
++    NSInteger breakMode = [self respondsToSelector:@selector(lineBreakMode)]
++        ? ((NSInteger (*)(id, SEL))objc_msgSend)(self, @selector(lineBreakMode)) : 4;
++    NSInteger maxLines = [self respondsToSelector:@selector(maximumNumberOfLines)]
++        ? ((NSInteger (*)(id, SEL))objc_msgSend)(self, @selector(maximumNumberOfLines)) : 0;
+     CGFloat x = [self isBezeled] ? 5 : 0, y = b.origin.y + (b.size.height - ts.height) / 2;
+-    if ([t length]) {
++    if (alignment == 2) x = b.origin.x + MAX(0, (b.size.width - ts.width) / 2);
++    else if (alignment == 1) x = b.origin.x + MAX(0, b.size.width - ts.width - ([self isBezeled] ? 5 : 0));
++    else x += b.origin.x;
++    if ([t length] && (breakMode == 0 || maxLines > 1)) {
++        /* Word-wrap by measuring words (the framesetter path keeps a
++         * single line in this backend), then draw each line honoring
++         * alignment and the line cap. */
++        NSMutableArray *lines = [NSMutableArray array];
++        NSString *current = @"";
++        for (NSString *word in [t componentsSeparatedByString:@" "]) {
++            NSString *trial = current.length ? [[current stringByAppendingString:@" "] stringByAppendingString:word] : word;
++            if (current.length && [trial sizeWithAttributes:at].width > b.size.width) {
++                [lines addObject:current];
++                current = word;
++            } else current = trial;
++        }
++        if (current.length) [lines addObject:current];
++        if (maxLines > 0 && lines.count > (NSUInteger)maxLines) {
++            lines = [lines subarrayWithRange:NSMakeRange(0, maxLines)];
++            if (lines.count) {
++                NSString *last = lines.lastObject;
++                while (last.length > 1 &&
++                       [[last stringByAppendingString:@"…"] sizeWithAttributes:at].width > b.size.width)
++                    last = [last substringToIndex:last.length - 1];
++                lines[lines.count - 1] = [last stringByAppendingString:@"…"];
++            }
++        }
++        CGFloat lineH = ts.height > 0 ? ts.height : 14;
++        CGFloat totalH = MIN(b.size.height, lineH * MAX(1, lines.count));
++        /* drawAtPoint: uses the current context's orientation: in an
++         * unflipped context later lines must step down-screen (-y). */
++        BOOL ctxFlipped = [[NSGraphicsContext currentContext] isFlipped];
++        CGFloat topY = b.origin.y + (b.size.height - totalH) / 2;
++        CGFloat lineY = ctxFlipped ? topY : topY + totalH - lineH;
++        CGFloat step = ctxFlipped ? lineH : -lineH;
++        for (NSString *line in lines) {
++            CGFloat lw = [line sizeWithAttributes:at].width;
++            CGFloat lx = b.origin.x;
++            if (alignment == 2) lx = b.origin.x + MAX(0, (b.size.width - lw) / 2);
++            else if (alignment == 1) lx = b.origin.x + MAX(0, b.size.width - lw);
++            [line drawAtPoint:CGPointMake(lx, lineY) withAttributes:at];
++            lineY += step;
++            if (ctxFlipped ? lineY >= b.origin.y + b.size.height : lineY < b.origin.y) break;
++        }
++    } else if ([t length]) {
+         [t drawAtPoint:CGPointMake(x, y) withAttributes:at];
+     } else if ([self respondsToSelector:@selector(placeholderString)]) {
+         NSString *ph = ((id (*)(id, SEL))objc_msgSend)(self, @selector(placeholderString));
+@@ -1112,6 +1236,12 @@ static const void *kOpenPressed = &kOpenPressed;
+ }
+ - (void)mouseDown:(NSEvent *)e
+ {
++    if (getenv("OPEN_DEBUG")) {
++        NSResponder *next = [self nextResponder];
++        fprintf(stderr, "open: field mouseDown editable=%d next=%s super=%s\n",
++                [self isEditable], next ? class_getName([next class]) : "nil",
++                [self superview] ? class_getName([[self superview] class]) : "nil");
++    }
+     if ([self isEditable]) { [[self window] makeFirstResponder:self]; [self display]; }
+     else [[self nextResponder] mouseDown:e];
+ }

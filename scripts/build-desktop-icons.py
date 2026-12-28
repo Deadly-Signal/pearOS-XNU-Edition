@@ -100,6 +100,33 @@ def finder(icons, size):
     return _vector_icon("Finder", size)
 
 
+def center_artwork(png):
+    """Center visible artwork in its transparent canvas without resizing it."""
+    import cairo
+
+    source = cairo.ImageSurface.create_from_png(io.BytesIO(png))
+    width, height, stride = source.get_width(), source.get_height(), source.get_stride()
+    pixels = source.get_data()
+    alpha = 3 if sys.byteorder == "little" else 0
+    points = [(x, y) for y in range(height) for x in range(width)
+              if pixels[y * stride + x * 4 + alpha] >= 16]
+    if not points:
+        return png
+    left = min(x for x, _ in points)
+    right = max(x for x, _ in points) + 1
+    top = min(y for _, y in points)
+    bottom = max(y for _, y in points) + 1
+    dx = round((width - left - right) / 2)
+    dy = round((height - top - bottom) / 2)
+    centered = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    context = cairo.Context(centered)
+    context.set_source_surface(source, dx, dy)
+    context.paint()
+    result = io.BytesIO()
+    centered.write_to_png(result)
+    return result.getvalue()
+
+
 def finder_icns(icons):
     """Multi-size Finder icon: the same artwork at every ICNS element size."""
     import struct
@@ -142,7 +169,7 @@ def build(out):
             "Finder": {"AppIcon": finder(icons, 512),
                        "AppIcon.icns": finder_icns(icons)},
             "Dock": {
-                "TrashIcon": icons.trash(128).png(),
+                "TrashIcon": center_artwork(icons.trash(128).png()),
                 "DownloadsFolder": icons.folder(128, "arrow.down.circle").png(),
                 "GenericFolderIcon": icons.folder(128).png(),
             },

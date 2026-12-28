@@ -1,0 +1,30 @@
+diff --git a/decompiled/src/OpenBackend.h b/decompiled/src/OpenBackend.h
+index 390c2fda02f4a8fd0c6d73e1e5fb65d4844c1b57..f0ee00ef52134206f6d9aea4097688442ff6b34c 100644
+--- a/decompiled/src/OpenBackend.h
++++ b/decompiled/src/OpenBackend.h
+@@ -13,6 +13,7 @@ void OpenMenuBarShow(void);			/* the bar of the application: drawn into a window
+ void OpenMenuBarUpdate(void);			/* draws the bar again and hands it over when its titles moved */
+ int OpenMenuBarHandOver(NSWindow *w, const int32_t *brk, int n);	/* SetMenuBars with the window as the image; 0 when the window server took it */
+ void OpenWindowEnsure(NSWindow *w);			/* the window server window of an NSWindow, made if needed (not ordered in) */
++void OpenWindowSetShadow(NSWindow *w, BOOL on);
+ void OpenWindowMakeKey(NSWindow *w);		/* make the NSWindow the key window, redraw both title bars and notify delegates */
+ NSWindow *OpenMainWindow(void);			/* the application's main window (last keyed titled window) */
+ BOOL OpenWindowIsOrdered(NSWindow *w);		/* YES when the window is currently ordered in on the server */
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index 34de5af2d6e8168fe67e8f9d70e4876c08bc45bb..539e474a2be1def752cbb764726af07538b6905d 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -497,6 +497,13 @@ BOOL OpenScreenGetFrame(CGRect *frame)
+     return YES;
+ }
+ void OpenWindowEnsure(NSWindow *w) { (void)OpenWinOf(w, YES); }
++void OpenWindowSetShadow(NSWindow *w, BOOL on)
++{
++    OpenWin *o = OpenWinOf(w, NO);
++    if (o && sConn)
++        ws_win_shadow(sConn, &o->win, o->tb ? 16 : 12,
++                      on ? (o->tb ? 1 : 2) : 0);
++}
+ /* SetMenuBars (the transaction of SLSTransactionSetMenuBars, ws_tx_menu_bars): the window is the image of the bar for all four images; brk: where each cell ends */
+ int OpenMenuBarHandOver(NSWindow *w, const int32_t *brk, int n)
+ {

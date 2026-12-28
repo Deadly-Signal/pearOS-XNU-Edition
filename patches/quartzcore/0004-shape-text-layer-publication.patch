@@ -1,0 +1,121 @@
+diff --git a/src/CAInternal.h b/src/CAInternal.h
+index 5b865aa3ed1d9b374d4d15ce863e5207860dda2b..a5dbd03981a564f7e5a22878812b44bdb5d1033e 100644
+--- a/src/CAInternal.h
++++ b/src/CAInternal.h
+@@ -41,6 +41,8 @@ void CATransactionNoteChange(void);                                    /* a laye
+  * stream. Returns nil rather than silently omitting unsupported layer state. */
+ NSData *CAEncodeLayerTreeCommit(CALayer *root, uint32_t contextID,
+     CFTimeInterval timestamp, NSDictionary *previous, NSMutableDictionary *images);
++/* Rasterize only a shape or text layer's own content, not its descendants. */
++CGImageRef CARenderCopyKindImage(CALayer *layer);
+ void CAContextCommitLayerChanges(void);
+ 
+ @interface CAAnimation ()
+diff --git a/src/CARender.m b/src/CARender.m
+index a946c0400fcc542f11393b535131105ab3435036..bc7da7047fc01389dd724214b49a97ff6e655f82 100644
+--- a/src/CARender.m
++++ b/src/CARender.m
+@@ -414,6 +414,43 @@ static void DrawTextLayer(CATextLayer *l, RSurf *bmp, CGFloat scale)
+ 	CGContextRelease(c);
+ }
+ #endif
++
++/* The remote scene accepts bitmap contents for a normal layer. Render just
++ * this layer's own vector/text contents so children remain independent scene
++ * nodes and continue to inherit geometry, clipping and opacity normally. */
++CGImageRef CARenderCopyKindImage(CALayer *layer)
++{
++	BOOL shape = [layer isKindOfClass:[CAShapeLayer class]];
++	BOOL text = [layer isKindOfClass:[CATextLayer class]];
++	if (!shape && !text) return NULL;
++	CGRect bounds = layer.bounds;
++	CGFloat scale = layer.contentsScale;
++	if (!isfinite(scale) || scale < 1) scale = 1;
++	if (scale > 4) scale = 4;
++	double width = ceil(bounds.size.width * scale);
++	double height = ceil(bounds.size.height * scale);
++	if (!isfinite(width) || !isfinite(height) || width < 1 || height < 1 ||
++	    width > 4096 || height > 4096) return NULL;
++	RSurf bitmap = RSurfCreate((int)width, (int)height);
++	if (!bitmap.px) return NULL;
++	if (shape) {
++		DrawShapeLayer((CAShapeLayer *)layer, &bitmap, scale);
++		/* Shape paths use layer-space coordinates; the scene's image
++		 * payload has top-to-bottom rows. Text is already laid out in the
++		 * bitmap's image orientation by CoreText. */
++		FlipRows(&bitmap);
++	} else DrawTextLayer((CATextLayer *)layer, &bitmap, scale);
++	CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
++	CGContextRef context = space ? CGBitmapContextCreate(bitmap.px, bitmap.w,
++	    bitmap.h, 8, bitmap.stride, space,
++	    kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : NULL;
++	if (space) CGColorSpaceRelease(space);
++	CGImageRef image = context ? CGBitmapContextCreateImage(context) : NULL;
++	if (context) CGContextRelease(context);
++	RSurfFree(&bitmap);
++	return image;
++}
++
+ static CGColorRef CALayerWhiteForText(void) { static CGColorRef c; if (!c) { CGFloat v[4] = { 1, 1, 1, 1 }; CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); c = CGColorCreate(cs, v); CGColorSpaceRelease(cs); } return c; }
+ 
+ static void DrawGradientLayer(CAGradientLayer *l, RSurf *bmp, CGFloat scale)
+diff --git a/src/CAStreamEncoder.m b/src/CAStreamEncoder.m
+index 28de9bde94844234c66239269895b8096620cc87..d3a13bb1e0e8f0be414ba28663ad1fbd1cdec45a 100644
+--- a/src/CAStreamEncoder.m
++++ b/src/CAStreamEncoder.m
+@@ -337,7 +337,9 @@ static BOOL CAStreamEncodeCompositingFilter(CAStreamBuffer *b, id filter)
+ static BOOL CAStreamEncodeClassObject(CAStreamBuffer *b, CALayer *layer)
+ {
+     NSString *className = NSStringFromClass([layer class]);
+-    if ([className isEqualToString:@"CALayer"]) {
++    if ([className isEqualToString:@"CALayer"] ||
++        [layer isKindOfClass:[CAShapeLayer class]] ||
++        [layer isKindOfClass:[CATextLayer class]]) {
+         CAStreamU8(b, 0);
+     } else if ([className isEqualToString:@"CABackdropLayer"]) {
+         /* The Dock uses no named backdrop source or luma tracking options. */
+@@ -405,6 +407,8 @@ static BOOL CAStreamEncodeExtension(CAStreamBuffer *b, CALayer *layer)
+ {
+     NSString *className = NSStringFromClass([layer class]);
+     if (![className isEqualToString:@"CALayer"] &&
++        ![layer isKindOfClass:[CAShapeLayer class]] &&
++        ![layer isKindOfClass:[CATextLayer class]] &&
+         ![className isEqualToString:@"CABackdropLayer"] &&
+         ![className isEqualToString:@"CASDFLayer"] &&
+         ![className isEqualToString:@"CASDFElementLayer"])
+@@ -455,7 +459,9 @@ static BOOL CAStreamEncodeLayer(CAStreamBuffer *b, CALayer *layer,
+ {
+     if (!layer || depth > 128) return NO;
+     NSString *className = NSStringFromClass([layer class]);
+-    if (![className isEqualToString:@"CALayer"] &&
++    BOOL rasterKind = [layer isKindOfClass:[CAShapeLayer class]] ||
++                      [layer isKindOfClass:[CATextLayer class]];
++    if (![className isEqualToString:@"CALayer"] && !rasterKind &&
+         ![className isEqualToString:@"CABackdropLayer"] &&
+         ![className isEqualToString:@"CASDFLayer"] &&
+         ![className isEqualToString:@"CASDFElementLayer"]) {
+@@ -465,7 +471,8 @@ static BOOL CAStreamEncodeLayer(CAStreamBuffer *b, CALayer *layer,
+                 (unsigned long)depth);
+         return NO;
+     }
+-    if (layer.mask || (layer.contents && !CAIsImage(layer.contents)))
++    if (layer.mask || (rasterKind && layer.contents) ||
++        (layer.contents && !CAIsImage(layer.contents)))
+     {
+         if (getenv("CA_RENDER_DEBUG"))
+             fprintf(stderr, "QuartzCore CAContext: unsupported state on %s "
+@@ -519,8 +526,12 @@ static BOOL CAStreamEncodeLayer(CAStreamBuffer *b, CALayer *layer,
+     CAStreamBytes(b, packed, sizeof(packed));
+     for (NSUInteger i = 0; i < 6; i++) CAStreamDouble(b, values[i]);
+ 
+-    if (!CAStreamEncodeImage(b, (__bridge CGImageRef)layer.contents))
+-        return NO;
++    CGImageRef kindImage = rasterKind ? CARenderCopyKindImage(layer) : NULL;
++    if (rasterKind && !kindImage) return NO;
++    BOOL encodedImage = CAStreamEncodeImage(b, rasterKind ? kindImage :
++                                             (__bridge CGImageRef)layer.contents);
++    if (kindImage) CGImageRelease(kindImage);
++    if (!encodedImage) return NO;
+     CAStreamU8(b, 1);                   /* sublayer array, IDs */
+     CAStreamU32(b, 1);
+     CAStreamU32(b, (uint32_t)layer.sublayers.count);

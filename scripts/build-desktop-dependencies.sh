@@ -81,6 +81,7 @@ install_framework() {
 
 build_coreservices() {
     local source=$PD_SRC/Libraries/CoreServices
+    local overlay=$OBJ/coreservices
     local -a objects=()
     local name
     local -a sources=(
@@ -89,11 +90,21 @@ build_coreservices() {
         TextEncodings LaunchServicesPrivate
     )
 
+    # Build the registry from a private copy so the PureDarwin checkout stays clean.
+    cp "$source/LaunchServices.c" "$overlay/LaunchServices.c"
+    git -C "$overlay" init -q
+    git -C "$overlay" add LaunchServices.c
+    git -C "$overlay" apply --3way "$ROOT/patches/puredarwin/0007-register-nested-applications.patch"
+    git -C "$overlay" apply --3way "$ROOT/patches/puredarwin/0008-launchservices-compat-version.patch"
     for name in "${sources[@]}"; do
+        local input=$source/$name.c
+        if [ "$name" = LaunchServices ]; then
+            input=$overlay/LaunchServices.c
+        fi
         echo "==> CoreServices $name.c"
         "$CC" "${BASE_FLAGS[@]}" -D_DARWIN_C_SOURCE \
             -I"$source/include" -I"$source/include/CoreServices" \
-            -c "$source/$name.c" -o "$OBJ/coreservices/$name.o" >>"$LOG" 2>&1 || {
+            -c "$input" -o "$OBJ/coreservices/$name.o" >>"$LOG" 2>&1 || {
                 echo "build-desktop-dependencies.sh: CoreServices failed compiling $name.c; see $LOG" >&2
                 return 1
             }

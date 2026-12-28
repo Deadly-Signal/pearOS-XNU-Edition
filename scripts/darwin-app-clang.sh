@@ -93,6 +93,7 @@ common=(
     # header. Use the matching pinned open-source declarations; framework
     # headers themselves remain resolved from the SDK and runtime package.
     -I"$ROOT/third_party/PureDarwin/src/Libraries/Security/include"
+    -I"$ROOT/third_party/PureDarwin/src/Libraries/XPC/notify"
     -I"$ROOT/third_party/PureDarwin/src/Frameworks"
     -I"$ROOT/third_party/PureDarwin/src/Frameworks/OpenGL/include"
     -I"$OUT/.obj/desktop-frameworks/include"

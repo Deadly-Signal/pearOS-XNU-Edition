@@ -12,6 +12,7 @@
 #import <AppKit/NSGraphicsContext.h>
 #import <AppKit/NSView.h>
 #include <math.h>
+#include <stdlib.h>
 
 /*
  * Public font-weight constants are part of AppKit's ABI. PureDarwin declares
@@ -192,14 +193,6 @@ NSWindowPointToView(NSView *view, CGPoint point)
 	return view ? NSWindowPointToView(view, point) : point;
 }
 
-- (void)addSubview:(NSView *)view positioned:(NSInteger)place
-        relativeTo:(NSView *)otherView
-{
-	(void)place;
-	(void)otherView;
-	[self addSubview:view];
-}
-
 @end
 
 NSString *const NSStrikethroughStyleAttributeName = @"NSStrikethrough";
@@ -274,6 +267,11 @@ NSRectClip(CGRect rect)
 extern void NSFrameRectWithWidthUsingOperation(CGRect, CGFloat, NSInteger);
 void NSFrameRectWithWidth(CGRect rect, CGFloat width)
 {
+	/* Opt-in diagnostics help distinguish bad caller geometry from rendering. */
+	if (getenv("PEAROS_DEBUG_FRAME_RECT")) {
+		NSLog(@"appkit-frame: rect=(%.3f,%.3f %.3fx%.3f) width=%.3f",
+		      rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, width);
+	}
 	/* Match PureDarwin NSGraphics: the default operation is NSCompositeCopy. */
 	NSFrameRectWithWidthUsingOperation(rect, width, 1);
 }

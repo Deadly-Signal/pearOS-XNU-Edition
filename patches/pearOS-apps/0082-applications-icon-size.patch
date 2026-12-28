@@ -1,0 +1,18 @@
+diff --git a/topbar/Applications.m b/topbar/Applications.m
+index e5995e5ceafd3e4515e5b76643b5bc1796c74f3b..2aa9fbcc2c6bcf1683443027dd8bff53b2860804 100644
+--- a/topbar/Applications.m
++++ b/topbar/Applications.m
+@@ -31,9 +31,10 @@
+ + (instancetype)buttonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
+ @end
+ 
+-#define AW 724.0
+-#define AH 617.0
+-#define ICON 86.0
++#define AW 680.0
++#define AH 580.0
++/* Keep the existing five-column layout, with more breathing room around icons. */
++#define ICON 64.0
+ #define GRID_TOP 108.0
+ #define ROW 117.0
+ #define SECTION_GAP 21.0

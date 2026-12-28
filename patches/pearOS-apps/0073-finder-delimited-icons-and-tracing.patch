@@ -1,0 +1,60 @@
+diff --git a/finder-cocoa/FCEntry.m b/finder-cocoa/FCEntry.m
+index cc79a5c2acd7c88b9f4f1cb53955e866e691ea19..37c7f987b154b48f4888b9f8fde535a88e30343f 100644
+--- a/finder-cocoa/FCEntry.m
++++ b/finder-cocoa/FCEntry.m
+@@ -2,6 +2,7 @@
+ #import "FCVirtual.h"
+ #include <sys/stat.h>
+ #include <dlfcn.h>
++#include <unistd.h>
+ #import <objc/message.h>
+ #import "../dock-cocoa/DockIcons.h"
+ 
+@@ -57,6 +58,17 @@ NSImage *FCTextPageImage(NSString *text, NSSize size, BOOL rounded)
+ - (void)loadIconPixels:(CGFloat)points changed:(void (^)(void))changed
+ {
+ 	asked = YES; NSString *uti = nil; NSURL *u = [NSURL fileURLWithPath: path]; [u getResourceValue: &uti forKey: NSURLTypeIdentifierKey error: NULL];
++	BOOL trace = access("/tmp/finder-debug", F_OK) == 0;
++	NSTimeInterval started = trace ? NSProcessInfo.processInfo.systemUptime : 0;
++	NSString *reportedType = trace ? uti : nil;
++	NSString *extension = path.pathExtension.lowercaseString;
++	BOOL csv = [extension isEqualToString: @"csv"];
++	BOOL tsv = [extension isEqualToString: @"tsv"];
++	if (csv || tsv) {
++		BOOL directory = NO;
++		if ([[NSFileManager defaultManager] fileExistsAtPath: path isDirectory: &directory] && !directory)
++			uti = csv ? @"public.comma-separated-values-text" : @"public.tab-separated-values-text";
++	}
+ 	if (!uti.length) {
+ 		NSNumber *dir = nil; [u getResourceValue: &dir forKey: NSURLIsDirectoryKey error: NULL];
+ 		if (dir.boolValue) uti = @"public.folder";
+@@ -76,7 +88,7 @@ NSImage *FCTextPageImage(NSString *text, NSSize size, BOOL rounded)
+ 		});
+ 	}
+ 	/* a plain text document: its icon is a thumbnail of the text (Quick Look's), a white rounded page with the beginning of the text at the scale of a letter page (612 pt wide) in the page's size, so a two byte file is a white page with a speck (measured on the Mac VM 26.7.2: 42 x 56 pt at 64, corner radius 5, soft shadow; the type icon with the lines of text is what Get Info shows) */
+-	BOOL plain = points >= 32 && !skipThumb && !app && !image && uti.length && conforms && conforms((__bridge CFStringRef)uti, CFSTR("public.plain-text")) && !(size > 4 * 1024 * 1024);       /* the list and column views (16 pt) and Get Info keep the type icon, as the Mac VM */
++	BOOL plain = points >= 32 && !skipThumb && !app && !image && !csv && !tsv && uti.length && conforms && conforms((__bridge CFStringRef)uti, CFSTR("public.plain-text")) && !(size > 4 * 1024 * 1024);       /* the list and column views (16 pt) and Get Info keep the type icon, as the Mac VM */
+ 	if (plain) {
+ 		__weak FCEntry *wt = self; NSString *p = path;
+ 		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+@@ -85,8 +97,20 @@ NSImage *FCTextPageImage(NSString *text, NSSize size, BOOL rounded)
+ 		});
+ 	}
+ 	__weak FCEntry *w = self;
++	NSString *tracePath = trace ? path : nil;
++	if (trace) NSLog(@"finder: icon request %@ resource type=%@ resolved type=%@ points=%.0f", path, reportedType, uti, points);
+ 	DockIconCompletion done = ^(CGImageRef im) {
++		if (trace) NSLog(@"finder: icon result %@ pixels=%zux%zu after %.3fs main=%d", tracePath, im ? CGImageGetWidth(im) : 0, im ? CGImageGetHeight(im) : 0, NSProcessInfo.processInfo.systemUptime - started, NSThread.isMainThread);
+ 		FCEntry *s0 = w; if (!im) { if (s0 && ++s0->tries < 30) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ FCEntry *s1 = w; if (s1) [s1 loadIconPixels: points changed: changed]; }); return; }
++		if (NSThread.isMainThread) {
++			/* Local artwork can arrive before loadIconPixels returns. Store it
++			 * for the first draw, but keep client callbacks deferred. */
++			if (s0 && !s0->thumb) {
++				s0->icon = [[NSImage alloc] initWithCGImage: im size: NSMakeSize(points, points)];
++				if (changed) dispatch_async(dispatch_get_main_queue(), changed);
++			}
++			return;
++		}
+ 		CGImageRetain(im); dispatch_async(dispatch_get_main_queue(), ^{ FCEntry *s1 = w; if (s1 && !s1->thumb) { s1->icon = [[NSImage alloc] initWithCGImage: im size: NSMakeSize(points, points)]; if (changed) changed(); } CGImageRelease(im); });
+ 	};
+ 	if (app) DockLoadBundleIcon(path, points, scale, done); else DockLoadTypeIcon(uti.length && tries < 2 ? uti : @"public.data", points, scale, done);       /* a type with no icon of its own: the generic document */

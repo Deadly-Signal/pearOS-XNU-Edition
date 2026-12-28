@@ -22,3 +22,11 @@
 0059-finder-recents-empty-state.patch
 0060-console-kernel-history.patch
 0064-dock-icons-appkit-fallback.patch
+0074-settings-group-card-separators.patch
+0075-settings-search-field-width.patch
+0076-dock-hover-and-magnification.patch
+0077-dock-magnify-quality-and-bar.patch
+0078-apps-notify-launcher.patch
+0080-spotlight-applications-host.patch
+0081-settings-row-press-feedback.patch
+0083-spotlight-single-line-result-alignment.patch

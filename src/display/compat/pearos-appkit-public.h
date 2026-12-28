@@ -6,6 +6,10 @@
 
 extern NSString *const NSStrikethroughStyleAttributeName;
 
+/* Declare the floating-point width explicitly: an implicit C declaration
+ * passes an integer argument in the wrong register on x86-64. */
+extern void NSFrameRectWithWidth(NSRect rect, CGFloat width);
+
 @protocol NSTextViewDelegate <NSObject>
 @optional
 - (void)textDidChange:(NSNotification *)notification;

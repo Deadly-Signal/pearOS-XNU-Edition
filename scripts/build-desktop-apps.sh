@@ -84,12 +84,16 @@ overlay=$ROOT/patches/pearOS-apps/0018-darwin-window-and-finder.patch
 worktree=$(mktemp -d "${TMPDIR:-/tmp}/pearos-apps.XXXXXX")
 trap 'rm -rf "$worktree"' EXIT
 cp -R "$APP_SRC/dock-cocoa" "$APP_SRC/finder-cocoa" "$worktree/"
+git -C "$worktree" init -q
+git -C "$worktree" add finder-cocoa/FCFileOps.m finder-cocoa/FCEntry.m dock-cocoa/DockHover.m dock-cocoa/DockController.m dock-cocoa/DockPrefs.m dock-cocoa/DockView.m
 for component in terminal controlcenter-cocoa topbar; do
     ln -s "$APP_SRC/$component" "$worktree/$component"
 done
 if ! git -C "$worktree" apply --reverse --check "$overlay" 2>/dev/null; then
     git -C "$worktree" apply "$overlay"
 fi
+git -C "$worktree" apply --3way "$ROOT/patches/pearOS-apps/0076-dock-hover-and-magnification.patch"
+git -C "$worktree" apply --3way "$ROOT/patches/pearOS-apps/0077-dock-magnify-quality-and-bar.patch"
 APP_SRC=$worktree
 
 BASE_FLAGS=(
@@ -104,6 +108,7 @@ BASE_FLAGS=(
     -I"$APP_SRC"
     -I"$ROOT/third_party/pearOS-QuartzCore/include"
     -I"$PD_LIBSYSTEM/usr/include"
+    -I"$ROOT/third_party/PureDarwin/src/Libraries/XPC/notify"
     -I"$PD_COREF/usr/include"
     -I"$PD_FOUNDATION/usr/include"
     -I"$PD_COREGRAPHICS/usr/include"
@@ -268,6 +273,11 @@ compile_finder() {
         < "$ROOT/patches/pearOS-apps/0059-finder-recents-empty-state.patch"
     patch --silent --forward --fuzz=0 -p2 -d "$src" \
         < "$ROOT/patches/pearOS-apps/0070-finder-reference-window-geometry.patch"
+    patch --silent --forward --fuzz=0 -p2 -d "$src" \
+        < "$ROOT/patches/pearOS-apps/0071-finder-sidebar-reference-alignment.patch"
+    git -C "$src/.." apply --3way \
+        "$ROOT/patches/pearOS-apps/0072-finder-viewtree-optional-probes.patch" \
+        "$ROOT/patches/pearOS-apps/0073-finder-delimited-icons-and-tracing.patch"
     cp "$src/main.m" "$patched_main"
     patch --silent --forward -p1 -d "$OBJ/finder" \
         < "$ROOT/patches/pearOS-apps/0010-finder-log-desktop-ready.patch"
@@ -331,6 +341,8 @@ compile_finder() {
 
 compile_terminal() {
     local src=$APP_SRC/terminal/src
+    local patched_profiles=$OBJ/terminal/Profiles.inc
+    local patched_profile_source=$OBJ/terminal/TermProfile.m
     local patched_main=$OBJ/terminal/main.m
     local patched_view=$OBJ/terminal/TermView.m
     local patched_pty=$OBJ/terminal/pty.c
@@ -340,9 +352,14 @@ compile_terminal() {
     )
     local -a objects=()
     local name
-    cp "$src/main.m" "$patched_main"
+    mkdir -p "$OBJ/terminal"
+    cp "$src/Profiles.inc" "$patched_profiles"
+    cp "$src/TermProfile.m" "$patched_profile_source"
     local patch_target
     patch_target=$(realpath --relative-to="$ROOT" "$OBJ/terminal")
+    git apply --no-index --unsafe-paths --directory="$patch_target" \
+        "$ROOT/patches/pearOS-apps/0068-terminal-clear-dark-default-72x24.patch"
+    cp "$src/main.m" "$patched_main"
     git apply --no-index --unsafe-paths --directory="$patch_target" \
         "$ROOT/patches/pearOS-apps/0011-terminal-log-window-ready.patch"
     cp "$src/TermView.m" "$patched_view"
@@ -373,6 +390,8 @@ compile_terminal() {
             source=$patched_main
         elif [ "$name" = TermView.m ]; then
             source=$patched_view
+        elif [ "$name" = TermProfile.m ]; then
+            source=$patched_profile_source
         fi
         echo "==> Terminal $name"
         "$CC" "${BASE_FLAGS[@]}" -fno-objc-arc \
@@ -401,11 +420,27 @@ compile_topbar() {
     cp "$APP_SRC/topbar/TopBar.m" "$OBJ/topbar/"
     patch --silent --forward --fuzz=0 -p1 -d "$OBJ/topbar" \
         < "$ROOT/patches/pearOS-apps/0031-topbar-darwin-status.patch"
+    # Apply the Applications host overlay to a private, indexed source tree.
+    local topbar_tree
+    topbar_tree="$worktree/topbar-port"
+    mkdir -p "$topbar_tree/topbar"
+    cp "$OBJ/topbar/TopBar.m" "$APP_SRC/topbar/Applications.m" "$topbar_tree/topbar/"
+    git -C "$topbar_tree" init -q
+    git -C "$topbar_tree" add topbar/TopBar.m topbar/Applications.m
+    git -C "$topbar_tree" apply --3way "$ROOT/patches/pearOS-apps/0079-spotlight-applications-panel.patch"
+    git -C "$topbar_tree" apply --3way "$ROOT/patches/pearOS-apps/0082-applications-icon-size.patch"
     echo "==> TopBar status clock"
     "$CC" "${BASE_FLAGS[@]}" -fobjc-arc -DPEAROS_CLOCK_ONLY=1 \
         -include "$ROOT/src/display/compat/pearos-appkit-public.h" \
-        -c "$OBJ/topbar/TopBar.m" -o "$OBJ/topbar/TopBar.o" >>"$LOG" 2>&1 || {
+        -c "$topbar_tree/topbar/TopBar.m" -o "$OBJ/topbar/TopBar.o" >>"$LOG" 2>&1 || {
             echo "build-desktop-apps.sh: TopBar failed compiling; see $LOG" >&2
+            return 1
+        }
+    "$CC" -I"${PD_APPKIT:?PureDarwin AppKit headers are required}/usr/include" "${BASE_FLAGS[@]}" -fobjc-arc \
+        -I"$ROOT/third_party/PureDarwin/src/Frameworks" \
+        -include CoreText/CoreText.h \
+        -c "$topbar_tree/topbar/Applications.m" -o "$OBJ/topbar/Applications.o" >>"$LOG" 2>&1 || {
+            echo "build-desktop-apps.sh: Applications failed compiling; see $LOG" >&2
             return 1
         }
     "$LD" "${LINK_FLAGS[@]}" "$OBJ/topbar/TopBar.o" \

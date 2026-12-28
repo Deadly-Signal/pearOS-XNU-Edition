@@ -1,0 +1,233 @@
+diff --git a/spotlight-cocoa/build-bsd.sh b/spotlight-cocoa/build-bsd.sh
+index 0220ec09cb07a9acc214f05f861fcfb24997a179..361b6fc396e57e62804a8051dcb2b52ff6299bc4 100644
+--- a/spotlight-cocoa/build-bsd.sh
++++ b/spotlight-cocoa/build-bsd.sh
+@@ -9,9 +9,14 @@ mkdir -p "$OUT/o" "$OUT/fw"
+ [ -d "$OUT/ravyn" ] || { cp -R "$W/sdk/ravyn" "$OUT/ravyn"; grep -rl "typedef float CGFloat;" "$OUT/ravyn" | while read f; do sed -i.bak "s/typedef float CGFloat;/typedef double CGFloat;/" "$f"; rm -f "$f.bak"; done; }
+ # NSComparisonResult is an NSInteger enum on the Mac: a comparator block compiled against the int enum returns -1 as 0x00000000ffffffff and sortUsingComparator: runs backwards (dyld 078ce9d, docs/development/SCROLL-VIEWS.md)
+ sed -i.bak "s/typedef enum NSComparisonResult {/typedef enum NSComparisonResult : long {/" "$OUT/ravyn/Foundation/NSObject.h"; rm -f "$OUT/ravyn/Foundation/NSObject.h.bak"
+-T="--target=x86_64-apple-macosx14.0 -DXNU_PLATFORM_MacOSX -nostdinc -isystem $RES -isystem $I"
++VERSION=${PEAROS_DARWIN_MIN_VERSION:-26.5}
++T="--target=x86_64-apple-macosx$VERSION -DXNU_PLATFORM_MacOSX -nostdinc -isystem $RES -isystem $I"
+ clang $T -x objective-c -fobjc-runtime=macosx-14.0 -fobjc-arc -Wno-everything -Werror=implicit-function-declaration -Werror=int-conversion -O1 -isystem "$OUT/ravyn" -isystem "$W/sdk/stubs" -isystem "$P/SDK/include" -I"$P/QuartzCore/include" -I"$CC/compat" -include "$CC/compat/CCCompat.h" -I"$CC" -c "$H/main.m" -o "$OUT/o/main.o"
+-FW=""; for n in Foundation CoreFoundation CoreGraphics ApplicationServices; do V=A; [ $n = Foundation ] && V=C; mkdir -p "$OUT/fw/$n.framework"; printf -- "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos ]\ninstall-name:    '/System/Library/Frameworks/$n.framework/Versions/$V/$n'\ncurrent-version: 1\nexports:\n  - targets:         [ x86_64-macos ]\n    symbols:         []\n...\n" > "$OUT/fw/$n.framework/$n.tbd"; FW="$FW -framework $n"; done
+-$LD -arch x86_64 -platform_version macos 14.0 14.0 -undefined dynamic_lookup -F"$OUT/fw" -L"$P/darwinator/tests/macho-toolchain" -L"$P/darwinator/tests/macho-toolchain/objc" -lSystem -lobjc $FW -o "$OUT/Spotlight" "$OUT/o/main.o"
++FW=""; for n in Foundation CoreFoundation CoreGraphics ApplicationServices AppKit; do V=A; [ $n = Foundation ] && V=C; mkdir -p "$OUT/fw/$n.framework"; printf -- "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos ]\ninstall-name:    '/System/Library/Frameworks/$n.framework/Versions/$V/$n'\ncurrent-version: 1\nexports:\n  - targets:         [ x86_64-macos ]\n    symbols:         []\n...\n" > "$OUT/fw/$n.framework/$n.tbd"; FW="$FW -framework $n"; done
++# The desktop build compiles the shared upstream Applications panel against
++# the same AppKit runtime used here; Spotlight owns that view and its lifetime.
++APPS_OBJECT="${WINDOWSERVER_OUT:?}/.obj/desktop-apps/topbar/Applications.o"
++[ -f "$APPS_OBJECT" ] || { echo "Spotlight: build desktop Applications object first" >&2; exit 1; }
++$LD -arch x86_64 -platform_version macos "$VERSION" "$VERSION" -undefined dynamic_lookup -F"$OUT/fw" -L"$P/darwinator/tests/macho-toolchain" -L"$P/darwinator/tests/macho-toolchain/objc" -lSystem -lobjc $FW -o "$OUT/Spotlight" "$OUT/o/main.o" "$APPS_OBJECT"
+ mkdir -p "$OUT/Spotlight.app/Contents/MacOS"; cp "$OUT/Spotlight" "$OUT/Spotlight.app/Contents/MacOS/Spotlight"; cp "$H/Info.plist" "$OUT/Spotlight.app/Contents/Info.plist"
+ file "$OUT/Spotlight" | cut -c1-120
+diff --git a/spotlight-cocoa/main.m b/spotlight-cocoa/main.m
+index c9e4e8bb8067c0db7638a3be1b23339d72aacf57..04672f57a64c220cd3d0616e95152fe558b454a2 100644
+--- a/spotlight-cocoa/main.m
++++ b/spotlight-cocoa/main.m
+@@ -12,12 +12,16 @@
+ #import <objc/message.h>
+ #import <ApplicationServices/ApplicationServices.h>
+ #include <dlfcn.h>
++#include <notify.h>
++
++extern void ApplicationsStart(void);
+ 
+ /* what the header tree of the FreeBSD build lacks (Apple's values) */
+ #ifndef NSDiacriticInsensitiveSearch
+ #define NSDiacriticInsensitiveSearch 128
+ #endif
+ extern uint64_t CGEventGetFlags(CGEventRef event);	/* CGEventFlags */
++extern CFRunLoopSourceRef CGEventTapCreateRunLoopSource(CFAllocatorRef, CFMachPortRef, CFIndex);
+ #define SP_FLAG_COMMAND 0x00100000ULL	/* kCGEventFlagMaskCommand */
+ #define SP_FLAG_CONTROL 0x00040000ULL	/* kCGEventFlagMaskControl */
+ #define SP_FLAG_OPTION  0x00080000ULL	/* kCGEventFlagMaskAlternate */
+@@ -26,7 +30,14 @@ extern uint64_t CGEventGetFlags(CGEventRef event);	/* CGEventFlags */
+ #define CLS(n) NSClassFromString(@n)
+ #define SEL_(n) sel_registerName(n)
+ 
+-enum { W = 640, CAP = 56, PANEL = 467, PITCH = 57, NROWS = 7, PAD = 11, SM = 32 /* margin around the glass for its own shadow */ };
++enum { NROWS = 7, PAD = 11, SM = 32 /* margin around the glass for its own shadow */ };
++static int W, CAP, PANEL, PITCH, resultsWidth, resultsHeader;
++static void sizeHeader(BOOL expanded)
++{
++	/* Compact only the idle capsule; retain the measured results layout. */
++	W = expanded ? resultsWidth : round(resultsWidth * 8.0 / 9);
++	CAP = expanded ? resultsHeader : 2 * round(resultsHeader * 0.44);
++}
+ static id gWin, gGlass, gField, gList, gApp, gText, gPanel;
+ static CGFloat gScreenW = 1280, gScreenH = 800;
+ static NSMutableArray<NSDictionary *> *gResults;	/* { name, path, kind (app/file), sub } */
+@@ -46,8 +57,15 @@ static void loadApps(void)
+ 	NSMutableArray *a = [NSMutableArray array];
+ 	NSMutableSet *seen = [NSMutableSet set];
+ 	NSArray *roots = @[ @"/System/Applications", @"/System/Applications/Utilities", @"/Applications", @"/Applications/Utilities", [NSHomeDirectory() stringByAppendingPathComponent: @"Applications"], @"/System/Library/CoreServices/Applications" ];
+-	for (NSString *r in roots) for (NSString *n in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: r error: NULL]) {
+-		if (![n.pathExtension isEqualToString: @"app"]) continue;
++	for (NSString *r in roots) {
++		NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtPath: r];
++		NSString *n;
++		/* Applications can be installed below vendor directories. Do not
++		 * descend into bundles, or index nested helper applications. */
++		while ((n = [enumerator nextObject])) {
++		if ([n.lastPathComponent hasPrefix: @"."]) { [enumerator skipDescendants]; continue; }
++		if (![n.pathExtension.lowercaseString isEqualToString: @"app"]) continue;
++		[enumerator skipDescendants];
+ 		NSString *p = [r stringByAppendingPathComponent: n];
+ 		NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile: [p stringByAppendingPathComponent: @"Contents/Info.plist"]];
+ 		NSString *bid = info[@"CFBundleIdentifier"] ?: p;
+@@ -55,8 +73,10 @@ static void loadApps(void)
+ 		[seen addObject: bid];
+ 		NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: n.stringByDeletingPathExtension;
+ 		[a addObject: @{ @"name": name, @"path": p, @"kind": @"app", @"sub": @"" }];
++		}
+ 	}
+ 	gApps = a;
++	NSLog(@"Spotlight: indexed %lu applications", (unsigned long)a.count);
+ }
+ 
+ static void search(NSString *q)
+@@ -126,7 +146,7 @@ static void textDraw(id self, SEL _cmd, CGRect dirty)
+ {
+ 	(void)self; (void)_cmd; (void)dirty;
+ 	NSString *t = MSG(id, id, SEL)(gField, SEL_("stringValue"));
+-	id f = font(26, NO);
++	id f = font(gResults.count ? 26 : 22, NO);
+ 	if (!t.length) MSG(void, id, SEL, CGPoint, id)(@"Spotlight Search", SEL_("drawAtPoint:withAttributes:"), CGPointMake(2, 1), @{ @"NSFont": f, @"NSColor": ink(gDark ? 0.78 : 0.55) });
+ 	else MSG(void, id, SEL, CGPoint, id)(t, SEL_("drawAtPoint:withAttributes:"), CGPointMake(2, 1), @{ @"NSFont": f, @"NSColor": ink(0.95) });
+ 	CGSize sz = t.length ? MSG(CGSize, id, SEL, id)(t, SEL_("sizeWithAttributes:"), @{ @"NSFont": f }) : CGSizeZero;
+@@ -183,21 +203,35 @@ static BOOL yes(id self, SEL _cmd) { (void)self; (void)_cmd; return YES; }
+ static void show(BOOL on);
+ static void layoutForResults(void)
+ {
++	static int lastExpanded = -1;
+ 	BOOL any = gResults.count > 0;
++	/* Editing an existing result set changes content, not window geometry.
++	 * Avoid repeated surface creation and synchronous redraws per keystroke. */
++	if (lastExpanded == (int)any) {
++		MSG(void, id, SEL, BOOL)(gText, SEL_("setNeedsDisplay:"), YES);
++		MSG(void, id, SEL, BOOL)(gList, SEL_("setNeedsDisplay:"), YES);
++		return;
++	}
++	lastExpanded = (int)any;
++	sizeHeader(any);
+ 	CGRect f = frameFor(any);
+-	MSG(void, id, SEL, CGRect, BOOL)(gWin, SEL_("setFrame:display:"), f, YES);
+ 	MSG(void, id, SEL, CGRect)(gPanel, SEL_("setFrame:"), CGRectMake(SM, SM, W, f.size.height - 2 * SM));
+ 	MSG(void, id, SEL, CGRect)(gGlass, SEL_("setFrame:"), CGRectMake(0, 0, W, f.size.height - 2 * SM));
+ 	gPanelH = f.size.height - 2 * SM;
+ 	if (gRim) MSG(void, id, SEL, CGRect)(gRim, SEL_("setFrame:"), CGRectMake(SM - 1, SM - 1, W + 2, f.size.height - 2 * SM + 2));
+ 	if (gShadow) { MSG(void, id, SEL, CGRect)(gShadow, SEL_("setFrame:"), CGRectMake(0, 0, f.size.width, f.size.height)); MSG(void, id, SEL, BOOL)(gShadow, SEL_("setNeedsDisplay:"), YES); }
+ 	MSG(void, id, SEL, CGFloat)(gGlass, SEL_("setCornerRadius:"), any ? 26 : CAP / 2.0);
+-	MSG(void, id, SEL, CGRect)(gField, SEL_("setFrame:"), CGRectMake(60, 14, W - 80, 28));	/* the root is flipped: from the top */
+-	MSG(void, id, SEL, CGRect)(gText, SEL_("setFrame:"), CGRectMake(58, 12, W - 76, 32));
++	int left = any ? 60 : 50, textHeight = any ? 32 : 28;
++	MSG(void, id, SEL, CGRect)(gIV, SEL_("setFrame:"), CGRectMake(any ? 20 : 14, (CAP - 26) / 2, 26, 26));
++	MSG(void, id, SEL, id)(gField, SEL_("setFont:"), font(any ? 26 : 22, NO));
++	MSG(void, id, SEL, CGRect)(gField, SEL_("setFrame:"), CGRectMake(left, (CAP - 28) / 2, W - left - 20, 28));
++	MSG(void, id, SEL, CGRect)(gText, SEL_("setFrame:"), CGRectMake(left - 2, (CAP - textHeight) / 2, W - left - 16, textHeight));
+ 	MSG(void, id, SEL, BOOL)(gText, SEL_("setNeedsDisplay:"), YES);
+ 	MSG(void, id, SEL, CGRect)(gList, SEL_("setFrame:"), CGRectMake(0, CAP, W, f.size.height - 2 * SM - CAP));
+ 	MSG(void, id, SEL, BOOL)(gList, SEL_("setHidden:"), !any);
+ 	MSG(void, id, SEL, BOOL)(gList, SEL_("setNeedsDisplay:"), YES);
++	/* Publish the new backing only after the complete hierarchy is laid out. */
++	MSG(void, id, SEL, CGRect, BOOL)(gWin, SEL_("setFrame:display:"), f, YES);
+ }
+ 
+ /* the field's delegate: text changes and the keys that move or open */
+@@ -290,12 +324,13 @@ static CGEventRef onKey(CGEventTapProxy p, CGEventType t, CGEventRef e, void *re
+ 	if (getenv("SPOTLIGHT_TRACE")) { id kw = MSG(id, id, SEL)(gApp, SEL_("keyWindow")); id fr = MSG(id, id, SEL)(gWin, SEL_("firstResponder")); fprintf(stderr, "Spotlight:   active %d, key window %s (ours %d), first responder %s\n", (int)MSG(BOOL, id, SEL)(gApp, SEL_("isActive")), kw ? object_getClassName(kw) : "nil", kw == gWin, fr ? object_getClassName(fr) : "nil"); }
+ 	if (t == kCGEventKeyDown && CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == 49 && (CGEventGetFlags(e) & SP_FLAG_COMMAND) && !(CGEventGetFlags(e) & (SP_FLAG_CONTROL | SP_FLAG_OPTION)))
+ 		show(!shown());	/* the tap's source is on the main run loop: at once (the main queue was drained only at the next event on pearOS: Spotlight opened late or not at all) */
++	if (t == kCGEventKeyDown && CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == 18 && shown() && (CGEventGetFlags(e) & SP_FLAG_COMMAND) && !(CGEventGetFlags(e) & (SP_FLAG_CONTROL | SP_FLAG_OPTION))) {
++		show(NO);
++		if (notify_post("com.apple.launchpad.toggle") != NOTIFY_STATUS_OK) fprintf(stderr, "Spotlight: failed to open Applications\n");
++	}
+ 	return e;
+ }
+ 
+-extern void *os_log_set_hook(uint8_t level, void (^hook)(uint8_t type, void *msg));
+-extern char *os_log_copy_message_string(void *msg);
+-
+ extern int backtrace(void **, int); extern void backtrace_symbols_fd(void *const *, int, int);
+ static pthread_t gMainThread;
+ static void dumpstack(int sig) { if (!pthread_equal(pthread_self(), gMainThread)) { pthread_kill(gMainThread, sig); return; } void *f[64]; int n = backtrace(f, 64); fprintf(stderr, "Spotlight: main thread (run loop mode %s):\n", [(__bridge_transfer NSString *)CFRunLoopCopyCurrentMode(CFRunLoopGetMain()) UTF8String] ?: "none"); backtrace_symbols_fd(f, n, 2); }	/* SPOTLIGHT_TRACE: kill -USR1 shows where the main thread is */
+@@ -304,12 +339,26 @@ static void crashed(int sig) { void *f[64]; int n = backtrace(f, 64); fprintf(st
+ int main(void)
+ {
+ 	@autoreleasepool {
+-		if (getenv("SPOTLIGHT_OSLOG")) os_log_set_hook(2, ^(uint8_t t, void *m) { char *x = os_log_copy_message_string(m); if (x) { fprintf(stderr, "oslog[%u]: %s\n", t, x); free(x); } });	/* pearOS has no logd */
++		if (getenv("SPOTLIGHT_OSLOG")) {
++			/* Debug hooks are optional and are not exported by every libSystem. */
++			void *(*setHook)(uint8_t, void (^)(uint8_t, void *)) = dlsym(RTLD_DEFAULT, "os_log_set_hook");
++			char *(*copyMessage)(void *) = dlsym(RTLD_DEFAULT, "os_log_copy_message_string");
++			if (setHook && copyMessage) setHook(2, ^(uint8_t t, void *m) { char *x = copyMessage(m); if (x) { fprintf(stderr, "oslog[%u]: %s\n", t, x); free(x); } });
++			else fprintf(stderr, "Spotlight: optional os_log hooks unavailable\n");
++		}
+ 		if (!CLS("NSApplication")) dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY | RTLD_GLOBAL);
+ 		if (!CLS("NSApplication") || !CLS("NSGlassEffectView")) { fprintf(stderr, "Spotlight: AppKit of macOS 26 is needed\n"); return 1; }
+ 		gApp = MSG(id, Class, SEL)(CLS("NSApplication"), SEL_("sharedApplication"));
+ 		MSG(BOOL, id, SEL, long)(gApp, SEL_("setActivationPolicy:"), 1 /* accessory */);
+ 		CGRect sb = CGDisplayBounds(CGMainDisplayID()); if (sb.size.width > 0) { gScreenW = sb.size.width; gScreenH = sb.size.height; }
++		/* Fit the 1280x800 reference on shorter displays, keeping a readable row height. */
++		CGFloat scale = MIN(1.0, MAX(0.8, gScreenH / 800.0));
++		resultsWidth = round(MIN(640 * scale, gScreenW - 2 * SM));
++		resultsHeader = round(56 * scale);
++		sizeHeader(NO);
++		gPanelH = CAP;
++		PANEL = round(467 * scale);
++		PITCH = (PANEL - resultsHeader - 12) / NROWS;
+ 		gMainThread = pthread_self();
+ 		if (getenv("SPOTLIGHT_TRACE")) { signal(SIGUSR1, dumpstack); signal(SIGBUS, crashed); signal(SIGSEGV, crashed); signal(SIGILL, crashed); }
+ 		loadApps();
+@@ -365,11 +414,11 @@ int main(void)
+ 		MSG(void, id, SEL, id)(root, SEL_("addSubview:"), gGlass);
+ 		/* the magnifier: the SF Symbol of the search field */
+ 		id mag = MSG(id, Class, SEL, id, id)(CLS("NSImage"), SEL_("imageWithSystemSymbolName:accessibilityDescription:"), @"magnifyingglass", nil);
+-		id iv = MSG(id, id, SEL, CGRect)([CLS("NSImageView") alloc], SEL_("initWithFrame:"), CGRectMake(20, 15, 26, 26));
++		id iv = MSG(id, id, SEL, CGRect)([CLS("NSImageView") alloc], SEL_("initWithFrame:"), CGRectMake(20, (CAP - 26) / 2, 26, 26));
+ 		if (mag) { MSG(void, id, SEL, id)(iv, SEL_("setImage:"), mag); MSG(void, id, SEL, id)(iv, SEL_("setSymbolConfiguration:"), MSG(id, Class, SEL, CGFloat, CGFloat)(CLS("NSImageSymbolConfiguration"), SEL_("configurationWithPointSize:weight:"), 19, 0)); }
+ 		gIV = iv; MSG(void, id, SEL, id)(iv, SEL_("setContentTintColor:"), ink(0.65));
+ 		MSG(void, id, SEL, id)(root, SEL_("addSubview:"), iv);
+-		gField = MSG(id, id, SEL, CGRect)([CLS("NSTextField") alloc], SEL_("initWithFrame:"), CGRectMake(60, 14, W - 80, 28));
++		gField = MSG(id, id, SEL, CGRect)([CLS("NSTextField") alloc], SEL_("initWithFrame:"), CGRectMake(60, (CAP - 28) / 2, W - 80, 28));
+ 		MSG(void, id, SEL, BOOL)(gField, SEL_("setBordered:"), NO);
+ 		MSG(void, id, SEL, BOOL)(gField, SEL_("setDrawsBackground:"), NO);
+ 		MSG(void, id, SEL, long)(gField, SEL_("setFocusRingType:"), 1 /* none */);
+@@ -377,13 +426,21 @@ int main(void)
+ 		MSG(void, id, SEL, id)(gField, SEL_("setTextColor:"), MSG(id, Class, SEL)(CLS("NSColor"), SEL_("clearColor")));	/* drawn by SPText */
+ 		MSG(void, id, SEL, id)(gField, SEL_("setDelegate:"), del);
+ 		MSG(void, id, SEL, id)(root, SEL_("addSubview:"), gField);
+-		gText = MSG(id, id, SEL, CGRect)([TV alloc], SEL_("initWithFrame:"), CGRectMake(58, 12, W - 76, 32));
++		gText = MSG(id, id, SEL, CGRect)([TV alloc], SEL_("initWithFrame:"), CGRectMake(58, (CAP - 32) / 2, W - 76, 32));
+ 		MSG(void, id, SEL, id)(root, SEL_("addSubview:"), gText);
+ 		gList = MSG(id, id, SEL, CGRect)([LV alloc], SEL_("initWithFrame:"), CGRectZero);
+ 		MSG(void, id, SEL, id)(root, SEL_("addSubview:"), gList);
+ 		gRim = MSG(id, id, SEL, CGRect)([RM alloc], SEL_("initWithFrame:"), CGRectMake(SM - 1, SM - 1, W + 2, CAP + 2));
+ 		MSG(void, id, SEL, id)(outer, SEL_("addSubview:"), gRim);
+ 		[[NSNotificationCenter defaultCenter] addObserver: del selector: SEL_("resigned:") name: @"NSWindowDidResignKeyNotification" object: gWin];
++		/* Applications is another view of Spotlight, not part of the menu bar. */
++		ApplicationsStart();
++		static int showToken;
++		uint32_t showStatus = notify_register_dispatch("org.pearos.spotlight.show", &showToken, dispatch_get_main_queue(), ^(int token) {
++			(void)token;
++			show(YES);
++		});
++		if (showStatus != NOTIFY_STATUS_OK) fprintf(stderr, "Spotlight: show notification registration failed: %u\n", showStatus);
+ 
+ 		/* the magnifier of the menu bar is Spotlight's own status item on macOS 26 (Spotlight.app: an NSStatusItem, hosted by ControlCenter like every application's): a click shows or hides the window */
+ 		if (getenv("SPOTLIGHT_ITEM")) {	/* off by default: hosting another process's item still blocks this program at its start (and ControlCenter on the lab VM), 2026-11-29 */
+@@ -396,8 +453,12 @@ int main(void)
+ 			objc_setAssociatedObject(del, "item", item, OBJC_ASSOCIATION_RETAIN);
+ 		}
+ 		CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, CGEventMaskBit(kCGEventKeyDown), onKey, NULL);
+-		if (tap) CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(NULL, tap, 0), kCFRunLoopCommonModes);
+-		else fprintf(stderr, "Spotlight: no event tap: Command-Space does not reach this program\n");
++		if (tap) {
++			/* The pearOS tap is socket-backed, not a CFMachPort source. */
++			CFRunLoopSourceRef source = CGEventTapCreateRunLoopSource(NULL, tap, 0);
++			if (source) { CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes); CFRelease(source); CGEventTapEnable(tap, true); }
++			else fprintf(stderr, "Spotlight: event tap has no run-loop source\n");
++		} else fprintf(stderr, "Spotlight: no event tap: Command-Space does not reach this program\n");
+ 		if (getenv("SPOTLIGHT_TOGGLE_TEST")) [NSTimer scheduledTimerWithTimeInterval: atof(getenv("SPOTLIGHT_TOGGLE_TEST")) repeats: YES block: ^(NSTimer *t) { (void)t; show(!shown()); }];	/* debug: show and hide in turn */
+ 		if (getenv("SPOTLIGHT_SHOW")) dispatch_async(dispatch_get_main_queue(), ^{ show(YES); if (getenv("SPOTLIGHT_TYPE")) { MSG(void, id, SEL, id)(gField, SEL_("setStringValue:"), @(getenv("SPOTLIGHT_TYPE"))); textChanged(nil, NULL, nil); } });
+ 		MSG(void, id, SEL)(gApp, SEL_("run"));

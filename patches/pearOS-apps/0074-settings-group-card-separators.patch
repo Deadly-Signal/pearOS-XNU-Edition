@@ -1,0 +1,17 @@
+diff --git a/settings-cocoa/SSUI.m b/settings-cocoa/SSUI.m
+index 7e5301e742737aad7b15627f15e41a12df998251..369e5e35ea3809aa9b880de0405915348d20d9b0 100644
+--- a/settings-cocoa/SSUI.m
++++ b/settings-cocoa/SSUI.m
+@@ -95,10 +95,10 @@ NSSwitch *SSSwitch(BOOL on, id target, SEL action)
+ }
+ - (void)updateLayer { self.layer.backgroundColor = [[NSColor.labelColor colorWithAlphaComponent: 0.05] CGColor]; }
+ - (BOOL)wantsUpdateLayer { return YES; }
++/* The reference cards carry no separator rules between rows; the soft
++ * gray card background alone groups them. */
+ - (void)drawRect:(NSRect)d
+ {
+-	[[NSColor.separatorColor colorWithAlphaComponent: 0.6] setFill]; CGFloat y = 0;
+-	for (NSUInteger i = 0; i + 1 < items.count; i++) { y += NSHeight(items[i].frame); NSRectFill(NSMakeRect(10, y, NSWidth(self.bounds) - 20, 1)); y += 1; }
+ }
+ @end
+ 

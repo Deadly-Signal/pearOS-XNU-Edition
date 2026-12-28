@@ -1,0 +1,53 @@
+diff --git a/LaunchServices.c b/LaunchServices.c
+index 0f43bca55392bbaf4d2867e30091024d6f3d0919..73d98ff62fa8dca4e57a0846918bfc8ee0cf5d84 100644
+--- a/LaunchServices.c
++++ b/LaunchServices.c
+@@ -204,7 +204,7 @@ static void registerApplication(CFStringRef path)
+     CFRelease(appURL);
+ }
+ 
+-static void scanFolder(const char *folder, int depth)
++static void scanFolder(const char *folder)
+ {
+     CFStringRef folderPath = CFStringCreateWithCString(kCFAllocatorDefault, folder,
+                                                         kCFStringEncodingUTF8);
+@@ -233,13 +233,17 @@ static void scanFolder(const char *folder, int depth)
+         size_t length = strlen(name);
+ 
+         char full[PATH_MAX];
+-        snprintf(full, sizeof(full), "%s/%s", folder, name);
++        int written = snprintf(full, sizeof(full), "%s/%s", folder, name);
++        if (written < 0 || (size_t)written >= sizeof(full)) {
++            continue;
++        }
+ 
+-        // apps sort into plain folders such as Utilities, one level down
++        /* Discover bundles inside organizational folders without following
++         * directory symlinks back into an already scanned tree. */
+         if (length < 5 || strcmp(name + length - 4, ".app") != 0) {
+             struct stat st;
+-            if (depth > 0 && name[0] != '.' && stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+-                scanFolder(full, depth - 1);
++            if (name[0] != '.' && lstat(full, &st) == 0 && S_ISDIR(st.st_mode))
++                scanFolder(full);
+             continue;
+         }
+ 
+@@ -273,7 +277,7 @@ static void buildRegistryIfNeeded(void)
+         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+ 
+     for (int i = 0; kApplicationFolders[i] != NULL; i++) {
+-        scanFolder(kApplicationFolders[i], 1);
++        scanFolder(kApplicationFolders[i]);
+     }
+ 
+     /* ~/Applications last, so a user copy does not silently shadow the system. */
+@@ -281,7 +285,7 @@ static void buildRegistryIfNeeded(void)
+     if (home != NULL) {
+         char path[PATH_MAX];
+         snprintf(path, sizeof(path), "%s/Applications", home);
+-        scanFolder(path, 1);
++        scanFolder(path);
+     }
+ }
+ 

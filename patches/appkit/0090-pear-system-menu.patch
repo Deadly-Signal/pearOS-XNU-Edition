@@ -1,0 +1,155 @@
+diff --git a/decompiled/src/OpenMenuBar.m b/decompiled/src/OpenMenuBar.m
+index 6612ee910a6f48eef47e4b0bffe75b814fc7cb09..6581058895f76c8da6d98681b356a98257dbbf3e 100644
+--- a/decompiled/src/OpenMenuBar.m
++++ b/decompiled/src/OpenMenuBar.m
+@@ -122,7 +122,7 @@ static NSInteger sOpenPopupWindows;
+ enum { OpenPopupSwitchCode = -2000 };
+ /* Set by a bar click while a popup is active: which title cell was clicked and
+  * whether the click was on the already open title (toggle it closed). */
+-static NSInteger sSwitchCell;
++static NSInteger sSwitchCell = -1;
+ static BOOL sToggleRequested;
+ 
+ static NSString *PopupTitle(NSMenu *m)
+@@ -264,8 +264,8 @@ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+         if (sActivePopupWindow == root.window) { sActivePopupWindow = nil; sActivePopupTitle = nil; }
+         sOpenPopupWindows = sOpenPopupWindows > 0 ? sOpenPopupWindows - 1 : 0;
+     }
+-    BOOL switched = (r == OpenPopupSwitchCode) || sToggleRequested || sSwitchCell > 0;
+-    const char *reason = switched ? (sToggleRequested ? "toggle" : (sSwitchCell > 0 ? "switch" : "close"))
++    BOOL switched = (r == OpenPopupSwitchCode) || sToggleRequested || sSwitchCell >= 0;
++    const char *reason = switched ? (sToggleRequested ? "toggle" : (sSwitchCell >= 0 ? "switch" : "close"))
+                                   : (r < 1000 ? "dismiss" : "select");
+     fprintf(stderr, "open: menu popup close title=%s windows=%ld reason=%s\n",
+         [title UTF8String] ?: "", (long)sOpenPopupWindows, reason);
+@@ -281,12 +281,68 @@ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+ static NSMenu *sMenu; static NSMutableArray *sRects; static NSWindow *sBarWin; static NSInteger sHot = -1;
+ static NSString *sPopupRootTitle;
+ static NSString *TopTitle(NSMenuItem *it) { NSString *t = [it title]; if (![t length] && [it submenu]) t = [[it submenu] title]; return t ?: @""; }
++
++/* Share the BSD system menu's application and TopBar actions. Launch through
++ * the installed open client so bundle locations are resolved by LaunchServices. */
++@interface OpenSystemMenu : NSObject
++- (NSMenu *)menu;
++@end
++@implementation OpenSystemMenu
++- (void)openApplication:(NSMenuItem *)item
++{
++    NSTask *task = [NSTask new];
++    [task setLaunchPath:@"/usr/bin/open"];
++    [task setArguments:@[@"-b", [item representedObject]]];
++    @try { [task launch]; }
++    @catch (NSException *exception) {
++        NSLog(@"System menu: could not launch %@: %@", [item representedObject], exception);
++        NSBeep();
++    }
++}
++- (void)showForceQuit:(id)sender
++{
++    [[NSDistributedNotificationCenter defaultCenter]
++        postNotificationName:@"com.wsbsd.forcequit.show" object:nil];
++}
++- (NSMenu *)menu
++{
++    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"pearOS"];
++    NSArray *apps = @[
++        @[@"About This Mac", @"com.apple.AboutThisMacLauncher"],
++        @[@"System Settings…", @"com.apple.systempreferences"],
++        @[@"Pear Store…", @"com.apple.AppStore"],
++    ];
++    for (NSArray *app in apps) {
++        NSMenuItem *item = [menu addItemWithTitle:app[0]
++            action:@selector(openApplication:) keyEquivalent:@""];
++        [item setTarget:self];
++        [item setRepresentedObject:app[1]];
++    }
++    [menu addItem:[NSMenuItem separatorItem]];
++    [[menu addItemWithTitle:@"Force Quit…" action:@selector(showForceQuit:)
++        keyEquivalent:@""] setTarget:self];
++    return menu;
++}
++@end
++
++static NSMenu *MenuForCell(NSInteger cell, NSString **title)
++{
++    if (cell == 0) {
++        static OpenSystemMenu *systemMenu;
++        if (!systemMenu) systemMenu = [OpenSystemMenu new];
++        *title = @"pearOS";
++        return [systemMenu menu];
++    }
++    NSMenuItem *item = [sMenu itemArray][cell - 1];
++    *title = TopTitle(item);
++    return [item submenu];
++}
+ /* Close the currently open dropdown, if any.  The modal loop unwinds and
+  * PopupMenu's runModalForWindow: orders the window out. */
+ static void CloseActivePopup(void)
+ {
+     if (!sActivePopupWindow || !OpenModalIsWindow(sActivePopupWindow)) return;
+-    sToggleRequested = NO; sSwitchCell = 0;
++    sToggleRequested = NO; sSwitchCell = -1;
+     [NSApp stopModalWithCode:OpenPopupSwitchCode];
+ }
+ @interface OpenBarView : NSView @end
+@@ -310,8 +366,10 @@ static void CloseActivePopup(void)
+ {
+     CGFloat px = [e locationInWindow].x; NSInteger i = 0;
+     for (NSValue *v in sRects) { NSRange r = [v rangeValue]; if (px >= r.location && px < r.location + r.length) break; i++; }
+-    if (i == 0 || i >= (NSInteger)[sRects count]) { CloseActivePopup(); return; }		/* the logo cell: the system menu is the window server's (not here yet) */
+-    NSMenuItem *top = [sMenu itemArray][i - 1]; if (![top submenu]) { CloseActivePopup(); return; }
++    if (i >= (NSInteger)[sRects count]) { CloseActivePopup(); return; }
++    NSString *title = nil;
++    NSMenu *menu = MenuForCell(i, &title);
++    if (!menu) { CloseActivePopup(); return; }
+     NSRange r = [sRects[i] rangeValue];
+     if (sActivePopupWindow) {
+         /* Another title (or the same one) was clicked while this popup loops:
+@@ -320,35 +378,35 @@ static void CloseActivePopup(void)
+         BOOL fromBar = (sPopupRootTitle != nil);		/* a control pop-up is never toggled by a bar click */
+         NSString *root = sPopupRootTitle ?: sActivePopupTitle;
+         sSwitchCell = i;
+-        sToggleRequested = fromBar && [sPopupRootTitle isEqualToString:TopTitle(top)];
++        sToggleRequested = fromBar && sHot == i;
+         fprintf(stderr, "open: menu tracking switch from=%s to=%s%s\n",
+-            [root UTF8String] ?: "", [TopTitle(top) UTF8String] ?: "",
++            [root UTF8String] ?: "", [title UTF8String] ?: "",
+             sToggleRequested ? " toggle" : "");
+         [NSApp stopModalWithCode:OpenPopupSwitchCode];
+         return;
+     }
+-    sSwitchCell = 0; sToggleRequested = NO;
+-    sPopupRootTitle = [TopTitle(top) copy];
++    sSwitchCell = -1; sToggleRequested = NO;
++    sPopupRootTitle = [title copy];
+     sHot = i; OpenWindowDisplay(sBarWin);					/* the open title gets its highlight in the image */
+     NSMenuItem *chosen = nil;
+     for (;;) {
+-        chosen = PopupMenu([top submenu], r.location, [sBarWin _openFrame].origin.y - 1);
++        chosen = PopupMenu(menu, r.location, [sBarWin _openFrame].origin.y - 1);
+         if (sToggleRequested) {
+             /* The same title was clicked on the bar: its popup stays closed. */
+-            sToggleRequested = NO; sSwitchCell = 0;
++            sToggleRequested = NO; sSwitchCell = -1;
+             sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin);
+             return;
+         }
+-        if (sSwitchCell > 0) {
++        if (sSwitchCell >= 0) {
+             /* The popup loop was stopped by a click on another title.  Wait
+              * until the old window is ordered out, then open the replacement. */
+-            NSInteger next = sSwitchCell; sSwitchCell = 0;
+-            if (next < 1 || next >= (NSInteger)[sRects count]) { sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin); return; }
+-            top = [sMenu itemArray][next - 1];
+-            if (!top.submenu) { sHot = -1; sPopupRootTitle = nil; OpenWindowDisplay(sBarWin); return; }
++            NSInteger next = sSwitchCell; sSwitchCell = -1;
++            if (next >= (NSInteger)[sRects count]) break;
++            menu = MenuForCell(next, &title);
++            if (!menu) break;
+             /* Remember the new root title so a later click on that same title
+              * toggles its dropdown closed instead of "switching" again. */
+-            sPopupRootTitle = [TopTitle(top) copy];
++            sPopupRootTitle = [title copy];
+             sHot = next; r = [sRects[next] rangeValue]; OpenWindowDisplay(sBarWin);
+             continue;
+         }

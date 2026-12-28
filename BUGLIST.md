@@ -1,7 +1,877 @@
 ﻿# pearOS QEMU interaction bug list
 
+## Current desktop and Settings observations
+
+- **Shared repaint audit, two vCPUs, 1280×720:** On the ancestry build,
+  Finder → Desktop showed seven items, including blue folders, a CSV grid,
+  and a PNG whose generic page changed to a thumbnail. Settings → General
+  → About at (332,344) replaced the pane and showed the full CPU string
+  and 2 GB RAM. Name was empty and Version read `0.0.0`; the pane reads
+  `NSHost.currentHost.localizedName` and `NSProcessInfo.operatingSystemVersion`.
+  Check the underlying system metadata before changing the pane.
+- **Incomplete frames:** With Settings over Finder, opening Activity Monitor
+  exposed two rows and an empty toolbar before the remaining rows and
+  controls appeared. Eight wheel-down events at (704,403) reached 80/184
+  and the settled rows stayed below the fixed headings. AppKit reported
+  raster times of 2461–4775 ms and flush times of 1.73–7239 ms on later
+  refreshes. It paints directly into server-visible memory, including the
+  initial clear. A private bitmap and damage-only copy are staged. The
+  previous damage conversion also added 32 px to unified-toolbar windows
+  even though their content fills the backing. Retest both on the next ISO.
+  On the rebuilt private-bitmap ISO, Finder Recents and Desktop showed their
+  expected files and artwork, and Settings General → About showed the complete
+  processor value. Activity Monitor appeared with its toolbar and populated
+  table together; eight wheel events reached 80/160, and the settled rows
+  remained below the headings. No partially drawn frame was observed in
+  these captures, but this does not prove atomic publication. The scroll
+  repaint logged damage `0,0 960x540` and 3527 ms raster time; a later
+  full repaint took 2967 ms, so a performance improvement is not established.
+  PureDarwin Foundation reads `ProductVersion` from
+  `/System/Library/CoreServices/SystemVersion.plist`; its absence would
+  produce the observed `0.0.0`. Check the staged file and define the product
+  version deliberately rather than substituting a kernel or SDK version.
+  The guest confirmed that plist is absent. `hostname` returned an empty
+  line; PureDarwin `NSHost.currentHost` calls `gethostname` and then
+  `getaddrinfo`, so an unset or unresolvable hostname can leave Name empty.
+  Staging now writes a system version plist from the Meson project version
+  and supplies default hostname and loopback resolver files if absent.
+  An upstream launchd patch initializes the configured hostname before
+  starting jobs, without overriding one already supplied by the kernel.
+  These changes compile.
+  On the first metadata ISO, launchd logged `hostname initialized to pearos`,
+  the guest `hostname` command printed `pearos`, and About showed `0.0.1`.
+  About's Name was `localhost`, not `pearos`: the staged hosts entry listed
+  `localhost` as the canonical name and `pearos` as its alias. The default
+  entry now lists `pearos` first.
+  Replacing `/etc/hosts` in the running guest and restarting Settings made
+  About show Name `pearos` and Version `0.0.1`.
+  A subsequent clean ISO boot showed the same name and version in About
+  without modifying the guest.
+- **Settings navigation and pressed feedback:** In that boot, clicking
+  Appearance selected its sidebar row and opened the Appearance pane.
+  Clickable General rows immediately invoked their action on mouse-down,
+  without a visible pressed state. An upstream Settings-row patch adds a
+  subtle inset highlight while pressed and activates on release inside.
+  On the rebuilt ISO, holding About showed the highlight and releasing it
+  opened About; sidebar navigation also opened Appearance. Pressing About,
+  dragging outside the window, and releasing left the General pane open.
+- **Appearance controls:** On the same boot, Appearance's “Show scroll bars”
+  selected value extended into the popup chevrons. The shared popup painter
+  drew an unbounded title; truncation and a reserved indicator clip are staged.
+  All nine accent swatches also showed gray square interiors: they are
+  borderless, titleless buttons with circular layer backgrounds, but shared
+  button drawing painted a rectangular bezel over those layers. The backend
+  now skips that bezel for an empty borderless button. On the rebuilt ISO the
+  swatches appeared round and solid, and the truncated title cleared the
+  chevrons. Clicking Blue left the caption as “Multicolor” and showed no
+  selection ring; Appearance preference behavior is outside this pass.
+- **Apps launch after product-version metadata:** On the clean metadata ISO,
+  clicking Apps in the Dock did not open its window. Serial reported
+  `LaunchServices: the app needs version 14.0, this system is 0.0.1`, followed
+  by a 30-second Dock bounce with no application launch. The pearOS product
+  version is being compared against an app's macOS minimum version; separate
+  compatibility-version handling is needed without misreporting the product
+  version in Settings. PureDarwin `LaunchServices.c` reads `ProductVersion`
+  for this check, with `26.0` as its fallback when the plist is absent.
+  A staged PureDarwin patch reads a separate macOS compatibility target, with
+  ordinary Darwin `ProductVersion` as fallback; staging supplies the prior
+  `26.0` default independently of the pearOS release. On the rebuilt ISO,
+  clicking Apps reached its handler and opened the Applications panel.
+  Its 139 icons decoded by 20:28:29, but were not visible at 20:28; a later
+  capture at 20:31 showed them, after the 20:26:47 Dock click. A Back click
+  at about 20:30:12 reached its notification at 20:31:20 and opened Spotlight.
+  Typing `Notes` at about 20:33 initially displayed only `N`; by 20:35 all
+  five letters and the Notes application and desktop file results were visible
+  in the expanded blurred panel. Search and icon-publication latency remain open.
+- **Apps icon size:** The default 86-point icons were reported too large.
+  A panel patch reduces them to 64 points while retaining the existing
+  five-column layout. The requested slightly smaller window is 680×580
+  instead of 724×617. A rebuilt-ISO QEMU capture showed the smaller icons
+  and glass panel; serial confirmed the panel and image dimensions. This
+  size change did not resolve icon-publication latency.
+- **Shared glass first-frame latency:** With `OPEN_RENDER_STATS=1`, the clean
+  split-timing boot showed AppKit raster 0.5–1.1 s, bitmap copy 5–10 ms, and
+  WindowServer request stalls of 34.3 s and 35.8 s; later requests took 2–5 ms.
+  `WSD_FPSLOG=1` confirmed a single 34.9 s WindowServer frame followed by a
+  202 ms frame. `WS_GLASS_DEBUG=1` identified regular Liquid Glass mode 9 for
+  the panel. The shared `blur.c` called `g9a()` (snprintf/getenv) for every
+  pixel and evaluated four SDF gradients plus bilinear samples across the
+  whole glass interior. Host geometry benchmarks dropped from 722 ms to 98 ms
+  for the Apps panel and 84 ms to 26 ms for the Spotlight capsule with
+  byte-identical raw pixels after hoisting the constants, simplifying the
+  single-shape SDF, skipping cutoff shadows, and using the exact interior fast
+  path. On the rebuilt two-vCPU ISO, Apps displayed all 139 icons; the
+  largest observed instrumented WindowServer request was 2.74 s, and the
+  icon-loading completion was logged about 109 s after the Dock click.
+  Spotlight displayed the full `Notes` query and results; observed search
+  flush requests were 2–3 ms while expanded-panel rasterization reached
+  3.36 s. The user reported noticeably faster Spotlight input on TCG.
+  Apps startup and client rasterization remain performance issues.
+- **Spotlight single-line result alignment:** The first `Notes` result in the
+  expanded results capture appeared off-center vertically. A pending patch
+  centers single-line text using its measured height against the icon center;
+  a rebuilt two-vCPU ISO capture showed the Notes label centered alongside
+  its icon and selected row.
+- **Spotlight transient overlapping surfaces:** On the same fresh ISO, click
+  Apps in the Dock, click the panel's back/search control, then type `Notes`.
+  The intermediate capture `/tmp/opencode/bug-audit-2.ppm` showed two
+  overlapping rounded surfaces while only `N` had rendered; the settled
+  `/tmp/opencode/bug-audit-3.ppm` showed one surface and the complete query.
+  The rear surface extended farther right than the front one, so the two
+  visible outlines were not coincident. The user noticed the transient
+  duplicate and the positional difference. Determine whether the old
+  compact window remains ordered while the expanded one is being published,
+  and fix the underlying transition without changing the settled design.
+  The shared AppKit resize path orders the replacement surface before
+  retiring the old surface, with synchronous work between those operations.
+  The shared change paints the replacement hidden and sends both order
+  operations in one WindowServer request. On the rebuilt ISO, one sampled
+  intermediate frame showed a single offset glass surface with only `N`
+  and no results; the settled frame showed one correctly positioned surface
+  with the full `Notes` query and both results. The overlapping outlines
+  were not seen in these samples, but the temporary blank/offset frame and
+  broader resize behavior still require investigation.
+- **Apps loading timing:** On the alignment-check ISO, Applications received
+  the toggle at 23:13:55, ordered its panel at 23:14:02, logged its first
+  three icon assignments at 23:14:11, and completed all 139 at 23:15:53.
+  The intermediate screenshot showed two populated icon rows before full
+  completion. On the surface-swap ISO, the respective times were 23:25:44,
+  23:25:53, 23:26:02, and 23:27:46: about 18 s to the first assignments
+  and 122 s to full loading. Assignments alone do not prove the pixels have
+  been presented; a screenshot taken immediately afterward still showed blank
+  icon areas. Investigate first-visible and total loading costs separately.
+  With opt-in `PEAR_ICON_TIMING=1`, the 139-icon run took from 23:37:27
+  to 23:39:14. No IconServices raster timings appeared: the guest used
+  fallback artwork. Application bundle lookups with artwork commonly took
+  0.97–1.57 s each, while several folder fallbacks took 0.04–0.09 s.
+  The shared NSImage loader requests every image representation, and the
+  Onyx2D ICNS source parses and decodes every embedded PNG even for `count`.
+  A shared AppKit helper now reads ICNS chunk headers and decodes only the
+  1x/2x rasters selected by NSWorkspace for its standard 128-point icon;
+  general NSImage loading is unchanged. On the rebuilt two-vCPU ISO, all 139
+  lookups took 13.8 s total (mean 99.5 ms, max 380 ms), and Dock click to icon
+  completion dropped from 107–122 s to about 25 s. The screenshot showed the
+  artwork intact at 64 points. Panel ordering still took 10.7 s after the
+  Dock click.
+
+- On the rebuilt desktop ISO, hovering the Finder tile showed no tooltip
+  after the display settled. `DockHover.m` polls the pointer and builds a
+  label for named tiles, so investigate pointer reporting and rendering
+  before concluding which part failed. The staged Dock links no AppKit, while
+  PureDarwin's `CGEventCreate` currently derives its location from the
+  `NSEvent` class and returns zero when that class is absent: this is a
+  concrete likely cause for both hover and magnification, pending a live
+  pointer-state check. A shared cursor-position implementation was built into
+  the next ISO, but hovering Finder still produced no visible tooltip; trace
+  the poll, hit-test, and layer creation before making further assumptions.
+  Diagnostic boot: pointer (194,680) hit tile 0, and the Dock created a
+  Finder label at (160,608), size 69×33. The QuartzCore stream encoder rejects
+  the tooltip's CAShapeLayer and CATextLayer subclasses. Magnification has
+  not been live-tested. With shared shape/text publication, the Finder label
+  is visible, but its pointer faces upward instead of toward the Dock. The
+  next ISO shows it pointing down toward the Dock; the user confirmed its look.
+- In Settings > Desktop & Dock, raising Magnification moved its slider, but
+  hovering Finder did not enlarge it. Dock's preference-change signature omitted
+  both `magnification` and `largesize`, so its model did not reload. With
+  those keys added to the signature, a second live attempt still showed no
+  enlargement. The guest preference file contained `largesize=98` and
+  `magnification=1`; explicit domain synchronization and diagnostic logging
+  fixed the cached reads. On the next ISO the log showed `magnification=1
+  largesize=98` and hovering enlarged Finder; returning the slider to minimum
+  restored the original icon size and logged `magnification=0 largesize=16`.
+- At magnified size, the user observed rightmost icons outside the visible
+  glass and lower icon quality. The bar frame grows but its three nested glass
+  layers have fixed frames; QuartzCore also passed a zero old size to layer
+  autoresizing. A shared old-size fix and flexible glass layers correct this.
+  The Dock's local decoder was requesting tile-size bitmaps even when the
+  configured magnified size was larger; requests now target the larger size.
+  On the rebuilt ISO, the expanded glass covers Settings and Trash, Dock
+  logged 98×98 icon requests, and the user confirmed magnification looks good.
+- The tile immediately next to Finder is labelled Apps, not Spotlight.
+  Clicking it on the rebuilt ISO calls LSOpen for
+  `/Applications/pearOS/launchers/System/Applications/Apps.app`, but no
+  window appears: dyld reports `symbol not found in flat namespace
+  '_CoreDockSendNotification'` and the process exits. Investigate the
+  missing provider before declaring the launcher functional. Upstream's
+  launcher README also says Dock does not handle the launchpad notification.
+  Upstream has an Applications window in `topbar/Applications.m`, but this
+  image builds TopBar in clock-only mode and does not start that observer.
+  The launcher now compiles with a notification-based trigger. The staged
+  integration places the existing Applications panel in standalone Spotlight,
+  adds session startup, and scans nested application directories; successful
+  launch, search navigation and application enumeration remain unverified.
+  On the first integrated ISO Spotlight repeatedly exited before main:
+  dyld reported missing `_os_log_set_hook`, an optional diagnostic hook.
+  With optional dynamic lookup, the next ISO reached window creation but
+  crashed in `CFRunLoopAddSource`: Spotlight passed a Mach-port source for
+  the socket-backed event tap. A guarded `CGEventTapCreateRunLoopSource`
+  change let Spotlight start; the next Dock click reached `Applications:
+  received launchpad toggle` but no panel appeared. The scanner used fast
+  enumeration with `skipDescendants`, which may prefetch entries before
+  skipping. With one-at-a-time traversal, the next live run scanned 139
+  bundles and opened the panel after roughly two minutes, spending much of
+  that time loading icons synchronously. The visible grid showed clipped
+  text buttons and no app icons. The Back button opened Spotlight search,
+  but typing `Notes` showed no results or expanded panel. These latency,
+  rendering, and search failures remain open.
+  Spotlight's application index also scanned only immediate directory entries,
+  whereas this image installs apps in nested directories. Recursive bundle
+  discovery and the shared text-field delegate notification bridge are staged;
+  neither has yet been verified on a rebuilt ISO.
+- The Applications panel on the same ISO extended behind the bottom Dock
+  (panel y=95..712; Dock starts near y=648) and displayed square corners.
+  Its upstream code uses a fixed 617-point height and asks the BSD-only
+  `WsdFinderSupport` class to round its window. Fit the available display
+  and use a supported shared rounded backdrop before live verification.
+  The supplied macOS reference additionally shows an integrated Applications
+  search header, category chips, and a spacious grid with icons above labels;
+  compare the rebuilt panel against that layout, not just its outline.
+  A usable-frame layout and rounded `NSGlassEffectView` are staged. Its current
+  WindowServer glass modes 1 and 2 do not blur the backdrop; the shared
+  regular-glass bridge now selects its blurred Liquid Glass mode 9 instead.
+  Icon decoding has been moved off the main queue for progressive
+  publication; runtime behavior remains unverified, including blur and
+  whether the reported usable frame reserves the Dock.
+  On the next ISO, the scan completed in 2.3 seconds, but grid construction
+  took another 24 seconds. The resulting glass was visibly rounded and
+  blurred; the panel still covered the Dock, and its header and chips
+  appeared below the grid. Diagnostics reported `visible={{0, 0}, {1280,
+  720}}`, i.e. no Dock reservation. Icons were absent and AppKit logged
+  `unimplemented -[NSButton toolTip]`; icon publication and app launch both
+  relied on that getter. A follow-up source fix uses a button-to-app mapping,
+  avoids the unsupported getter, and publishes grid controls in batches.
+  When the X11 work area is missing, the panel now reserves a proportional
+  bottom area for the Dock. The window shadow is disabled to remove the dark
+  outline. Image-return/cell-publication diagnostics are staged. None of
+  these follow-up fixes has yet been verified in a rebuilt ISO.
+  The next live run showed the blurred rounded panel at screen pixels
+  x=218..1062, y=23..640, leaving 8 px before the Dock. Its dark outline
+  remained because `NSWindow setHasShadow:` only stored AppKit state and
+  OpenBackend still requested a server shadow. Back posted
+  `org.pearos.spotlight.show`, but no Spotlight window appeared in the
+  capture. Icon diagnostics later confirmed 139 images and 0 nil results,
+  while `-[NSButtonCell image]` logged unimplemented and returned null; this
+  explains why decoded app icons did not paint.
+  Python measurements of the supplied 1800x1200 Mac reference found a panel
+  bounding box of 1280x1092 (aspect 1.172). The QEMU panel was 844x617
+  (aspect 1.368), so its width was too large for its height despite occupying
+  a smaller fraction of the desktop. The next layout scales its width to 724
+  for the same 617-point height, matches the reference aspect, and scrolls
+  category chips instead of clipping them. Shared NSButtonCell image access
+  and OpenBackend shadow control are staged for rebuild/live verification.
+  On the rebuilt ISO at 1280×720 the panel measured 724×617 without the
+  outline. The cell reported a 64×64 image but titled buttons still showed
+  no artwork: OpenBackend drew images only for buttons with empty titles.
+  Back opened Spotlight; typing `Notes` displayed the query without results.
+  Direct keyboard edits changed the string without notifying the delegate.
+  Python edge scans measured the capsule at x=[320,960), y=[100,156)
+  and the 1280×800 BSD results panel at x=[320,960), y=[112,579).
+  Scaling by 720/800 targets 576×50 collapsed and 576×420 expanded.
+  On the next ISO, the server logged Spotlight's 640×114 outer window
+  (including 32 px margins), and the captured capsule was 576×50. The user
+  reports it still looks too large, and that the Apps search/header and
+  icons differ from the references. Keep these appearance issues open.
+  Apps now displays icon artwork and labels, but the first icon callbacks
+  arrived at 18:18:07 after panel ordering at 18:16:04; investigate the
+  approximately two-minute delay. Back posted the show notification and
+  Spotlight subsequently appeared. Typing `Notes` expanded the results panel,
+  confirming text-change delivery, but the result row was clipped by an
+  opaque/blurred region below its top edge; the result content is not usable.
+  On the next ISO the user approved the revised Apps design. The shared frame
+  replacement allowed the search results to extend beyond the former capsule,
+  but the replacement surface lost its glass slots, exposing the Finder
+  underneath. Input was severely delayed (only the first character of Notes
+  had appeared at the capture); results and typing must be rechecked.
+  Apps icon decoding completed at 18:36:05 after ordering at 18:34:26;
+  first main-queue icon callbacks arrived at 18:36:39. Images appeared only
+  after a further redraw, so both throughput and publication remain open.
+  The software compositor already caches the rendered glass by backdrop hash;
+  an LRU retention change and rectangle-aware AppKit flush are staged for
+  live verification. The existing upstream compositor damage oracle passed
+  200 frames with the cache change (58 partial frames); its host timings
+  were 1535 ms for the damage path versus 459 ms for full composition, so
+  that test does not establish a speedup for this changing-scene workload.
+  On the rectangle-flush ISO, expanded Spotlight restored its blur and the
+  results list was fully visible. However, only the first character of
+  `Notes` appeared after more than a minute, and Apps icons were still absent
+  in the first settled capture even after their callbacks and decoding.
+  NSTextField's key handler synchronously redrew the window and Spotlight
+  reset every frame and font on each edit; a coalesced edit paint and
+  state-change-only geometry update are staged for verification.
+  On the ancestry build, five key-down events reached the tap (sequences
+  9–13), but the expanded field still showed only `N`. AppKit removes the
+  old surface ID during resize and drops queued events for unmapped IDs.
+  A key-window-only remap and `OPEN_DEBUG` trace are staged; the trace
+  must confirm whether this accounts for the missing input.
+- Finder Recents displayed “Today”, a divider, and “4” above four files.
+  Upstream `FCBrowser.m` defaults Recents to grouping by date last opened;
+  `FCBrowserViews.m` draws the group title, divider, and entry count. The
+  count matches the visible files; reference styling has not been established.
+- On the integrated ISO, raised magnification again enlarged Finder and then
+  the middle icons while retaining their bottom baseline and expanding the
+  glass behind the row. `DockMagnify.m` anchors the bottom of each icon frame
+  to its original baseline; this check excludes individual artwork padding.
+- With magnification at 98 and the pointer moved from Finder to the middle
+  of the Dock, the Calendar tooltip overlaps its enlarged icon in the QEMU
+  capture. Hover creates labels at the resting bar position; if magnification
+  has already settled, its early return may leave a new label unpositioned.
+  The rebuilt ISO positions new and moving labels beyond the current icon
+  frame. With Calendar magnified, the tooltip appeared above the artwork;
+  the creation log recorded label bottom y=633, icon top y=640 (7 px gap).
+- The user reports the Dock Trash artwork is subtly off-center, including in
+  BSD previews. Measure the tile and visible artwork independently before
+  changing layout or the icon asset. In the 1280×720 desktop capture, a
+  cool-colour pixel mask covers x=1070..1100, y=671..701; its center is
+  approximately (1085, 686), compared with the bar center y=681.5 and
+  nominal last-tile center x≈1085.3. This suggests vertical, rather than
+  horizontal, artwork offset; compare the full alpha bounds of the original
+  icon and other tiles before choosing a correction. The staged 128×128 Trash
+  PNG has alpha≥16 bounds (19,31)..(108,123), centered at y=77 rather
+  than 63.5; this explains roughly 5 px downward at the Dock's 47 pt size.
+  It is generated from the BSD glyph artwork in `scripts/build-desktop-icons.py`.
+  The generator now centers visible alpha bounds without resizing; local
+  output measures (19,17)..(108,109), center (64,63.5). Live verification
+  on the rebuilt ISO measured cool-colour bounds x=1070..1100, y=666..696:
+  center (1085,681), within 0.5 px of the bar's vertical center.
+- The narrower Settings Search field is visible, but the Sign In subtitle
+  appears clipped near the sidebar scrollbar. Compare its geometry with the
+  reference and retain the Settings checklist item until verified.
+  Pixel measurements relative to the sidebar put the Sign In heading at
+  x=79 versus x=78 in the reference, the avatar at x=37 versus x=31, and the
+  scrollbar at x=186 versus x=204. On the rebuilt ISO the wider initial
+  sidebar shows the full subtitle, with the avatar shifted toward the
+  reference position. On the next ISO the Search background and selected
+  highlight measured approximately 165 px and 167 px across, respectively.
+  The user confirmed the remaining Settings appearance looks good.
+- On the same ISO, wheel-scrolling the Settings sidebar and then the General
+  pane moved each region independently. The sidebar rows remained below
+  Search and the General content clipped below the toolbar in the captured
+  positions; this is a partial scroll check, not an exhaustive pane audit.
+- Clicking General > About now visibly replaces the pane with About on the
+  rebuilt ISO; the shared subview invalidation change fixes the previously
+  observed stale General pane in this interaction.
+- In the resulting About pane, the processor value is clipped at the right
+  edge of its card and the computer icon looks much smaller than expected.
+  Shared text-field `sizeToFit` used a fixed fallback width, and image views
+  did not apply their symbol configuration during drawing. On the rebuilt ISO,
+  About shows the complete `Intel Core Processor (Haswell)` value and a
+  substantially larger computer symbol.
+
+## Terminal initial appearance and size
+
+- The user reports light Terminal content and an excessively wide initial
+  window in the latest desktop capture. The same ISO boot logged its initial
+  frame as `12,160 1256x450` on a 1280×720 display.
+- Upstream defaults to the translucent dark `Clear Dark` profile: its
+  background is approximately (0.098, 0.114, 0.153, 0.95), with blur 0.5.
+  Its default grid is 120 columns by 30 rows, and initial content size is
+  computed from that grid and the resolved font's measured cell dimensions.
+  These facts do not yet establish why the content looks light, or whether
+  the width comes solely from the upstream grid or also from font metrics.
+  Investigate the profile, alpha/compositing and actual font metrics before
+  changing shared rendering or upstream defaults.
+- **Current desktop capture:** In the same diagnostic boot, the unfocused
+  terminal content is nearly uniform light grey and obscures the prompt;
+  the title reports `119×30`. Capture: `/tmp/opencode/bug-audit-3.ppm`.
+  The upstream view clears and paints its translucent background while a
+  visual effect view is inserted behind it. AppKit's current
+  `NSRectFillUsingOperation` ignores its requested compositing operation
+  and simply calls `NSRectFill`; this is a shared correctness defect and a
+  possible contributor, not yet a demonstrated cause of the light content.
+- **View ordering defect:** Terminal adds its content host first, then adds
+  the material view with `positioned:NSWindowBelow relativeTo:nil`.
+  `src/display/appkit_compat.m` currently ignores both ordering arguments and
+  appends the material using `addSubview:`. The staged material patch paints
+  an almost-white translucent fill for material 21 in light appearance.
+  Consequently the intended background is ordered above the terminal host;
+  this is a strong explanation for the grey content, pending a shared
+  ordering fix and live verification. It also affects other clients of the
+  positioned-subview API.
+- **Fix built, not yet live-tested:** The shared NSView implementation now
+  inserts positioned subviews in back-to-front order instead of discarding
+  the placement arguments. The desktop framework rebuild succeeded and the
+  resulting AppKit exports the positioned-subview method. The running ISO
+  predates this change; its appearance cannot verify the fix.
+
+## Incorrect system date
+
+- The user reports that the menu-bar date remains January 1, 1970. On the
+  current ISO audit the menu bar showed `Thu 1 Jan` and guest serial logs
+  began at `1970-01-01`, confirming the symptom in QEMU. The clock source
+  and initialization path remain to be investigated; this observation alone
+  does not establish whether real hardware behaves the same way.
+- **Platform clock path:** `clock_initialize_calendar()` obtains UTC via
+  `PEGetUTCTimeOfDay`, which calls the active platform expert's
+  `getUTCTimeOfDay`. The QEMU serial log identifies `PearPlatformExpert`;
+  it has no time-of-day override, so it inherits
+  `IOPlatformExpert::getUTCTimeOfDay`, which calls the base
+  `getGMTTimeOfDay` stub returning zero. This explains the epoch-based
+  clock; `inittodr` only checks for negative values and does not initialize
+  it from hardware. PureDarwin's `AppleI386PlatformExpert.cpp` has a PC
+  RTC implementation worth evaluating for a proper platform fix, including
+  its synchronization and year handling. No clock fix is yet verified.
+- **Upstream RTC review:** PureDarwin's PC implementation reads CMOS registers
+  0x70/0x71, converts BCD/binary values and assumes years 2000–2099, but
+  waits indefinitely for updates, takes only one snapshot, indexes the month
+  table without validating it, and strips the PM flag before checking it in
+  BCD mode. Its write path emits 24-hour values even in 12-hour mode. Do not
+  copy it verbatim: a port needs bounded consistent snapshots, validated
+  dates, correct 12-hour conversion and synchronization with other CMOS
+  users, plus a deliberate policy for setting the hardware clock.
+- **Reader in progress:** `PearPlatformExpert::getGMTTimeOfDay` now reads
+  bounded, matching CMOS snapshots, decodes 12/24-hour and BCD/binary modes,
+  validates the calendar and logs the resulting UTC. It assumes the RTC is
+  UTC and its two-digit year is 2000–2099. Kernel build and live verification
+  are pending; hardware clock writes and synchronization with future CMOS
+  users remain unimplemented.
+- **Kernel build:** `scripts/build-xnu.sh --jobs 2` succeeded and
+  `llvm-nm` found `PearPlatformExpert::getGMTTimeOfDay` in the development
+  kernel. This confirms compilation and linkage only, not correct RTC
+  behavior; review CMOS/NMI coordination and validate on the next ISO boot.
+- **Reader hardening:** Added an interrupt-safe lock around the CMOS snapshot
+  and reject invalid BCD digits. This only coordinates users of that lock;
+  other current or future CMOS users and NMI-mask preservation still require
+  review. The hardened kernel rebuild and ISO retest remain pending.
+
+## Unfocused Terminal artifact
+
+- On the current 1280×720 two-vCPU ISO boot, launched
+  `/Applications/Terminal.app/Contents/MacOS/Terminal`; its focused window
+  showed a normal shell prompt. Clicked the desktop below the window at
+  approximately (600,590). The traffic lights turned grey and a pale
+  T-shaped mark appeared near the upper-left of the terminal content,
+  approximately x=22–251 and y=110–230. This reproduces the reported
+  unfocused plus-shaped artifact; its cause has not yet been established.
+- **Drawing path:** Terminal's inactive cursor calls
+  `NSFrameRectWithWidth(NSInsetRect(cursorRect, 0.5, 0.5), 1)`; the
+  active cursor instead calls `NSRectFillUsingOperation`. The shared
+  AppKit compatibility entry point forwards to
+  `NSFrameRectWithWidthUsingOperation`. Inspection of the actual staged
+  AppKit binary shows that this build uses the OpenPanels implementation,
+  which draws four individual `CGContextFillRect` calls, not the unused
+  PureDarwin `NSGraphics.m` implementation's `CGContextFillRects` array.
+  Foundation's staged `NSInsetRect` reads and returns four double-precision
+  components. The corrupting operation is still unconfirmed.
+- **Diagnostic prepared:** Set `PEAROS_DEBUG_FRAME_RECT=1` for a client to
+  log the rectangle and width received by AppKit's shared frame entry point.
+  This should distinguish bad incoming cursor geometry from corruption
+  downstream; a rebuilt ISO and live capture are still required.
+- **Live diagnostic and ABI root cause:** With the diagnostic ISO, unfocusing
+  Terminal logged `rect=(119.738,0.500 9.840x14.000) width=119.738` even
+  though Terminal requests width 1. Disassembly of its call site shows
+  `movl $1, %edi` with no floating-point width argument: the staged public
+  headers lacked the function prototype, so the compiler treated the
+  literal as an integer under the implicit-declaration extension. The
+  shared client compatibility header now declares the CGFloat parameter;
+  rebuilt-client and live verification remain pending.
+- **Rebuilt caller:** The rebuilt Terminal now loads the width into `%xmm0`
+  immediately before calling `NSFrameRectWithWidth`; the previous binary
+  passed integer 1 in `%edi`. The visual result still requires a live retest.
+
 ## Dock menu and Trash retest
 
+- **Activity Monitor current boot:** Launched its executable from the serial
+  shell while Finder's View > Sort By menu was open. LaunchServices checked
+  it in, logged `win_create frame=160,20 960x640`, and its row-icon drawing
+  logged SVG destinations. The menu remained on screen during the captured
+  redraw, so the table was not yet visible and scrolling was not tested.
+- **Activity Monitor wheel attempt:** After dismissing the menu, the window
+  showed 26 processes, with a scrollbar at the right. Sent ten wheel-down
+  events over (700,400). The subsequent capture showed only the first row
+  and a blank table while its scrollbar remained in the same position;
+  the menu bar had also just switched to Activity Monitor. With redraw and
+  process refresh still in flight, this does not reliably distinguish
+  scrolling failure from incomplete rendering. Captures were rotated through
+  `/tmp/opencode/bug-audit-2.ppm` and `bug-audit-1.ppm`.
+- **Scroll diagnostics prepared:** The linked OpenBackend dispatches wheel
+  events to `_openScrollBy:` on the hit view or an ancestor. The shared
+  NSScrollView handler computes an offset from the event delta and clamps it
+  to document height. `PEAROS_DEBUG_SCROLL=1` now logs the target, delta,
+  document and clip heights, inset, offset and limit, distinguishing event
+  delivery from geometry clamping on the next instrumented launch. Framework
+  rebuild and live testing remain pending.
+- **Measured scale and fix:** In the rebuilt ISO, ten wheel-down events over
+  Activity Monitor logged ten `delta=-1.000` calls, advancing offset only
+  1 point per event (`max=160`). The shared handler now uses a 10-point step,
+  so each notch advances 10 points instead of an imperceptible 1. Needs a
+  framework/ISO rebuild and visual retest before marking the report complete.
+- **Combined retest so far:** The rebuilt ISO logs `PearPlatformExpert:
+  RTC UTC 2026-12-26 18:32:05 mode=0x2`, and the menu bar shows `Sat 26 Dec
+  18:33`, matching the host UTC clock. Terminal's content is now dark with a
+  readable prompt after the shared positioned-subview fix; on unfocus the
+  shared diagnostic reports `width=1.000` and the T-shaped artifact is gone.
+  These two fixes are verified and marked in `USERBUGLIST.md`.
+- **Terminal width fix prepared:** The live retest showed the unchanged
+  Clear Dark profile created a `1256x450` frame and `119x30` grid. The
+  upstream profile's 120-column default is the cause; the local patch changes
+  only Clear Dark to the conventional 80x24 grid, preserving all other
+  profiles. Its patch is applied to the generated compile mirror by
+  `scripts/build-desktop-apps.sh`; a corrected build is in progress, so no
+  reduced frame size is claimed until the next ISO launch.
+- **Terminal width retest:** The next ISO launched the default profile at
+  `79×24`; the screenshot `/tmp/opencode/bug-audit-2.ppm` shows the window
+  reduced from nearly full screen to a centered, readable 868 px-wide frame.
+  The user says this remains slightly too wide, so the planned default is
+  being narrowed further to 72×24 and needs another live check.
+- **Activity Monitor scroll retest:** In the same ISO, ten events logged
+  `delta=-10.000` and advanced the shared offset to 100 of 160 points. The
+  scrollbar thumb visibly moved down from the top in
+  `/tmp/opencode/bug-audit-3.ppm`. Scrolling now works and the report is
+  checked.
+- **New toolbar capsule shadow report:** The user observes clipped or absent
+  outer shadows on Finder's back/forward navigation capsule and Activity
+  Monitor's CPU/Memory/Energy segmented capsule, unlike neighboring capsules.
+  This is newly tracked; inspect shared AppKit toolbar-group layer geometry,
+  clipping and shadow insets before assuming the affected client code is at
+  fault. No fix is established.
+- **New Activity Monitor scroll overlap:** In the combined ISO after ten
+  wheel events, table rows rendered upward into the titlebar/toolbar area.
+  This is distinct from the formerly imperceptible wheel delta and is likely
+  in the shared unflipped-document scroll origin/inset calculation. Inspect
+  the actual clip/document bounds and row clipping before accepting the
+  scale fix; the scroll report must remain open until both movement and
+  toolbar clipping are correct.
+- **Shared fixes prepared:** At offset 100, process icons were visible at
+  screen y=72 and 96, inside the toolbar (y=60–112). OpenControls drew
+  headings at the document top. It now subtracts the logical scroll offset
+  from the header position, clips rows below the header and converts clicks
+  to document coordinates. The toolbar host paints segmented bezels outside
+  the child frame clip, as it does for neighboring search controls. Both
+  changes and the revised 72×24 default await a combined ISO retest.
+- **Combined ISO verification:** The revised Terminal profile launched at
+  `frame=80,160 780x360`, down from 1256×450, so the narrower default is
+  verified. The two-row capture was an incomplete redraw before the second
+  wheel batch reached the table. After selecting Memory and scrolling at
+  (700,300) to `offset=160.000 max=160.000`, the complete toolbar remained
+  above the headings (y=112–135), with the first partial row clipped at
+  y=136 and launchd visible at the bottom. Both Finder's arrows and the
+  Activity Monitor tabs showed diffuse shadows beyond their bounds.
+- **Activity Monitor Search:** In the same Memory view the 160-point search
+  field had a grey rounded fill, rim and outer shadow. The BSD reference shows
+  only a magnifier and Search. The host disables the native field bezel but
+  both drawing paths ignored that setting. Retest after rebuilding AppKit.
+- **Horizontal resize support prepared:** NSScrollView now sizes table
+  documents from the sum of column widths, reserves a bottom track only when
+  content is wider than the viewport, draws an overlay horizontal thumb, and
+  supports thumb dragging. The live resize/scroll test is pending; do not
+  mark this new report complete until narrow-then-wide resizing and access to
+  the rightmost columns are verified in QEMU.
+- **Search and horizontal-scroll live retest:** On the rebuilt ISO, Activity
+  Monitor's Search shows only its magnifier and placeholder, with no bezel,
+  fill, or host capsule. Resizing the window to its 640 px minimum displayed
+  the horizontal scrollbar. Clicking the track near x=755 moved the table to
+  later columns (CPU Time, Threads, GPU Time, PID and User); the resulting
+  capture is `/tmp/opencode/bug-audit-2.ppm`. Widening to 942 px restored the
+  earlier columns and hid the horizontal track; see
+  `/tmp/opencode/bug-audit-1.ppm`. Both reports are verified.
+- **Segment selection radius report:** Compared the current selected CPU pill
+  against the public BSD reference image. The current drawing uses a 12 pt
+  corner radius in a 32 pt-high inset, which is visibly less rounded than the
+  reference's pill silhouette. The shared segmented-control drawing now uses
+  half the selected pill's height (capped at 16 pt).
+- **Segment selection live verification:** The fresh 2-vCPU ISO shows the
+  selected CPU tab with a full-pill corner radius matching the reference;
+  capture: `/tmp/opencode/bug-audit-3.ppm`.
+- **Finder sidebar scroll overlap reproduction:** In the same fresh ISO,
+  opened `/Applications/pearOS` in Finder and clicked the sidebar scrollbar
+  track at approximately (371,530). The list scrolled, but “Shared” moved up
+  beneath the traffic lights/titlebar at approximately y=120; lower sidebar
+  entries became visible at the bottom. The clip/header relationship needs
+  investigation. Capture: `/tmp/opencode/bug-audit-1.ppm`.
+- **Duplicate-looking Dock icons:** The stable Dock capture
+  `/tmp/opencode/bug-audit-3.ppm` shows two adjacent waveform-style tiles
+  immediately before Trash. Dock logs contain one pinned
+  `/Applications/pearOS/activitymonitor/Activity Monitor.app` tile, marked
+  running, so the second glyph may belong to a different app or an unmerged
+  running-app path. Identify both tile paths/labels before changing DockModel.
+- **Shared sidebar clipping change prepared:** Unified-toolbar space is now
+  reserved in the NSScrollView clip frame, rather than only shifting its
+  document bounds. This keeps rows physically outside the toolbar viewport
+  while scrolling. Activity Monitor opts out of automatic insets and retains
+  its explicit top inset. Rebuild and retest the sidebar and AM together.
+- **Sidebar fix live verification:** On the rebuilt 2-vCPU ISO, 20 wheel-down
+  events over the Finder sidebar exposed Locations and all seven Tags. The
+  first visible row remained below the titlebar/toolbar and did not pass under
+  the traffic lights (`/tmp/opencode/bug-audit-2.ppm`).
+- **Combined scroll retest:** In the same rebuilt ISO, Activity Monitor's
+  process table was scrolled to offset 60/112. Its process rows remained below
+  the fixed header at y=112–135; no row entered the toolbar area. The visible
+  scrollbar thumb moved accordingly (`/tmp/opencode/bug-audit-1.ppm`).
+- **Finder content icon retest:** Opened a fresh Finder window and selected
+  Applications. The icon view rendered a blue pearOS folder and the Terminal
+  app artwork (capture `/tmp/opencode/bug-audit-1.ppm`). Activity Monitor's
+  live process table also displayed distinct process artwork, including Finder
+  and generic process documents (`/tmp/opencode/bug-audit-2.ppm`). The
+  reported blank-content-icon symptom did not reproduce; this does not claim
+  every file type has a bespoke icon.
+- **Duplicate-looking Dock icon retest:** In the same live boot, the Dock
+  displayed one waveform tile when Activity Monitor was running, and the tile
+  log listed `/Applications/pearOS/activitymonitor/Activity Monitor.app` once
+  as running. At startup the two pathless entries were Dock structure (the
+  separator and Trash), not duplicate Activity Monitor app tiles. No second
+  waveform tile reproduced (`/tmp/opencode/bug-audit-3.ppm`).
+- **Reference alignment measurement:** Compared
+  `https://pearos.xyz/assets/images/bsd/column-light.webp` with the settled
+  Finder Applications view from the 1280×720 ISO, cropping each sidebar at its
+  window's top-left. Relative to the sidebar pane, item icon/text positions
+  were about 8 px too far right, and item centers about 8 px too low. Section
+  headings were about 3 px too low. The shared source-list leading inset is
+  reduced from 24 to 8 pt; the Finder cell moves item contents up 8 pt and
+  group headings up 3 pt, and restores an 8 pt icon-to-label gap. The expected
+  screenshot's sidebar is 200 px wide and uses 32 px item steps; the live
+  sidebar has the same width and step. These changes need a fresh-ISO
+  pixel/layout retest before being accepted.
+- **Coordinate-system correction:** The first rebuilt Finder showed the
+  horizontal placement aligned, but item contents moved 8 px farther down and
+  group labels 3 px farther down. `FCSidebarCell` uses an unflipped local
+  coordinate system, so a negative local y offset moves content down on screen.
+  The generated patch now uses positive local offsets (+8 item, +3 group);
+  the second build and QEMU comparison are pending.
+- **Final sidebar alignment verification:** The second build includes the
+  corrected Finder patch. In the settled 1280×720 QEMU capture
+  `/tmp/opencode/bug-audit-2.ppm`, Python compared dark-pixel bounds in matched
+  window-relative crops against `column-light.webp`. Recents ink bounds were
+  x=28–101, y=61–73 in the reference and x=27–100, y=62–75 live; Shared was
+  x=28–95, y=95–104 vs x=27–93, y=96–106; Applications was x=28–127,
+  y=157–170 vs x=27–126, y=158–172. Favorites and Locations heading bounds
+  matched exactly at x=25–72, y=135–142 and x=25–75, y=295–302 respectively.
+  The sidebar is now within 1–2 px of the reference. A bottom-track click
+  exposed the Tags while the scroller clipped rows below the toolbar; no row
+  crossed into the title/traffic-light area (`bug-audit-3.ppm`).
+- **Selected Recents pill top clipping:** The same aligned ISO's startup
+  capture shows the selected Recents grey pill with its top corners clipped.
+  Pixel analysis places the pill's top edge at the sidebar row boundary. The
+  shared source-list draw code had moved the pill to `rowFrame.minY - 6` while
+  aligning text; this extends above the row and into the scroll clip. It is not
+  the toolbar/traffic-light reservation: the reservation prevents scrolling
+  rows from entering the titlebar, while the selected pill must fit inside its
+  row. Restoring the pill to `minY + 2` with height `rowHeight - 4` keeps the
+  rounded corners below the toolbar and preserves the 1–2 px glyph/text
+  alignment. Rebuild and live retest pending.
+- **Selection alignment follow-up:** The rebuilt ISO showed a rounded top,
+  but the pill center was about 8 px below the Recents glyph and label. The
+  shared source-list highlight was temporarily reduced to 16 px; the latest
+  live capture showed it too thin. The source now restores a 28 px row-height
+  pill (4 px inset) and centers item contents rather than applying the former
+  +8 pt row offset, so the pill and Recents label share the row center. The
+  fresh-ISO capture `/tmp/opencode/bug-audit-2.ppm` shows a complete rounded
+  pill spanning y=158–185 (28 px) and dark glyph/text centered around y=172.
+  The titlebar traffic lights are at y≈122, well above it. The toolbar clip
+  reservation is unchanged. Wheel events in this retest did not move the
+  Finder sidebar; the earlier scrollbar-track check covered the clip.
+- **Finder diagnostic crash:** Sending `viewtree` through the existing
+  `/tmp/finder-do` aid with a browser open terminated Finder on both ISOs.
+  Serial reported an uncaught `NSException` and signal 6; the rebuilt ISO
+  also showed `getAlphaValue` on the stack. Launchd restarted Finder. The
+  exception reason was not logged. The diagnostic patch avoids KVC for
+  optional alpha and records the class, name, and reason of any probe
+  exception. On `pearos-viewtree-live.iso`, two invocations with the
+  Desktop browser open wrote `/tmp/viewtree.txt` without restarting Finder
+  (PID 4). The second report contained 87 lines, including `FCIconGrid`.
+  The caught `NSUndefinedKeyException` identified `PearToolbarButton` and
+  the unsupported `alternateImage` key.
+- **Desktop item creation:** On the full-height ISO, right-clicked empty
+  wallpaper at (1150,315) and clicked New Folder at (1165,330). The popup
+  logged `reason=dismiss`; no folder appeared. The serial shell showed
+  `$HOME/Desktop` was missing. Creating it and adding a test file from the
+  shell succeeded, but the file did not appear on the running desktop and
+  New Folder still dismissed without creating anything on retry.
+  On the menu-lifecycle ISO, a centered context-menu click logged
+  `reason=select`. After creating `$HOME/Desktop` and a test file from
+  serial, the same New Folder action displayed both the test file and
+  the newly created folder, with inline rename active. The root image
+  now provisions the live user's Desktop directory before Finder starts,
+  so Finder can attach its existing directory watcher.
+  Verified on a clean ISO: New Folder logged `reason=select` and put
+  `untitled folder` on the desktop with inline rename active. A subsequent
+  shell-created `Desktop-refresh-check.txt` appeared without reopening Finder
+  or clicking the desktop (`bug-audit-3.ppm`).
+- **Folder artwork:** On the samples ISO, added `example.txt` to
+  `/var/root/Desktop/Projects` through the serial shell and confirmed that
+  `Photos` remained empty. Both showed blue folder artwork on the desktop.
+  Navigating from Recents to Desktop in Finder icon view showed all seven
+  labels with blank icon areas, including files and both folders
+  (`bug-audit-1.ppm`). Reproduced on the rebuilt ISO after opening
+  `/var/root/Desktop` directly in icon mode: the serial listing confirmed
+  `Photos` was empty and `Projects` contained `example.txt`, and both icons
+  were initially blank in the browser while the desktop artwork was visible.
+  On `pearos-viewtree-live.iso`, the browser eventually showed all seven
+  icons, with correct blue folders for both `Photos` and `Projects`.
+  Comparing the two 60 × 54 pixel icon crops showed they were identical:
+  the ordinary folder icon does not change based on whether it contains files.
+  The initial blank render and settled view are captured in
+  `bug-audit-3.ppm` and `bug-audit-2.ppm`, respectively.
+- **Pear-logo menu:** On the samples ISO, clicking the logo at (27, 15)
+  repeatedly left the menu closed. AppKit's active menu-bar backend discarded
+  clicks in cell zero. The patch routes that cell through the shared popup
+  tracker and connects its actions to the installed LaunchServices client
+  and TopBar. On the rebuilt ISO, clicking the logo opened the four-item
+  menu. Serial confirmed switching in both directions (`pearOS` → `File`
+  → `pearOS`) and a second pear click closed it with `reason=toggle`.
+  Clicking System Settings logged `reason=select` and started `/usr/bin/open`,
+  which returned `Unable to find application with identifier
+  'com.apple.systempreferences'`. The bundle is staged, so the failure is in
+  bundle-ID lookup. Opening the same bundle by full path returned zero.
+  The registry only scanned one level below `/Applications`, while the
+  Settings bundle is under `pearOS/settings-cocoa`. The nested-scan patch
+  walks organizational folders without following directory symlinks.
+  On `pearos-icon-registry-verified-live.iso`, picking System Settings logged
+  `reason=select`, followed by `checked in System Settings
+  (com.apple.systempreferences)`, and the General window appeared.
+  On `pearos-source-list-reuse-live.iso`, Pear Store logged `reason=select`,
+  checked in as `com.apple.AppStore`, and opened Discover. Its window
+  reports the store service is unavailable on the live system.
+  About This Mac and Force Quit still need action checks.
+- **System Settings sidebar:** Its General window has the same light-blue
+  leading header as Finder (`bug-audit-3.ppm`). Both create an
+  `NSSplitViewItem` sidebar, which receives AppKit's shared sidebar material.
+  Settings explicitly requests `NSTableViewStyleSourceList` and a clear table
+  background, but the active `NSTableView` drawing backend fills every
+  unselected row with opaque alternating white and gray. The result is a
+  blue header abruptly ending at the search/list area, rather than one
+  continuous sidebar material. Source-list table rendering needs to honor
+  the requested background and style without changing ordinary tables.
+  The first rebuild removed the stripes but exposed a cell reuse bug:
+  the plain account row was cached under the column identifier and returned
+  to the Settings pane row provider. Keying reuse by the cell's own
+  identifier restored visible pane labels on `pearos-source-list-reuse-live.iso`
+  (`bug-audit-3.ppm`). The BSD reference
+  (`https://pearos.xyz/assets/images/bsd/apps/systemsettings-pearos.webp`)
+  confirms the continuous material. The account row, clipped artwork,
+  initial selection, and General pane layout are separate parity gaps.
+  Serial logged unimplemented `NSTableView` selection setters. The shared
+  table patch now handles programmatic selection and posts selection-change
+  notifications for mouse selection. On `pearos-source-list-selection-live.iso`,
+  opening `com.apple.systempreferences` highlights General on launch.
+  Clicking Appearance at approximately (90, 456) left General selected
+  in the capture. The account row remains blank, and the fallback tiles
+  show solid white blocks where symbols should appear.
+  General's content was clipped at 100 points: `SSPage` starts at that
+  height and grows in `layout`, but the window renderer went straight to
+  drawing. On `pearos-settings-layout-live.iso`, the shared layout pass
+  restored the General header, rows, and scrollbar (`bug-audit-1.ppm`).
+  Clicking Appearance moved the highlight but left General open
+  (`bug-audit-2.ppm`). The table posted the notification without calling
+  the delegate method Settings implements.
+  Pixel measurement of the reference (803x705, window ~723 pt wide):
+  row pitch 32 pt, labels start 62 pt from the sidebar edge, icon tiles
+  are 24 pt starting ~27 pt in, the selection pill is dark navy
+  (1,1,128) at x 58..235, y 342..373 (32 pt high, ~7 pt radius), the
+  search field is a ~6%-black capsule over the tint, the account label
+  sits ~22 pt below the search field, the General hero icon is 62 pt
+  centered, its title and two-line description are centered, and the
+  group cards have no separator rules. Our capture measured labels at
+  48 pt, 16 pt icons, a system-blue pill, no search fill, the account
+  row overlapping Search, and black separator lines in the cards.
+  Root causes found in shared code: `NSRectFillUsingOperation` in
+  `OpenPanels.m` ignored its operation and always copied (solid white
+  symbol tiles, confirmed by an alpha trace: tinted symbol bitmap
+  corners 255,255,255,255 vs tile corners 0,0,0,0); `NSTableView`
+  has no source-list leading inset or navy selection; `NSTextField`
+  drawing ignores alignment and wrapping; clearing `headerView`
+  removed the reserved header band the rows were laid out under.
+  Fixes are staged in patches 0091/0092/0093 and app patch 0074;
+  live retest on `pearos-settings-measured-live.iso` is pending.
+  On that ISO (`bug-audit-1.ppm`): account row clear of Search, navy
+  rounded pill, 24 pt glyph tiles, centered General title, gray cards
+  with no separators, sidebar navigation to Desktop & Dock and back
+  (trace: `pear-table-mouse` below=279 selected the clicked row).
+  Remaining on that capture: the description still did not wrap
+  (`drawInRect:` is single-line in this backend; the framesetter
+  `drawWithRect:` path is required), "Pear Intelligence & Siri" ran
+  under the scrollbar, and the Search field's right edge reached the
+  scrollbar (reference field is ~176 pt, ending ~14 pt before the
+  sidebar edge). Clicking General's About row did nothing: the hit
+  view is the row's `NSTextField` label, whose non-editable
+  `mouseDown:` forwards to `nextResponder`, but this backend's
+  `NSResponder` never falls back to the superview, so the click died
+  in the label instead of reaching `SSRow`. The responder-chain,
+  wrap-draw, truncation-reserve, and search-width fixes (0091/0092,
+  app patch 0075) await retest on
+  `pearos-settings-responder-live.iso`.
+  On `pearos-settings-insets-live.iso` (`bug-audit-1.ppm`): the account
+  subtitle fits fully, the selection pill is navy with rounded corners
+  on both sides (measured x 28..183, corners curving over ~6 px), and
+  the table now fits its clip width so nothing runs under the
+  scrollbar. The description wrapped but with its two lines reversed
+  (unflipped text context), and the 162 pt search field still ended
+  exactly at the scrollbar's left edge (measured fill to x=205,
+  scrollbar from x=206): the visible sidebar is ~193 pt wide, so the
+  field is now 146 pt. The About-row click still did nothing despite a
+  correct responder chain (NSTextField>SSRow>SSGroup>SSPage>...);
+  label `mouseDown:` tracing is staged in the same patch series.
+  The Search area also showed a white strip. Settings explicitly clears
+  `headerView`, but the backend logged the setter as unimplemented and
+  drew a light header anyway. The next build honors the cleared header,
+  calls the selection delegate, and uses delegate row heights and shared
+  view drawing for the account row. These changes await live verification.
+  The reference also shows rounded blue sidebar selections and soft gray
+  rounded cards behind General's rows (About, Software Update, Storage).
+  The shared source-list renderer now draws an inset rounded selection;
+  the view renderer calls `updateLayer` so the existing Settings group
+  views can set their own card background.
+- **Desktop file artwork:** The samples ISO showed the same black document
+  glyph for `Welcome.txt`, `Notes.txt`, and `budget.csv`; `photo.png` rendered
+  as a thumbnail. The shared NSWorkspace fallback now uses full-color page
+  artwork for documents. The rebuilt ISO showed white pages and preserved
+  the PNG thumbnail, but `budget.csv` still used the same lined page as the
+  text files instead of the intended grid. On `pearos-icon-registry-live.iso`,
+  Finder logged `resource type=public.data` for `budget.csv` and passed
+  `public.comma-separated-values-text` to the resolver instead. QEMU showed
+  the grid on the desktop and in Finder, distinct from the text pages;
+  `photo.png` retained its thumbnail (`bug-audit-2.ppm`).
+  The 128-point icon callbacks for all seven entries ran on the main
+  thread before Finder reported the browser ready. The first-draw patch
+  stores those images immediately and keeps redraw callbacks deferred.
+  On a fresh `pearos-icon-registry-verified-live.iso` boot, all seven icons
+  were visible at the first browser-ready capture (`bug-audit-1.ppm`).
+- **Additional submenu coverage:** On the samples ISO, hovering Sort By in
+  the desktop context menu opened its choices. Hovering Options in the Dock
+  Apps tile context menu opened Keep in Dock, Open at Login, and Show in
+  Finder without a click.
+- **Populated Finder submenu still missing:** On the latest two-vCPU live
+  session, selected `Terminal.app` in Finder's Applications view, opened File,
+  and hovered Open With. The menu item became blue and displayed its submenu
+  chevron, but no child menu appeared after the stable-screen wait. Captured
+  in `/tmp/opencode/bug-audit-1.ppm`. This is distinct from the earlier
+  no-selection test. Finder expects `menuWillOpen:` to fill Open With for
+  the selected path, but the shared popup backend was snapshotting rows
+  without calling its delegate. The AppKit patch calls both preparation
+  callbacks before snapshotting rows and checks for an empty child afterward.
+  On the rebuilt ISO, selected `Desktop-QEMU-check.txt` in Finder Recents
+  and hovered File > Open With. The “Other…” child opened without a click
+  (`bug-audit-1.ppm`).
+- **Populated Finder submenu:** On the existing two-vCPU diagnostic boot,
+  opened Finder's View menu and hovered Sort By at approximately (270,203)
+  without clicking. After delayed compositing, a populated submenu opened to
+  its right with None, Name, Kind and other sort choices; captured in
+  `/tmp/opencode/bug-audit-1.ppm`. This demonstrates hover opening for this
+  submenu, but does not establish behavior for nearly all other submenus.
+- **Finder submenu audit interrupted:** Opened Finder View, which listed
+  Sort By and other submenu arrows. An initial hover attempt followed a
+  delayed toggle that had already closed the menu, so it cannot establish
+  submenu behavior. Reopened View; its popup was logged, but QEMU then
+  exited with host process status -9 before the hover could be tested.
+  No conclusion about populated application submenus is warranted.
+- **Current wheel audit:** With Finder focused on `/` in the same 1280×720
+  boot, sent ten wheel-down events over the populated file grid at (750,450).
+  Once the delayed redraw settled, the top folder row moved upward by about
+  10 pixels (Applications label from y≈250 to y≈240). The wheel is therefore
+  delivered in this view, but moves roughly one pixel per event in this
+  attempt. This does not verify Activity Monitor's table scrolling.
+- **Current single-boot audit:** Right-clicked the Pear Store tile at
+  (959,680); Dock logged a 120×87 menu at (900,551). Moving the pointer
+  to (950,594) highlighted Options and opened its submenu. Moving to
+  (1080,638) highlighted Show in Finder, the row actually under the pointer,
+  rather than Keep in Dock. A subsequent click was sent, but Finder launch
+  and compositing were still in progress and the resulting action was not
+  established; this is evidence for hover alignment only, not selection.
+- **Selection follow-up:** Reopened the Pear Store menu and hovered Options;
+  the submenu showed Keep in Dock checked. Clicked that top submenu row at
+  (1070,593). After the redraw completed, the Pear Store tile disappeared
+  from the Dock, consistent with unpinning the nonrunning application.
+  Together with the matching row highlights above, this did not reproduce
+  the reported vertically reversed Dock menu hit testing.
 - In `verify75`, Activity Monitor appeared as a running unpinned Dock tile.
   Its right-click menu showed Quit; selecting it logged a quit notification
   for PID 24, closed the window, and removed the unpinned tile. The menu and
@@ -288,6 +1158,20 @@
   `Activity Monitor[24] appkit-ls: reopened primary window Activity Monitor visible=1`.
 
 [x] - BUG-015: Dragging Finder's lower-right edge does not resize its window
+- **Current general-resize retest:** In the current 1280×720 two-vCPU boot,
+  the Finder window initially spanned approximately (180,96)–(1100,616).
+  Pressed near (1098,612), dragged to approximately (999,540), and released
+  using QMP absolute tablet events. After compositing settled, its right edge
+  was at approximately x=1002 while the left edge remained at x=180; the
+  bottom remained near y=616. Horizontal resizing therefore works in this
+  attempt, but this does not establish vertical/corner behavior or whether
+  a minimum height constrained the result.
+- **Later settled frame:** The same corner drag eventually finished drawing
+  at approximately (180,96)–(1002,544): the top-left stayed fixed and both
+  width and height decreased by about the requested amounts. The intermediate
+  frame above was captured before the vertical resize finished compositing.
+  A subsequent attempted bottom-edge growth began at the old y=612 location,
+  outside the now-shorter window, and is not evidence about that edge.
 - **Issue Details**: On the 1280×800 desktop, the normal-size Finder Recents
   window occupied approximately x=259–1181 and y=107–576. Used absolute QMP
   tablet input to press the left button at the lower-right edge near (1178,573),
@@ -425,6 +1309,21 @@
   Terminal run.
 
 - [ ] - BUG-019: Finder and Activity Monitor content icons are missing
+- **Live icon retest (current appearance ISO):** On a 1280×720, two-vCPU
+  UEFI boot, opened Finder and selected `/` in its sidebar. The initial
+  settled capture showed directory labels without their artwork; clicking
+  the Applications item at approximately (455,248) triggered a redraw and
+  the root directory then displayed blue folder icons for Applications,
+  bin, Library, System, and the other visible directories. The sidebar
+  symbols were also visible. This confirms folder icons can render but
+  exposes a delayed/incomplete initial repaint; it does not verify document
+  file-type icons or establish that every missing-icon report is resolved.
+- **Document-type follow-up in the same boot:** Created `note.txt`,
+  `page.html`, and `data.json` in a temporary guest folder and navigated
+  there in Finder. After the asynchronous redraw completed, all three files
+  displayed an icon; each used the same generic black document artwork.
+  This verifies that these three document entries are not blank, but does
+  not establish correct type-specific icons or coverage in other apps.
 - **Current retest (`verify75`):** Activity Monitor's Stop toolbar button now
   displays the intended circled X, and Finder, Dock, and Activity Monitor
   process icons are visible. The earlier note about the Stop glyph is outdated;

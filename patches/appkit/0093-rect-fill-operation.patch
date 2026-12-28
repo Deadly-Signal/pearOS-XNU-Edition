@@ -1,0 +1,47 @@
+diff --git a/decompiled/src/OpenPanels.m b/decompiled/src/OpenPanels.m
+index c8de0a6f2f323aa5650914c0e8f564db18ad1743..90d8e7cf45576f93065f0d6da58a37231b5cfb18 100644
+--- a/decompiled/src/OpenPanels.m
++++ b/decompiled/src/OpenPanels.m
+@@ -158,15 +158,40 @@ int NSApplicationMain(int argc, const char *argv[])
+     }
+     return 0;
+ }
+-void NSRectFillUsingOperation(CGRect r, NSInteger op) { NSRectFill(r); }
++/* The operation selects the Porter-Duff blend mode; filling with Copy
++ * here erased the destination, which turned SourceAtop symbol tints into
++ * solid white squares. */
++static CGBlendMode OpenBlendModeForOperation(NSInteger op)
++{
++    static CGBlendMode table[] = {
++        kCGBlendModeClear, kCGBlendModeCopy, kCGBlendModeNormal,
++        kCGBlendModeSourceIn, kCGBlendModeSourceOut, kCGBlendModeSourceAtop,
++        kCGBlendModeDestinationOver, kCGBlendModeDestinationIn,
++        kCGBlendModeDestinationOut, kCGBlendModeDestinationAtop,
++        kCGBlendModeXOR, kCGBlendModePlusDarker, kCGBlendModeNormal,
++        kCGBlendModePlusLighter };
++    return (op >= 0 && op < (NSInteger)(sizeof table / sizeof table[0]))
++        ? table[op] : kCGBlendModeCopy;
++}
++void NSRectFillUsingOperation(CGRect r, NSInteger op)
++{
++    CGContextRef cg = [[NSGraphicsContext currentContext] CGContext]; if (!cg) return;
++    CGContextSaveGState(cg);
++    CGContextSetBlendMode(cg, OpenBlendModeForOperation(op));
++    CGContextFillRect(cg, r);
++    CGContextRestoreGState(cg);
++}
+ void NSFrameRectWithWidthUsingOperation(CGRect r, CGFloat w, NSInteger op)
+ {
+     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext]; if (!cg) return;
++    CGContextSaveGState(cg);
++    CGContextSetBlendMode(cg, OpenBlendModeForOperation(op));
+     CGContextFillRect(cg, CGRectMake(r.origin.x, r.origin.y, r.size.width, w)); CGContextFillRect(cg, CGRectMake(r.origin.x, r.origin.y + r.size.height - w, r.size.width, w));
+     CGContextFillRect(cg, CGRectMake(r.origin.x, r.origin.y, w, r.size.height)); CGContextFillRect(cg, CGRectMake(r.origin.x + r.size.width - w, r.origin.y, w, r.size.height));
++    CGContextRestoreGState(cg);
+ }
+ /* Swift overlay: CGRect.fill(using:) / CGRect.frame(withWidth:using:) — the arguments come in registers like in C (x y w h in xmm0-3, the operation in rdi) */
+ void open_swift_fill(double x, double y, double w, double h, long op) __asm__("_$sSo6CGRectV6AppKitE4fill5usingySo22NSCompositingOperationV_tF");
+-void open_swift_fill(double x, double y, double w, double h, long op) { NSRectFill(CGRectMake(x, y, w, h)); }
++void open_swift_fill(double x, double y, double w, double h, long op) { NSRectFillUsingOperation(CGRectMake(x, y, w, h), op); }
+ void open_swift_frame(double x, double y, double w, double h, double fw, long op) __asm__("_$sSo6CGRectV6AppKitE5frame9withWidth5usingy12CoreGraphics7CGFloatV_So22NSCompositingOperationVtF");
+ void open_swift_frame(double x, double y, double w, double h, double fw, long op) { NSFrameRectWithWidthUsingOperation(CGRectMake(x, y, w, h), fw, op); }

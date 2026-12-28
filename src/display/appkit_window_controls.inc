@@ -53,6 +53,29 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
  * when its surface is ordered out. Keep only that surface and the latest
  * visible one; intermediate frames can be retired immediately. */
 static OpenWin *resizeGrab;
+static void PearRetireSurface(OpenWin *surface);
+
+/* The backing store is a fixed-size mapping. A model-only frame change
+ * lets glass grow past the bitmap, clipping newly revealed content. */
+void PearSetWindowFrame(NSWindow *window, CGRect frame, BOOL display)
+{
+    CGRect previous = [window _openFrame];
+    OpenWin *surface = OpenWinOf(window, NO);
+    BOOL resize = !CGSizeEqualToSize(previous.size, frame.size);
+    if (resize && surface && surface->shown) {
+        [window pearReplaceFrame:frame zoomed:NO];
+        return;
+    }
+    if (resize && surface) {
+        /* Hidden panels get a correctly sized mapping when next ordered in. */
+        objc_setAssociatedObject(window, kOpenWinKey, nil, OBJC_ASSOCIATION_RETAIN);
+        PearRetireSurface(surface);
+        surface = nil;
+    }
+    [window _openSetFrame:frame];
+    if (resize) [[window contentView] setFrame:(CGRect){CGPointZero, frame.size}];
+    if (display && surface && surface->shown) [[window contentView] setNeedsDisplay:YES];
+}
 static void PearRetireSurface(OpenWin *surface)
 {
     surface->shown = NO;
@@ -169,7 +192,42 @@ static void PearEndResize(void)
         /* Content bounds changed; anchor toolbar controls to the new top. */
         extern void PearInstallWindowToolbar(NSWindow *);
         PearInstallWindowToolbar(self);
-        OpenWindowOrderFront(self);
+        /* A replacement surface starts with no slots. Republish the existing
+         * view hierarchy before its first paint, including hidden panels. */
+        extern void OpenWindowGlassRefresh(NSView *);
+        OpenWindowGlassRefresh([self contentView]);
+        /* Paint while hidden, then replace the old surface in one server
+         * request. Ordering it first and retiring the old surface later lets
+         * slow compositing expose both at once, especially for glass panels. */
+        OpenWindowDisplay(self);
+        const ws_win *windows[] = { &fresh->win, &old->win };
+        const int operations[] = { WS_ABOVE, WS_OUT };
+        const ws_wid relatives[] = { old->win.id, 0 };
+        int swapRC = ws_win_order_list(sConn, windows, operations, relatives, 2);
+        if (swapRC) {
+            NSLog(@"open: surface swap failed old=%u new=%u rc=%d",
+                  old->win.id, fresh->win.id, swapRC);
+        } else {
+            fresh->shown = YES;
+            fresh->mini = NO;
+            old->shown = NO;
+            if (sKeyWindow == self) {
+                int keyRC = ws_win_set_key(sConn, &fresh->win);
+                if (keyRC)
+                    NSLog(@"open: surface swap focus failed old=%u new=%u rc=%d",
+                          old->win.id, fresh->win.id, keyRC);
+            }
+            if (getenv("OPEN_DEBUG"))
+                fprintf(stderr, "open: surface swap old=%u new=%u frame=%.0f,%.0f %.0fx%.0f\n",
+                        old->win.id, fresh->win.id, next.origin.x, next.origin.y,
+                        next.size.width, next.size.height);
+        }
+        if (fresh->shown && sKeyWindow == self) {
+            /* Keep the old keyboard target until input reaches the new id.
+             * Mouse coordinates and focus changes remain surface-specific. */
+            fresh->priorKeyIDs = old->priorKeyIDs ?: [NSMutableSet set];
+            [fresh->priorKeyIDs addObject:@(old->win.id)];
+        }
     }
     if (!fresh || !fresh->shown) {
         objc_setAssociatedObject(self, kOpenWinKey, old, OBJC_ASSOCIATION_RETAIN);

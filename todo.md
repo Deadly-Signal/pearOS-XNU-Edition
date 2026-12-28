@@ -285,9 +285,8 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 - [ ] Bring up `AppKit`, `QuartzCore` and `CoreGraphics` equivalents.
       Finder list rows now render after a locally verified shared NSView
       autoresizing change. Outline double-click folder navigation also passed
-      a rebuilt-ISO live check;
-      NSBrowser still needs item-based rows, index-path selection and drawing
-      before Finder column-view navigation can be verified.
+      a rebuilt-ISO live check. Finder folder navigation has also passed
+      live checks in icon and column views.
       `scripts/build-desktop-frameworks.sh` cross-builds all pinned BSD
       QuartzCore sources and AppKit implementation modules, and links an AppKit
       GUI smoke application. The standalone duplicate
@@ -506,8 +505,11 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
 - [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
       session. The fresh-ISO local desktop regression separately verifies Dock
       startup/crash assertions and pinned launches for TextEdit, Activity
-      Monitor, Console and Script Editor; this item remains open because Control
-      Center and Spotlight themselves are not integrated.
+      Monitor, Console and Script Editor. Spotlight now starts with the session
+       and displays indexed applications. A two-vCPU ISO boot displayed a
+       complete Notes query and results, and published all 139 Apps icons;
+       Apps startup and expanded-search rasterization remain slow under TCG.
+       Control Center remains unintegrated.
 - [ ] Connect InputMethodKit's in-process controllers to desktop text clients
       across processes and verify AinuIM marked text, editing and commit in QEMU.
 - [ ] Validate the staged PureDarwin Carbon/HIToolbox keyboard-layout subset
@@ -606,8 +608,8 @@ Offline firmware replay does not establish live hardware correctness.
   compiler's own runtime (profile instrumentation); it links only when LTO is
   enabled.
 - **QEMU acceleration:** use KVM for x86_64 guests where the host and runner
-  expose it; TCG remains the portable fallback. Desktop-test performance has
-  not yet been measured.
+  expose it; TCG remains the portable fallback. Desktop responsiveness under
+  two-vCPU TCG remains a work in progress; see `BUGLIST.md`.
 - **GUI is the hard part:** WindowServer/SkyLight, PearFramebuffer/PearHID,
   and the staged AppKit/QuartzCore smoke path pass the QEMU pixel/input
   regression with the source-built Onyx2D/CoreGraphics pair. The verified path

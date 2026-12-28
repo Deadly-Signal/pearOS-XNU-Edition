@@ -7,6 +7,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Never hardcode user path in code (like home dir) nor `/tmp/opencode`. Code must work anywhere, generalize them all.
 - Never guess at bugs, always reproduce whenever possible.
 - Always push directly to the default branch.
+- Keep your responses concise by default.
 - Use meson build (and cargo for rust subprojects).
 - Fix rust warnings when possible.
 - Include the `SPDX-License-Identifier: MIT` to our own code.
@@ -17,7 +18,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Instead of creating more tests, use your QEMU MCP to interact with the VM directly if available.
 - **QEMU MCP boot recipe** (pearOS desktop ISO):
   - Copy the OVMF vars template to a fresh temp file first (e.g. `cp /usr/share/OVMF/OVMF_VARS_4M.fd "$TMPDIR/pearos-ovmf-vars.fd"`), then call `qemu_boot` with `name`, `iso="build/pearos-appearance-live.iso"`, `memory_mb=2048`, `smp=2`, `machine="q35"`, `cpu="Haswell"`, and `extra_args="-drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,unit=1,file=$TMPDIR/pearos-ovmf-vars.fd -device virtio-gpu-pci,disable-legacy=on -device virtio-tablet-pci -vga none"`. Do not add `-accel kvm` unconditionally.
-  - Wait for `WindowServer` on the serial log, then `qemu_wait_screen`; Dock icons load asynchronously under emulation, so allow extra time and keep a `qemu_qmp` `screendump` PPM of each desktop attempt under `$TMPDIR`.
+  - Wait for `WindowServer` on the serial log, then `qemu_wait_screen`; Dock icons load asynchronously under emulation, so allow extra time and keep a `qemu_qmp` `screendump` PPM of each desktop attempt under `$TMPDIR` (e.g /tmp/opencode).
 - Avoid hardcoding anything that is meant to change later; it also applies to the OS desktop shell (it should never own other apps in the same binary for instance); **You should use upstream pearOS-bsd implementations instead of inventing custom ones whenever possible.**
 - GitHub CLI is available.
 - There are no time constraints.
@@ -32,7 +33,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Always keep `patches/` up-to-date.
 - Do not create multiple unnecessary/irrelevant docs.
 - **Important: You should prefer copying and editing the source file directly into a temp directory, and then create a patch file out of the edited file.** Also explicitly tell this to all subagents when they need to modify files. Generate patches from Git (`git diff --full-index` or `git format-patch`) and apply them with `git apply --3way` / `git am --3way`; do not hand-edit hunk headers or rely on `patch --fuzz`. See `docs/PATCHING.md`.
-- README should be short and concise.
+- README should be short and concise. Keep all other docs concise.
 - Always commit both `xnu` (xnu must be pushed first) and this local repo and keep them in sync.
 - Prefer early return for failure/success on test scripts whenever possible.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
@@ -110,4 +111,4 @@ You are able to inspect all of their repos with: https://api.github.com/orgs/pea
 12. [LaunchServices](https://github.com/pearOS-bsd/LaunchServices) — app registration, icons, file types, and desktop pictures.
 13. [apps](https://github.com/pearOS-bsd/apps) — Dock, Finder, menu bar, login window, and other desktop apps.
 14. [iso](https://github.com/pearOS-bsd/iso) — assembles the components into a bootable image.
-- Most of pearOS-bsd repositories listed above are constantly getting new commits updates (multiple commits per day). You should always update them in `third_party/`
+- Most of pearOS-bsd repositories listed above are constantly getting new commits updates (multiple commits per day). You should always update them in `third_party/`, but you must review what upstream changed first so you can do a safer update.

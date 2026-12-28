@@ -1,0 +1,64 @@
+diff --git a/decompiled/src/OpenMenuBar.m b/decompiled/src/OpenMenuBar.m
+index 5e64a21d9ec02c3160a8753e3508d224b246651b..6612ee910a6f48eef47e4b0bffe75b814fc7cb09 100644
+--- a/decompiled/src/OpenMenuBar.m
++++ b/decompiled/src/OpenMenuBar.m
+@@ -19,6 +19,11 @@
+ @interface NSApplication (OpenModalDecl) - (NSInteger)runModalForWindow:(NSWindow *)w; - (void)stopModalWithCode:(NSInteger)c; @end
+ extern BOOL OpenModalIsWindow(NSWindow *w);
+ @interface NSMenuItem (OpenHidden) - (BOOL)isHidden; @end
++@protocol OpenMenuLifecycle <NSObject>
++@optional
++- (void)menuNeedsUpdate:(NSMenu *)menu;
++- (void)menuWillOpen:(NSMenu *)menu;
++@end
+ 
+ 
+ static void Txt(CGContextRef cg, NSString *t, CGFloat x, CGFloat cy, BOOL bold, CGFloat alpha)
+@@ -136,9 +141,17 @@ static NSMutableArray *sPopupLevels;
+ static NSMenuItem *sPopupChosen;
+ static OpenMenuLevel *OpenPopupMakeLevel(NSMenu *menu, CGFloat x, CGFloat y, OpenMenuLevel *parent, NSInteger parentRow)
+ {
++    // Delegates can populate a menu lazily. Ask before snapshotting its rows
++    // and before making the popup key, while the app still owns the selection.
++    id<OpenMenuLifecycle> delegate = menu.delegate;
++    if ([delegate respondsToSelector:@selector(menuNeedsUpdate:)])
++        [delegate menuNeedsUpdate:menu];
++    if ([delegate respondsToSelector:@selector(menuWillOpen:)])
++        [delegate menuWillOpen:menu];
+     NSMutableArray *vis = [NSMutableArray new];
+     for (NSMenuItem *it in [menu itemArray])
+         if (![it respondsToSelector:@selector(isHidden)] || ![it isHidden]) [vis addObject:it];
++    if (vis.count == 0) return nil;
+     CGFloat W = 120;
+     for (NSMenuItem *it in vis) {
+         CGFloat w = 21 + TxtW([it title] ?: @"", NO) + ([[it keyEquivalent] length] ? 44 : 0) + ([it submenu] ? 20 : 0) + 24;
+@@ -195,8 +208,7 @@ static void OpenPopupHover(OpenMenuList *view, NSInteger row)
+     if (idx == NSNotFound) return;
+     OpenMenuLevel *level = sPopupLevels[idx];
+     NSMenuItem *it = row >= 0 && row < (NSInteger)level.items.count ? level.items[row] : nil;
+-    BOOL wantsSubmenu = it && [it isEnabled] && ![it isSeparatorItem] &&
+-        [it submenu] && [[it submenu] numberOfItems] > 0;
++    BOOL wantsSubmenu = it && [it isEnabled] && ![it isSeparatorItem] && [it submenu];
+     if (!wantsSubmenu) { OpenPopupCloseBelow(idx + 1); return; }
+     OpenMenuLevel *next = idx + 1 < sPopupLevels.count ? sPopupLevels[idx + 1] : nil;
+     if (next && next.parent == level && next.parentRow == row) return;
+@@ -216,7 +228,7 @@ static void OpenPopupClick(OpenMenuList *view, NSInteger row)
+     if (!level || row < 0 || row >= (NSInteger)level.items.count) return;
+     NSMenuItem *it = level.items[row];
+     if (![it isEnabled] || [it isSeparatorItem]) return;
+-    if ([it submenu] && [[it submenu] numberOfItems] > 0) { OpenPopupHover(view, row); return; }
++    if ([it submenu]) { OpenPopupHover(view, row); return; }
+     sPopupChosen = it;
+     [NSApp stopModalWithCode:1000];
+ }
+@@ -234,6 +246,10 @@ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+     sPopupLevels = [NSMutableArray new];
+     sPopupChosen = nil;
+     OpenMenuLevel *root = OpenPopupMakeLevel(m, x, y, nil, -1);
++    if (!root) {
++        sPopupLevels = nil;
++        return nil;
++    }
+     sActivePopupWindow = root.window;
+     sActivePopupTitle = [title copy];
+     sOpenPopupWindows++;

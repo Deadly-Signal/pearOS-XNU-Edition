@@ -160,6 +160,47 @@ for package in \
     [ -n "$package" ] && copy_package "$package"
 done
 
+# NSProcessInfo and other clients read this system-wide metadata, not the
+# kernel release. Keep the product version tied to the project's Meson
+# release rather than claiming compatibility with an unrelated macOS version.
+product_version=$(awk -F "'" '/^[[:space:]]*version:[[:space:]]/ { print $2; exit }' "$ROOT/meson.build")
+if [[ ! $product_version =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+    echo "stage-pearos-userland.sh: invalid Meson project version: $product_version" >&2
+    exit 1
+fi
+# LaunchServices compares macOS bundle requirements with this separate
+# compatibility target, not with pearOS's own release number. This preserves
+# its previous 26.0 default; it does not imply complete macOS API coverage.
+macos_compat_version=${PEAROS_MACOS_COMPAT_VERSION:-26.0}
+if [[ ! $macos_compat_version =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+    echo "stage-pearos-userland.sh: invalid macOS compatibility version: $macos_compat_version" >&2
+    exit 1
+fi
+system_version=$DEST/System/Library/CoreServices/SystemVersion.plist
+mkdir -p "$(dirname "$system_version")"
+cat >"$system_version" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>ProductName</key><string>pearOS XNU Edition</string>
+    <key>ProductVersion</key><string>$product_version</string>
+    <key>ProductUserVisibleVersion</key><string>$product_version</string>
+    <key>PearOSMacOSCompatibilityVersion</key><string>$macos_compat_version</string>
+</dict></plist>
+EOF
+chmod 0644 "$system_version"
+
+# A writable installation can replace these defaults with its configured
+# hostname and matching local resolver entry. Do not overwrite either file
+# when staging an existing system tree.
+mkdir -p "$DEST/etc"
+if [ ! -e "$DEST/etc/hostname" ]; then
+    printf '%s\n' pearos >"$DEST/etc/hostname"
+fi
+if [ ! -e "$DEST/etc/hosts" ]; then
+    printf '%s\n' '127.0.0.1 pearos localhost' '::1 localhost' >"$DEST/etc/hosts"
+fi
+
 # Some open clients and SDK-produced binaries retain Apple's historical
 # Foundation/AppKit version-C install paths. PureDarwin's runtime is version A;
 # keep both names pointed at that same upstream framework implementation.
@@ -425,6 +466,14 @@ if [ -d "$OUT/apps" ]; then
     fi
 fi
 
+# Start the standalone Spotlight service only when its bundle was staged.
+# Its Applications view receives Dock launcher notifications independently of
+# the menu bar process.
+if [ -x "$DEST/Applications/pearOS/spotlight-cocoa/Spotlight.app/Contents/MacOS/Spotlight" ]; then
+    install_job_plist "$ROOT/scripts/lib/pearos-spotlight.plist" \
+        /usr/libexec/pearos/jobs/org.pearos.Spotlight.plist
+fi
+
 # Keep focused framework regression clients in the guest so the desktop ISO
 # test exercises the same staged dynamic-link environment as real applications.
 for runtime_test in automator-framework-test mapkit-framework-test; do
@@ -544,6 +593,31 @@ stage_runtime_closure() {
     done
 }
 stage_runtime_closure
+
+# Seed the live desktop with usable examples, like the BSD preview.
+desktop=$DEST/var/root/Desktop
+install -d -m 0755 "$desktop/Photos" "$desktop/Projects" "$desktop/Documents Archive"
+cat >"$desktop/Welcome.txt" <<'EOF'
+Welcome to pearOS XNU Edition!
+
+Explore your files in Finder or launch an app from the Dock.
+EOF
+cat >"$desktop/Notes.txt" <<'EOF'
+This is an example text file on the live desktop.
+EOF
+cat >"$desktop/budget.csv" <<'EOF'
+Category,Amount
+Supplies,25
+Travel,50
+EOF
+python3 - "$desktop/photo.png" <<'PY'
+import sys
+
+from PIL import Image, ImageOps
+
+gradient = Image.linear_gradient("L").rotate(90).resize((320, 200))
+ImageOps.colorize(gradient, "#2866a6", "#ffb86c", mid="#7658ac").save(sys.argv[1])
+PY
 
 # The PureDarwin libSystem facade exports these compatibility install names;
 # preserve the paths expected by the dynamic loader.

@@ -1,0 +1,34 @@
+diff --git a/decompiled/src/NSWorkspace.m b/decompiled/src/NSWorkspace.m
+index a124f44b9b4450a5f41cb42e472148f02721ea0c..de9a6795539615533a7784a594ac38dc7e754ec0 100644
+--- a/decompiled/src/NSWorkspace.m
++++ b/decompiled/src/NSWorkspace.m
+@@ -138,6 +138,7 @@ static NSImage *WSBundleResourceIcon(NSString *path)
+  * macOS-style blue folder, used when IconServices and app resources cannot
+  * supply a directory icon. */
+ extern NSImage *PearCreateFolderIcon(CGFloat pointSize);
++extern NSImage *PearCreateDocumentIcon(NSString *style);
+ 
+ static NSImage *WSSystemTypeIcon(NSString *type)
+ {
+@@ -155,9 +156,18 @@ static NSImage *WSSystemTypeIcon(NSString *type)
+         symbol = @"square.grid.2x2";
+     else if ([type hasPrefix:@"public.image"])
+         symbol = @"photo";
+-    else if ([type hasPrefix:@"public.plain-text"] ||
+-             [type hasPrefix:@"public.text"])
+-        symbol = @"doc.text.fill";
++    else {
++        NSString *style = @"doc.fill";
++        if ([type isEqualToString:@"public.comma-separated-values-text"] ||
++            [type isEqualToString:@"public.tab-separated-values-text"] ||
++            [type isEqualToString:@"csv"] || [type isEqualToString:@"tsv"])
++            style = @"doc.table";
++        else if ([type hasPrefix:@"public.plain-text"] ||
++                 [type hasPrefix:@"public.text"] || [type isEqualToString:@"txt"])
++            style = @"doc.text";
++        NSImage *document = PearCreateDocumentIcon(style);
++        if (document) return document;
++    }
+ 
+     NSImage *image = [NSImage imageWithSystemSymbolName:symbol
+                                 accessibilityDescription:nil];

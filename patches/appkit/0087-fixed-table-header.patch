@@ -1,0 +1,61 @@
+diff --git a/decompiled/src/OpenControls.m b/decompiled/src/OpenControls.m
+index 3a3d8c76ceab65709d03ffad038f2e6ef3fa8a3e..6e7359a40a346ad7e25521726ddf2ba0aedf841c 100644
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -163,13 +163,21 @@ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+ - (void)setDelegate:(id)d { PUT(self, kTDG, d); }
+ - (id)delegate { return STORE(self, kTDG); }
+ - (NSInteger)selectedRow { NSNumber *n = STORE(self, kTSel); return n ? [n integerValue] : -1; }
++extern CGFloat PearTableScrollOffset(NSView *table);
+ - (CGFloat)_openRowHeight { CGFloat h = [self rowHeight]; return h > 0 ? h : 24; }
+ - (void)drawRect:(CGRect)dirty
+ {
+     CGContextRef cg = CG(); if (!cg) return;
+     id<OpenTableDS> ds = [self dataSource]; CGRect b = [self bounds]; CGFloat rh = [self _openRowHeight];
+     NSInteger n = [ds respondsToSelector:@selector(numberOfRowsInTableView:)] ? [ds numberOfRowsInTableView:self] : 0;
+-    [self _openDrawHeaderInContext:cg bounds:b rowHeight:rh];
++    /* Keep the header at the inset viewport top as the document moves. */
++    CGRect header = b;
++    header.size.height -= PearTableScrollOffset(self);
++    [self _openDrawHeaderInContext:cg bounds:header rowHeight:rh];
++    CGRect rows = CGRectMake(0, 0, b.size.width, MAX(0, header.size.height - rh));
++    CGContextSaveGState(cg);
++    CGContextClipToRect(cg, rows);
++    dirty = CGRectIntersection(dirty, rows);
+     BOOL dark = PearThemeIsDark();
+     /* Avoid constructing view-based cells outside the invalidated rows. */
+     for (NSInteger r = 0; r < n; r++) {
+@@ -205,6 +213,7 @@ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+             x += [c width];
+         }
+     }
++    CGContextRestoreGState(cg);
+ }
+ - (void)mouseDown:(NSEvent *)e
+ {
+@@ -391,12 +400,10 @@ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+ }
+ - (void)_openHandleMouseDown:(NSEvent *)event
+ {
+-    CGPoint point = [event locationInWindow];
+-    for (NSView *view = self; view && view != [[self window] contentView]; view = [view superview]) {
+-        point.x -= [view frame].origin.x;
+-        point.y -= [view frame].origin.y;
+-    }
+-    CGFloat fromTop = [self bounds].size.height - point.y;
++    CGPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
++    CGFloat offset = PearTableScrollOffset(self);
++    CGFloat fromTop = [self bounds].size.height - offset - point.y;
++    if (fromTop < 0) return;
+     CGFloat rowHeight = [self _openRowHeight];
+     if (fromTop < rowHeight) {
+         CGFloat x = 0;
+@@ -423,7 +430,7 @@ static char kVIdentifier, kColumnHeaderCell, kColumnSortDescriptor;
+         }
+         return;
+     }
+-    NSInteger row = (NSInteger)((fromTop - rowHeight) / rowHeight);
++    NSInteger row = (NSInteger)((fromTop + offset - rowHeight) / rowHeight);
+     if (row >= 0 && row < [self numberOfRows]) {
+         PUT(self, kTSel, @(row));
+         [self display];
