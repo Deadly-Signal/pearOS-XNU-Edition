@@ -1,0 +1,40 @@
+diff --git a/src/Libraries/dyld4/upstream/dyld/dyldMain.cpp b/src/Libraries/dyld4/upstream/dyld/dyldMain.cpp
+index f9d9f3fbab764cf497c330df58dc64d95fee219d..cb91d3a5edc1daf19a7cf9f31e9207870ad37ba9 100644
+--- a/src/Libraries/dyld4/upstream/dyld/dyldMain.cpp
++++ b/src/Libraries/dyld4/upstream/dyld/dyldMain.cpp
+@@ -974,6 +974,8 @@ __attribute__((noinline)) static MainFunc prepare(APIs& state, const Header* dyl
+ #endif
+     }
+ 
++    // Diagnostic builds only: correlate the initializer interval with AppKit +load.
++    ::_simple_dprintf(2, "pear-dyld: pid=%d initializers begin\n", state.config.process.pid);
+ #if !SUPPPORT_PRE_LC_MAIN
+     // run all initializers
+     state.externallyViewable->notifyMonitorOfDyldBeforeInitializers();
+@@ -998,6 +1000,7 @@ __attribute__((noinline)) static MainFunc prepare(APIs& state, const Header* dyl
+         state.runAllInitializersForMain();
+ #endif // !SUPPPORT_PRE_LC_MAIN
+ 
++    ::_simple_dprintf(2, "pear-dyld: pid=%d initializers returned\n", state.config.process.pid);
+     // notify we are about to call main
+     state.externallyViewable->notifyMonitorOfMainCalled();
+ 
+@@ -1368,6 +1371,8 @@ void start(KernelArgs* kernArgs, void* prevDyldMH, void* dyldSharedCache)
+ #endif
+     // Do any set up needed by any linked static libraries
+     initializeLibc(kernArgs, dyldSharedCache);
++    // The loader is rebased and its static libc is usable at this point.
++    ::_simple_dprintf(2, "pear-dyld: pid=%d loader entered\n", getpid());
+ 
+ 
+     Allocator&      allocator   = MemoryManager::defaultAllocator();
+@@ -1413,6 +1418,9 @@ void start(KernelArgs* kernArgs, void* prevDyldMH, void* dyldSharedCache)
+         allocator.setBestFit(true);
+         // use placement new to construct ProcessConfig object in the Allocator pool
+         ProcessConfig& config  = *new (allocator.aligned_alloc(alignof(ProcessConfig), sizeof(ProcessConfig))) ProcessConfig(kernArgs, sSyscallDelegate, allocator);
++        ::_simple_dprintf(2, "pear-dyld: pid=%d allowPrint=%d libraries=%d initializers=%d\n",
++                          config.process.pid, config.security.allowEnvVarsPrint,
++                          config.log.libraries, config.log.initializers);
+         // create APIs (aka RuntimeState) object in the allocator
+         state = new (allocator.aligned_alloc(alignof(APIs), sizeof(APIs))) APIs(config, locks, allocator);
+         MemoryManager::memoryManager().setProtectedStack(state->protectedStack());

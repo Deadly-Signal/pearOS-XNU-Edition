@@ -672,38 +672,36 @@ static NSMutableDictionary *PearViewDict(id v)
 - (void)setBezelColor:(NSColor *)c { PearViewDict(self)[@"bezel"] = c; [self display]; }
 @end
 
-/* NSButtonCell's image getter is absent in the hosted AppKit runtime even
- * though NSCell owns the image ivar and setter. The cell draws through this
- * getter, so retain the compatibility image alongside the superclass state. */
-static const void *kPearButtonCellImageKey = &kPearButtonCellImageKey;
-/* NSButtonCell's public header does not redeclare these inherited selectors
- * on NSActionCell, so expose their real NSCell signatures to this compiler. */
-@interface NSActionCell (PearOSCellSuperclassAPI)
+/* The hosted NSCell implements flags only. Provide the SDK's shared storage
+ * here so image buttons inherit real accessors without forwarding a missing
+ * super method back through the receiver's own Objective-C signature. */
+static char kPearCellImageKey;
+static char kPearCellLineBreakKey;
+@interface NSCell (PearOSCellContent)
 - (nullable NSImage *)image;
 - (void)setImage:(nullable NSImage *)image;
-- (NSInteger)lineBreakMode;
-- (void)setLineBreakMode:(NSInteger)mode;
+- (NSUInteger)lineBreakMode;
+- (void)setLineBreakMode:(NSUInteger)mode;
 @end
-@interface NSButtonCell (PearOSButtonCellImage)
-- (nullable NSImage *)image;
-- (void)setImage:(nullable NSImage *)image;
-- (NSInteger)lineBreakMode;
-- (void)setLineBreakMode:(NSInteger)mode;
-@end
-@implementation NSButtonCell (PearOSButtonCellImage)
+@implementation NSCell (PearOSCellContent)
 - (NSImage *)image
 {
-    NSImage *image = objc_getAssociatedObject(self, kPearButtonCellImageKey);
-    return image ?: [super image];
+    return objc_getAssociatedObject(self, &kPearCellImageKey);
 }
 - (void)setImage:(NSImage *)image
 {
-    objc_setAssociatedObject(self, kPearButtonCellImageKey, image,
+    objc_setAssociatedObject(self, &kPearCellImageKey, image,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [super setImage:image];
 }
-- (NSInteger)lineBreakMode { return [super lineBreakMode]; }
-- (void)setLineBreakMode:(NSInteger)mode { [super setLineBreakMode:mode]; }
+- (NSUInteger)lineBreakMode
+{
+    return [objc_getAssociatedObject(self, &kPearCellLineBreakKey) unsignedIntegerValue];
+}
+- (void)setLineBreakMode:(NSUInteger)mode
+{
+    objc_setAssociatedObject(self, &kPearCellLineBreakKey, @(mode),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 @end
 
 /* ------------------------------------------------------------- NSTextField */
@@ -904,7 +902,57 @@ extern BOOL PearThemeIsDark(void);
 extern BOOL PearThemeIsDark(void);
 extern CGFloat PearToolbarHeightForWindow(NSWindow *window);
 
+/* The generic missing-selector fallback treats setter arguments as objects.
+ * These SDK properties are scalars (including the signed -1 default style);
+ * keep them on the normal Objective-C dispatch path during table setup. */
+@interface NSTableView (PearOSTableConfiguration)
+@property NSInteger rowSizeStyle;
+@property BOOL floatsGroupRows;
+@property BOOL usesAlternatingRowBackgroundColors;
+@property BOOL allowsMultipleSelection;
+@property NSUInteger columnAutoresizingStyle;
+@end
+
+@implementation NSTableView (PearOSTableConfiguration)
+- (NSInteger)rowSizeStyle
+{
+    NSNumber *value = PearViewDict(self)[@"rowSizeStyle"];
+    return value ? value.integerValue : 0; // Custom until a style is requested.
+}
+- (void)setRowSizeStyle:(NSInteger)value
+{
+    PearViewDict(self)[@"rowSizeStyle"] = @(value);
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)floatsGroupRows { return [PearViewDict(self)[@"floatsGroupRows"] boolValue]; }
+- (void)setFloatsGroupRows:(BOOL)value
+{
+    PearViewDict(self)[@"floatsGroupRows"] = @(value);
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)usesAlternatingRowBackgroundColors
+{
+    return [PearViewDict(self)[@"alternatingRows"] boolValue];
+}
+- (void)setUsesAlternatingRowBackgroundColors:(BOOL)value
+{
+    PearViewDict(self)[@"alternatingRows"] = @(value);
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)allowsMultipleSelection { return [PearViewDict(self)[@"multipleSelection"] boolValue]; }
+- (void)setAllowsMultipleSelection:(BOOL)value { PearViewDict(self)[@"multipleSelection"] = @(value); }
+- (NSUInteger)columnAutoresizingStyle
+{
+    return [PearViewDict(self)[@"columnAutoresizingStyle"] unsignedIntegerValue];
+}
+- (void)setColumnAutoresizingStyle:(NSUInteger)value
+{
+    PearViewDict(self)[@"columnAutoresizingStyle"] = @(value);
+}
+@end
+
 @interface NSScrollView (PearOSScrollInsetsAPI)
+@property BOOL autohidesScrollers;
 @property BOOL automaticallyAdjustsContentInsets;
 @property NSEdgeInsets contentInsets;
 @property NSEdgeInsets scrollerInsets;
@@ -920,6 +968,12 @@ CGFloat PearTableScrollOffset(NSView *table)
 }
 
 @implementation NSScrollView (PearOSScrollInsetsAPI)
+- (BOOL)autohidesScrollers { return [PearViewDict(self)[@"autohidesScrollers"] boolValue]; }
+- (void)setAutohidesScrollers:(BOOL)value
+{
+    PearViewDict(self)[@"autohidesScrollers"] = @(value);
+    [self setNeedsDisplay:YES];
+}
 - (BOOL)automaticallyAdjustsContentInsets
 {
     NSNumber *v = PearViewDict(self)[@"automaticallyAdjustsContentInsets"];

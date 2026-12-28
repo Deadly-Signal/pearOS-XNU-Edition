@@ -120,6 +120,9 @@ static void PearLSRegister(void)
 {
     if (sRegistered) return;
     sRegistered = YES;
+    /* Distinguish an application that never enters its run loop from one
+     * blocked preparing metadata, loading the client, or waiting for XPC. */
+    fprintf(stderr, "appkit-ls: pid=%d registration begin\n", getpid());
     NSBundle *bundle = [NSBundle mainBundle];
     NSString *bundlePath = PearLSEffectiveBundlePath();
     NSString *exe = [[NSProcessInfo processInfo] arguments].firstObject ?:
@@ -141,9 +144,15 @@ static void PearLSRegister(void)
     info[@"LSDYLDPlatformKey"] = @1;
     info[@"Flavor"] = @3;
     info[@"LSExecutableSDKVersion"] = @"26.5";
+    fprintf(stderr, "appkit-ls: pid=%d loading client name=%s bundle=%s type=%s\n",
+        getpid(), name.UTF8String, bundlePath.UTF8String,
+        [info[@"ApplicationType"] UTF8String]);
     PearLSLoadSymbols();
     if (!sLSCheckIn) { fprintf(stderr, "appkit-ls: LaunchServices client unavailable\n"); return; }
+    fprintf(stderr, "appkit-ls: pid=%d check-in request begin\n", getpid());
     CFDictionaryRef checkedIn = sLSCheckIn(kPearLSDefaultSessionID, (__bridge CFDictionaryRef)info);
+    fprintf(stderr, "appkit-ls: pid=%d check-in request returned result=%p\n",
+        getpid(), (void *)checkedIn);
     if (!checkedIn) {
         fprintf(stderr, "appkit-ls: launchservicesd check-in failed for %s\n", name.UTF8String);
         return;
@@ -167,9 +176,15 @@ static void PearLSRegister(void)
     if (![type isEqualToString:@"Foreground"]) frontable = NO;
     if (frontable && sAppASN) {
         NSDictionary *set = @{ @"LSNotifyApplicationFrontable": @YES };
+        fprintf(stderr, "appkit-ls: pid=%d frontable request begin\n", getpid());
         if (sLSSetInfo) sLSSetInfo(kPearLSDefaultSessionID, sAppASN, (__bridge CFDictionaryRef)set, NULL);
+        fprintf(stderr, "appkit-ls: pid=%d frontable request returned\n", getpid());
     }
-    if (sAppASN && sLSSignalReady) sLSSignalReady(kPearLSDefaultSessionID, sAppASN);
+    if (sAppASN && sLSSignalReady) {
+        fprintf(stderr, "appkit-ls: pid=%d ready request begin\n", getpid());
+        sLSSignalReady(kPearLSDefaultSessionID, sAppASN);
+        fprintf(stderr, "appkit-ls: pid=%d ready request returned\n", getpid());
+    }
     fprintf(stderr, "appkit-ls: checked in %s (%s) asn=%p type=%s\n",
         name.UTF8String, PearLSBundleIdentifier().UTF8String, (void *)sAppASN, type.UTF8String);
     if (checkedIn) CFRelease(checkedIn);
@@ -293,5 +308,6 @@ static void PearLSPostWindowDidBecomeKey(NSWindow *w)
         ((void (*)(id, SEL))originalIMP)(app, @selector(run));
     });
     method_setImplementation(original, replacement);
+    fprintf(stderr, "appkit-ls: pid=%d run hook installed\n", getpid());
 }
 @end

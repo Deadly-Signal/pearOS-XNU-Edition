@@ -18,6 +18,12 @@ the upstream BSD recipes or each app's supported build entry point. It applies
 tracked compatibility patches to private source copies and verifies the
 resulting x86_64 Mach-O binaries before staging.
 
+For early startup diagnostics, build the ISO userland with
+`PEAROS_DYLD_STARTUP_TRACE=1`. The debug build of PureDarwin dyld4 writes
+`pear-dyld:` markers to stderr after loader bootstrap, at process configuration
+and around initializers. Match the PID to AppKit's run hook and registration.
+The trace build has a separate cache entry and does not change AMFI policy.
+
 The pinned `dyld`, `open`, and `darwinator` repositories primarily provide the
 FreeBSD compatibility path. XNU natively executes Mach-O and uses PureDarwin's
 open-source dyld/libSystem runtime, so the FreeBSD `darwinator` kernel module,

@@ -116,50 +116,94 @@ def console_window_visible(width, height, pixels):
 def find_terminal_text(width, height, pixels, search=None):
     """Locate the second line (`hhhhhhhh`) of `echo hhhhhhhh` in Terminal.
 
-    In the default 6x12 mono cells each h has a single ascender above two
-    stems. The window can be placed anywhere by the compositor, so scan the
-    upper content region (above the Dock) for the 48-pixel-wide run on the
-    dark Terminal background and return its (x, y). Fixed screen coordinates
-    made the check depend on the window placement policy.
+    The actual glyph width depends on the resolved font, so group the bright
+    columns of each text line and find eight narrow, evenly spaced glyphs on
+    the dark Terminal canvas. The window can be placed anywhere by the
+    compositor; scan the upper content region (above the Dock) and return the
+    output line's top-left ink coordinate.
 
     search optionally restricts the scan to an (x0, y0, x1, y1) rectangle.
     """
     if search is not None:
         x0, y0, x1, y1 = search
-        left, right = max(0, x0), min(width - 48, x1)
+        left, right = max(0, x0), min(width, x1)
         top, bottom = max(0, y0), min(height - 8, y1)
     else:
         left, right = 48, max(49, min(width - 48, width))
         top, bottom = 80, min(height - 8, 660)
-    span = right - left
-    # Prefix sums of bright pixels per row make the window ink test O(1);
-    # the check runs on every queued screendump while the window is drawn.
-    prefixes = {}
-    for y in range(max(0, top - 2), min(height, bottom + 8)):
-        row_prefix = [0] * (span + 1)
-        for i in range(span):
-            row_prefix[i + 1] = row_prefix[i] + (
-                1 if min(pixel(pixels, width, left + i, y)) > 85 else 0)
-        prefixes[y] = row_prefix
-
-    def ink(y, x):
-        base = x - left
-        return prefixes[y][base + 48] - prefixes[y][base]
 
     def canvas(x, y):
         # Terminal's dark canvas has a blue tint; the title bar is neutral
-        # grey and carries the window title, which would otherwise match the
-        # stem pattern and let the check pass before shell output exists.
+        # and carries the window title, which must not satisfy the check.
         r, g, b = pixel(pixels, width, x, y)
         return max(r, g, b) < 60 and b >= r + 5
 
+    def surround(x, y):
+        # Include the thin antialiased window border beside the first glyph.
+        r, g, b = pixel(pixels, width, x, y)
+        return max(r, g, b) < 100 and b >= r + 3
+
+    rows = []
     for y in range(top, bottom):
-        for x in range(left, right - 47):
-            if not (canvas(x - 2, y + 3) and canvas(x + 47, y + 3)):
+        runs = []
+        for x in range(left, right):
+            if min(pixel(pixels, width, x, y)) <= 85:
                 continue
-            if (6 <= ink(y, x) <= 11 and ink(y + 6, x) >= 14 and
-                    ink(y + 5, x) >= 14 and ink(y - 1, x) < 4):
-                return x, y
+            if not runs or x > runs[-1][1] + 1:
+                runs.append([x, x])
+            else:
+                runs[-1][1] = x
+        if any(end - start + 1 <= 12 and start > 0 and end + 1 < width and
+               surround(start - 1, y) and surround(end + 1, y)
+               for start, end in runs):
+            rows.append(y)
+    bands = []
+    for y in rows:
+        if not bands or y > bands[-1][-1] + 1:
+            bands.append([y])
+        else:
+            bands[-1].append(y)
+    for band in bands:
+        if not 4 <= len(band) <= 20:
+            continue
+        columns = [
+            x for x in range(left, right)
+            if any(min(pixel(pixels, width, x, y)) > 85 for y in band)
+        ]
+        runs = []
+        if columns:
+            start = previous = columns[0]
+            for x in columns[1:]:
+                if x > previous + 1:
+                    runs.append((start, previous))
+                    start = x
+                previous = x
+            runs.append((start, previous))
+        for index in range(max(0, len(runs) - 7)):
+            glyphs = runs[index:index + 8]
+            widths = [end - start + 1 for start, end in glyphs]
+            pitches = [glyphs[k + 1][0] - glyphs[k][0] for k in range(7)]
+            gaps = [glyphs[k + 1][0] - glyphs[k][1] - 1 for k in range(7)]
+            if not (2 <= min(widths) and max(widths) <= 10 and
+                    min(gaps) >= 2 and max(pitches) - min(pitches) <= 2):
+                continue
+            # Each repeated h spans the full line height; punctuation and
+            # mixed prompt words have blank rows and must not match.
+            signatures = [
+                tuple(
+                    sum(min(pixel(pixels, width, x, y)) > 85
+                        for x in range(start, end + 1))
+                    for y in band)
+                for start, end in glyphs
+            ]
+            if any(min(signature) == 0 or
+                   not 15 <= sum(signature) <= 50
+                   for signature in signatures):
+                continue
+            background_y = min(height - 1, band[-1] + 4)
+            if (canvas(glyphs[0][0], background_y) and
+                    canvas(glyphs[-1][1], background_y)):
+                return glyphs[0][0], band[0]
     return None
 
 
@@ -169,7 +213,7 @@ def terminal_text(width, height, pixels, dx=0, dy=0, exact=None):
         # Search only near the expected new position so the drag assertion
         # proves the text moved with the window rather than staying put.
         search = (exact[0] - 12, exact[1] - 12,
-                  exact[0] + 60, exact[1] + 24)
+                  exact[0] + 100, exact[1] + 24)
     found = find_terminal_text(width, height, pixels, search=search)
     if found is None:
         return False
@@ -178,27 +222,58 @@ def terminal_text(width, height, pixels, dx=0, dy=0, exact=None):
     return dx == 0 and dy == 0
 
 
-def find_titlebar_anchor(width, height, pixels, text_pos):
-    """Find a draggable point on Terminal's neutral-grey title bar.
-
-    Scans upward from the prompt line for a long horizontal run of neutral
-    grey (the title bar) and returns a point near its centre.
-    """
+def find_titlebar_bounds(width, height, pixels, text_pos):
+    """Return (left, top, right, bottom) of the title bar above Terminal text."""
     text_x, text_y = text_pos
 
-    def neutral_grey(x, y):
+    def neutral(x, y):
         r, g, b = pixel(pixels, width, x, y)
-        return 25 <= r <= 70 and abs(r - g) <= 4 and abs(g - b) <= 4
+        return (max(r, g, b) - min(r, g, b) <= 8 and
+                (r >= 190 or 25 <= r <= 70))
 
-    for y in range(max(30, text_y - 140), text_y - 8):
-        run = 0
-        for x in range(max(0, text_x), min(width, text_x + 400)):
-            run = run + 1 if neutral_grey(x, y) else 0
-            if run >= 240:
-                # y is the first grey row of the run; aim a few pixels down
-                # so the press lands well inside the title bar.
-                return text_x + 140, y + 8
+    marked = []
+    for y in range(max(0, text_y - 140), min(height, text_y - 1)):
+        hits = sum(neutral(x, y)
+                   for x in range(max(0, text_x), min(width, text_x + 600)))
+        if hits >= 250:
+            marked.append(y)
+    bands = []
+    for y in marked:
+        if not bands or y > bands[-1][-1] + 1:
+            bands.append([y])
+        else:
+            bands[-1].append(y)
+    for band in reversed(bands):
+        if len(band) < 8:
+            continue
+        top, bottom = band[0], band[-1]
+        needed = max(4, (bottom - top + 1) // 2)
+        columns = [
+            x for x in range(width)
+            if sum(neutral(x, y) for y in range(top, bottom + 1)) >= needed
+        ]
+        if not columns:
+            continue
+        left = columns[0]
+        right = left
+        for x in columns[1:]:
+            if x - right > 40:
+                break
+            right = x
+        right += 1
+        if right - left < 200:
+            continue
+        return left, top, right, bottom
     return None
+
+
+def find_titlebar_anchor(width, height, pixels, text_pos):
+    """Find a draggable point on Terminal's light or dark title bar."""
+    bounds = find_titlebar_bounds(width, height, pixels, text_pos)
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    return min(right - 40, left + 140), (top + bottom) // 2
 
 
 def icon_spec_present(width, height, pixels, spec):
@@ -211,12 +286,13 @@ def icon_spec_present(width, height, pixels, spec):
       green    Activity Monitor's green pulse trace
       orange   Calculator / TextEdit / Script Editor's amber page/digit art
       light    TextEdit / Script Editor's white page
+      dark     Terminal's dark tile
       console  Console's blue-grey terminal chrome
       trash    Trash's blue/white artwork
     """
     _, cx, cy, size, kind = spec
     half = max(4, size // 2)
-    counts = {"blue": 0, "green": 0, "orange": 0, "light": 0}
+    counts = {"blue": 0, "green": 0, "orange": 0, "light": 0, "dark": 0}
     for y in range(max(0, cy - half), min(height, cy + half)):
         for x in range(max(0, cx - half), min(width, cx + half)):
             r, g, b = pixel(pixels, width, x, y)
@@ -228,11 +304,14 @@ def icon_spec_present(width, height, pixels, spec):
                 counts["orange"] += 1
             if r > 190 and g > 190 and b > 190:
                 counts["light"] += 1
+            if max(r, g, b) < 90:
+                counts["dark"] += 1
     return {
         "blue": counts["blue"] >= 64,
         "green": counts["green"] >= 8,
         "orange": counts["orange"] >= 30,
         "light": counts["light"] >= 64,
+        "dark": counts["dark"] >= 400,
         "activity": counts["green"] >= 60,
         "console": counts["blue"] >= 40 and counts["light"] >= 40,
         "trash": counts["blue"] >= 80 and counts["light"] >= 80,
@@ -245,11 +324,13 @@ def find_traffic_lights(width, height, pixels, text_pos):
     Returns (x, y) centres for red, yellow and green when each disc has
     enough strongly coloured pixels in the title-bar region above the prompt.
     """
-    text_x, text_y = text_pos
-    x0, x1 = max(0, text_x - 150), min(width, text_x + 20)
-    y0, y1 = max(0, text_y - 90), min(height, text_y - 8)
+    bounds = find_titlebar_bounds(width, height, pixels, text_pos)
+    if bounds is None:
+        return None
+    left, y0, right, y1 = bounds
+    x0, x1 = left, min(right, left + 180)
     buckets = {"red": [], "yellow": [], "green": []}
-    for y in range(y0, y1):
+    for y in range(y0, min(height, y1 + 1)):
         for x in range(x0, x1):
             r, g, b = pixel(pixels, width, x, y)
             if r > 170 and g < 125 and b < 130 and r > g + 60:

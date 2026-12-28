@@ -2,6 +2,71 @@
 
 ## Current desktop and Settings observations
 
+- **Intermittent application startup in ISO regression:** CI run
+  `52211860467` and its rerun launched Terminal from the Dock, but it did not
+  check in before the Dock's 30-second bounce expired. The initial run logged
+  entry to `main` and menu installation, but the rerun logged neither.
+  On a fresh local ISO with the CI Dock fixture, Terminal checked in about
+  three seconds after the click and reached its ready window about eight
+  seconds after it. That same run later launched Console, which produced a
+  shared-region diagnostic but no check-in before its bounce expired. These
+  observations do not establish a shared cause: Console did not log enough
+  startup progress to locate its stall. Shared AppKit diagnostics now mark
+  run-hook installation, registration, client loading, check-in, frontability
+  and readiness requests. On the instrumented ISO in one two-vCPU QEMU boot,
+  Finder and Spotlight checked in, and launching Activity Monitor from the
+  Dock logged the full sequence through readiness and created its 960×640
+  window. The diagnostic path works; those launches did not reproduce the
+  earlier stalls.
+  In a separate two-vCPU diagnostic boot, launching Activity Monitor directly
+  from the serial shell with `DYLD_PRINT_LIBRARIES=1` and
+  `DYLD_PRINT_INITIALIZERS=1` produced no loader trace, even with
+  `DYLD_PRINT_TO_STDERR=1` on a second launch in the same boot. For PID 26
+  the serial log showed two shared-region messages, the AppKit run hook,
+  successful registration and a 960×640 window. The staged dyld recognizes
+  the trace variables, but its source gates them on `allowEnvVarsPrint`;
+  the observed output does not establish why the traces were absent.
+  The staged loader is byte-identical to the PureDarwin libSystem package's
+  dyld. On a follow-up two-vCPU boot, Activity Monitor PID 25 reached the
+  run hook, completed readiness, and opened its window, but
+  `DYLD_PRINT_TO_FILE` did not create the trace in a guest directory confirmed
+  writable. Switching output destinations therefore did not close the gap.
+  **Verified with dyld4 diagnostics:** The x86-64 loader uses PureDarwin's
+  `dyld4` target. With both print flags requested, Activity Monitor PID 25
+  logged `allowPrint=0 libraries=0 initializers=0`: policy disabled the
+  standard trace. The opt-in build logged loader entry, initializer start,
+  AppKit run-hook installation, initializer return, registration and window
+  creation in that order. This establishes coverage, not the cause of the
+  failed launches.
+  **Instrumented ISO regression:** Terminal passed keyboard, scanout, drag
+  and restore checks. Console PID 63 logged loader entry, both initializer
+  boundaries, AppKit registration and readiness. After the sidebar table
+  setup messages, WindowServer reported connection 24 closed with zero
+  windows. The Dock detected the application after 3.52 seconds but logged
+  `running=0` on refresh. No crash signal or exit status was recorded.
+  This is a separate failure after registration; extending the launch
+  timeout would not address the lost connection.
+  **Shared API defect:** The last reported missing selectors included
+  `setAutohidesScrollers:`, `setRowSizeStyle:` and `setFloatsGroupRows:`.
+  The SDK passes BOOL, NSInteger (including −1), and BOOL respectively,
+  while OpenBackend's fallback supplies an object argument signature.
+  AppKit now implements typed accessors for these and three related table
+  settings. The framework rebuilt and all six setters are linked. This
+  fixes incorrect forwarding; its relationship to the disconnect is unproven.
+  **Cell image dispatch:** The Console source constructs an image button after
+  the sidebar setup. Offline inspection of the previous AppKit binary found
+  `NSButtonCell` image and line-break accessors calling superclass methods
+  that neither `NSActionCell` nor `NSCell` implemented. Shared `NSCell`
+  accessors now retain the image and store the line-break mode, so button
+  cells inherit concrete implementations. The framework cross-build succeeds
+  and its Mach-O contains all four `NSCell` accessors. The failure log does
+  not establish whether Console reached this button or why it disconnected;
+  the fix has not been verified in a running desktop.
+- **Terminal scanout regression checks:** The fresh local ISO passed the
+  updated prompt, traffic-light, drag, and minimize/restore checks with the
+  current Inter font and light title bar. The full regression still failed
+  later on the Console startup described above; it is not a green run.
+
 - **Shared repaint audit, two vCPUs, 1280×720:** On the ancestry build,
   Finder → Desktop showed seven items, including blue folders, a CSV grid,
   and a PNG whose generic page changed to a thumbnail. Settings → General

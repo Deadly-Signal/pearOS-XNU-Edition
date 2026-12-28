@@ -32,7 +32,12 @@ PATCHES=(
     "$ROOT/patches/puredarwin/0003-libnv-uuid-serialization.patch"
     "$ROOT/patches/puredarwin/0005-xpc-copy-and-array-ownership.patch"
 )
+# Keep early stderr diagnostics out of normal images and their cache.
 CACHE=$OUT/patched-libsystem.path
+if [[ ${PEAROS_DYLD_STARTUP_TRACE:-0} == 1 ]]; then
+    PATCHES+=("$ROOT/patches/puredarwin/0010-dyld4-startup-trace.patch")
+    CACHE=$OUT/traced-libsystem.path
+fi
 
 for PATCH in "${PATCHES[@]}"; do
     if [ ! -f "$PATCH" ]; then

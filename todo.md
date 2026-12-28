@@ -247,8 +247,12 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
        although its uploaded failure screenshot showed Console rendered; the
        regression now checks the actual window pixels instead. A local
        fresh-ISO rerun passes with that assertion, and the bootable-ISO CI rerun
-       passed. The initial screenshot visibly contains all seven pinned app
-       icons.
+       passed. Subsequent ISO CI run 52211860467 and its rerun failed on
+       intermittent Terminal startup before check-in; a later instrumented
+       local run reached Console but lost its WindowServer connection before
+       creating a window. Neither failure has a confirmed root cause; see
+       `BUGLIST.md`. The initial screenshot visibly contains all seven pinned
+       app icons.
        WindowServer/AppKit pixel and input smoke checks passed before opening
        the extra foreground apps. AppKit TextKit runtime smoke and Automator/
        MapKit framework tests also passed. The managed stage and root image

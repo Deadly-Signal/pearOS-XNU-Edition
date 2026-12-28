@@ -831,7 +831,7 @@ PY
     }
     read -r minimized_x minimized_y <<<"$minimized_center"
     python3 "$ROOT/scripts/check-virtio-gpu-scanout.py" --desktop-wallpaper \
-        --desktop-icon minimized "$minimized_x" "$minimized_y" "$icon_size" green \
+        --desktop-icon minimized "$minimized_x" "$minimized_y" "$icon_size" dark \
         "$GPU_QMP_PORT" "$(realpath -m "${DESKTOP_SCREENSHOT%.*}-minimized.ppm")"
     # Adding the minimized tile shifts the pinned icons. Use the live layout.
     pinned=$(grep -aoE 'tile path=/Applications/Terminal\.app center=[0-9]+,[0-9]+ running=1' "$LOG" |

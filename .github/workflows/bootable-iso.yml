@@ -121,8 +121,14 @@ jobs:
           PEAROS_QEMU_VMWARE_SVGA=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           # Give the click-through regression a stable set of pinned apps
           # without changing the Dock layout in the uploaded ISO.
-          cp --reflink=auto build/kexts/ramdisk.ext4 "$RUNNER_TEMP/desktop-test.ext4"
           dock_defaults=/System/Library/CoreServices/Dock.app/Contents/Resources/default.plist
+          debugfs -R "dump $dock_defaults $RUNNER_TEMP/release-dock.plist" build/kexts/ramdisk.ext4
+          cmp build/darwin/stage"$dock_defaults" "$RUNNER_TEMP/release-dock.plist"
+          if cmp -s "$RUNNER_TEMP/release-dock.plist" tests/qemu/dock-regression-layout.plist; then
+            echo "The release root image contains the test Dock layout" >&2
+            exit 1
+          fi
+          cp --reflink=auto build/kexts/ramdisk.ext4 "$RUNNER_TEMP/desktop-test.ext4"
           debugfs -w -R "rm $dock_defaults" "$RUNNER_TEMP/desktop-test.ext4"
           debugfs -w -R "write tests/qemu/dock-regression-layout.plist $dock_defaults" "$RUNNER_TEMP/desktop-test.ext4"
           debugfs -R "dump $dock_defaults $RUNNER_TEMP/desktop-test-dock.plist" "$RUNNER_TEMP/desktop-test.ext4"
