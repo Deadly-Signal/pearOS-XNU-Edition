@@ -60,6 +60,13 @@
   startup, process exit or another pre-hook failure. The manual ISO workflow
   can build a traced dyld into the separate desktop-test image for diagnosis;
   the release image remains unchanged.
+  **Traced CI run `52291151838`:** Terminal passed input, scanout and restore.
+  Console checked in, loaded 645 rows and created a window, but its first
+  paint did not become visible before the scanout assertion failed. The
+  screenshot still showed Activity Monitor. AppKit passed the entire table
+  bounds to `drawRect:` despite already computing the clipped viewport.
+  The backend now supplies that viewport in table coordinates, allowing
+  the table renderer to skip offscreen cells during initial presentation.
   **Cell image dispatch:** The Console source constructs an image button after
   the sidebar setup. Offline inspection of the previous AppKit binary found
   `NSButtonCell` image and line-break accessors calling superclass methods

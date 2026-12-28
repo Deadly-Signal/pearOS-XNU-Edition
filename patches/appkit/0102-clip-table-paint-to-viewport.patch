@@ -1,0 +1,32 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index 35136b305600600bc12d3de88eeb4972d293599a..eddc2bf3836bce978305f9baa2621cfacb9c9dbc 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -8,6 +8,7 @@ extern NSAppearance *PearThemePushWindowAppearance(NSWindow *window);
+ extern void PearThemePopAppearance(NSAppearance *previous);
+ #import "NSWindow.h"
+ #import "NSView.h"
++#import "NSTableView.h"
+ #import "NSMenu.h"
+ #import "NSMenuItem.h"
+ #import "NSApplication.h"
+@@ -240,14 +241,14 @@ static void OpenDrawVisibleView(NSView *v, CGContextRef cg, CGRect visible)
+         [v performSelector:@selector(updateLayer)];
+     OpenLayerPaint(v, cg, b);
+     if (getenv("OPEN_DEBUG") && ([v isKindOfClass:NSClassFromString(@"NSText")] || [v isKindOfClass:NSClassFromString(@"NSScrollView")])) { static int n; if (n++ < 6) { id bc = [v respondsToSelector:@selector(backgroundColor)] ? [v performSelector:@selector(backgroundColor)] : nil; fprintf(stderr, "open: bg %s draws=%d color=%s\n", class_getName([v class]), [v respondsToSelector:@selector(drawsBackground)] ? ((BOOL(*)(id,SEL))objc_msgSend)(v, @selector(drawsBackground)) : -1, bc ? [[bc description] UTF8String] : "nil"); } }
+-    [v drawRect:b];
+-    [NSGraphicsContext setCurrentContext:old];
+-    /* Keep the view's frame clip active while drawing its subviews: scroll
+-     * views rely on their clip view to hide document content (and rows
+-     * scrolled above the top) instead of painting it over the toolbar. */
+     region.origin.x += b.origin.x - fr.origin.x;
+     region.origin.y = b.origin.y + (reflect ? CGRectGetMaxY(fr) - CGRectGetMaxY(region)
+                                            : region.origin.y - fr.origin.y);
++    /* Table drawing uses the dirty rectangle to skip offscreen cell work.
++     * Convert the viewport to document coordinates before drawing the table. */
++    [v drawRect:[v isKindOfClass:[NSTableView class]] ? region : b];
++    [NSGraphicsContext setCurrentContext:old];
++    /* Keep the frame clip active for descendants, including scroll documents. */
+     for (NSView *s in [v subviews]) OpenDrawVisibleView(s, cg, region);
+     CGContextRestoreGState(cg);
+ }
