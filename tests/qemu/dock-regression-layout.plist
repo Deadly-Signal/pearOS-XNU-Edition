@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: MIT -->
+<plist version="1.0">
+<dict>
+    <key>version</key><integer>1</integer>
+    <key>persistent-apps</key>
+    <array>
+        <dict><key>tile-data</key><dict><key>file-data</key><dict>
+            <key>_CFURLString</key><string>/Applications/Terminal.app</string>
+            <key>_CFURLStringType</key><integer>0</integer>
+        </dict></dict></dict>
+        <dict><key>tile-data</key><dict><key>file-data</key><dict>
+            <key>_CFURLString</key><string>/Applications/pearOS/calculator/Calculator.app</string>
+            <key>_CFURLStringType</key><integer>0</integer>
+        </dict></dict></dict>
+        <dict><key>tile-data</key><dict><key>file-data</key><dict>
+            <key>_CFURLString</key><string>/Applications/pearOS/textedit/TextEdit.app</string>
+            <key>_CFURLStringType</key><integer>0</integer>
+        </dict></dict></dict>
+        <dict><key>tile-data</key><dict><key>file-data</key><dict>
+            <key>_CFURLString</key><string>/Applications/pearOS/activitymonitor/Activity Monitor.app</string>
+            <key>_CFURLStringType</key><integer>0</integer>
+        </dict></dict></dict>
+        <dict><key>tile-data</key><dict><key>file-data</key><dict>
+            <key>_CFURLString</key><string>/Applications/pearOS/console/Console.app</string>
+            <key>_CFURLStringType</key><integer>0</integer>
+        </dict></dict></dict>
+        <dict><key>tile-data</key><dict><key>file-data</key><dict>
+            <key>_CFURLString</key><string>/Applications/pearOS/scripteditor/Script Editor.app</string>
+            <key>_CFURLStringType</key><integer>0</integer>
+        </dict></dict></dict>
+    </array>
+    <key>persistent-others</key><array/>
+</dict>
+</plist>

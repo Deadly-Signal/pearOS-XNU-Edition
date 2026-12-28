@@ -119,7 +119,19 @@ jobs:
           PEAROS_XPC_COPY_QEMU_TEST=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           PEAROS_QEMU_VGA_ONLY=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
           PEAROS_QEMU_VMWARE_SVGA=1 ./scripts/test-darwin-shell-qemu.sh --root-source uefi --timeout 240
-          PEARBOOT_GPU_LOG="$RUNNER_TEMP/desktop-serial.log" \
+          # Give the click-through regression a stable set of pinned apps
+          # without changing the Dock layout in the uploaded ISO.
+          cp --reflink=auto build/kexts/ramdisk.ext4 "$RUNNER_TEMP/desktop-test.ext4"
+          dock_defaults=/System/Library/CoreServices/Dock.app/Contents/Resources/default.plist
+          debugfs -w -R "rm $dock_defaults" "$RUNNER_TEMP/desktop-test.ext4"
+          debugfs -w -R "write tests/qemu/dock-regression-layout.plist $dock_defaults" "$RUNNER_TEMP/desktop-test.ext4"
+          debugfs -R "dump $dock_defaults $RUNNER_TEMP/desktop-test-dock.plist" "$RUNNER_TEMP/desktop-test.ext4"
+          cmp tests/qemu/dock-regression-layout.plist "$RUNNER_TEMP/desktop-test-dock.plist"
+          PEARBOOT_ROOTFS="$RUNNER_TEMP/desktop-test.ext4" PEARBOOT_FEATURES=intx-routes \
+            ./scripts/build-pearboot.sh --output "$RUNNER_TEMP/desktop-test.efi"
+          ./scripts/build-pearos-iso.py --efi "$RUNNER_TEMP/desktop-test.efi" \
+            --output "$RUNNER_TEMP/desktop-test.iso"
+          PEAROS_ISO="$RUNNER_TEMP/desktop-test.iso" PEARBOOT_GPU_LOG="$RUNNER_TEMP/desktop-serial.log" \
             PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
             PEAROS_DESKTOP_EXPECT_TOPBAR=1 ./scripts/test-virtio-gpu-qemu.sh --timeout 240
           python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240

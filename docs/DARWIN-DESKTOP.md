@@ -410,6 +410,11 @@ scripts/build-pearboot.sh
 scripts/build-pearos-iso.py --output build/pearos-x86_64.iso
 ```
 
+The ISO workflow copies the RAM disk and replaces the Dock defaults with
+`tests/qemu/dock-regression-layout.plist` before embedding it in a separate
+desktop test ISO. The click-through regression uses this fixed set of pinned
+apps; the uploaded ISO uses the production Dock defaults.
+
 The framework step must precede the Dock build because Dock binds QuartzCore
 contexts. The daemon step rebuilds `carender-stub`, whose growable receive
 buffer is required for commits carrying inline layer images; staging installs
