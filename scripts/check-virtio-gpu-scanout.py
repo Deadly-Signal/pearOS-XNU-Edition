@@ -208,10 +208,9 @@ def icon_spec_present(width, height, pixels, spec):
     the grey tile fallback). KIND selects a colour signature observed on the
     real bundle artwork:
       blue     Finder's blue/light face
-      green    Terminal's green prompt glyph
+      green    Activity Monitor's green pulse trace
       orange   Calculator / TextEdit / Script Editor's amber page/digit art
       light    TextEdit / Script Editor's white page
-      activity Activity Monitor's green pulse trace
       console  Console's blue-grey terminal chrome
       trash    Trash's blue/white artwork
     """
@@ -387,9 +386,11 @@ def main():
 
             finder_blue = sum(b > 130 and g > 55 and b > r * 1.25
                               for r, g, b in samples(fx, fy))
-            terminal_green = sum(g > 145 and r < 110 and b < 170
-                                 for r, g, b in samples(tx, ty))
-            ready = ready and finder_blue >= 64 and terminal_green >= 8
+            # Terminal now uses its dark Tahoe-style tile with a white
+            # prompt; check the tile mass rather than the retired green glyph.
+            terminal_dark = sum(max(r, g, b) < 90
+                                for r, g, b in samples(tx, ty))
+            ready = ready and finder_blue >= 64 and terminal_dark >= 400
         if desktop_icon_specs:
             ready = ready and all(icon_spec_present(
                 width, height, pixels, spec) for spec in desktop_icon_specs)
@@ -499,10 +500,10 @@ def main():
     if desktop_icons:
         if finder_blue < 64:
             sys.exit(f"Finder Dock icon artwork is not visible ({finder_blue} blue pixels)")
-        if terminal_green < 8:
-            sys.exit(f"Terminal Dock icon artwork is not visible ({terminal_green} green pixels)")
+        if terminal_dark < 400:
+            sys.exit(f"Terminal Dock icon artwork is not visible ({terminal_dark} dark pixels)")
         print(f"PASS: Dock Finder/Terminal artwork visible "
-              f"({finder_blue} Finder-blue, {terminal_green} Terminal-green pixels)")
+              f"({finder_blue} Finder-blue, {terminal_dark} Terminal-dark pixels)")
     if window_swatch:
         print(f"PASS: VirtIO GPU scanout {width}x{height} shows the "
               "WindowServer client swatch")
