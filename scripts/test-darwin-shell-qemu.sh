@@ -739,7 +739,7 @@ if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 1} {
     wait_for_text {finder: desktop ready} "Finder did not reach desktop readiness"
     # The client paints a transient marker directly into scanout. Repeat it
     # while QMP samples so a concurrent compositor redraw cannot hide it.
-    run_shell {rm -f /tmp/pear-fb-done /tmp/pear-fb-stopped /tmp/pear-fb-result; (while [ ! -e /tmp/pear-fb-done ]; do /usr/libexec/pearos/pear-framebuffer-test > /tmp/pear-fb-result 2>&1 || exit; done; touch /tmp/pear-fb-stopped) &} \
+    run_shell {rm -f /tmp/pear-fb-done /tmp/pear-fb-stopped /tmp/pear-fb-result; (while [ ! -e /tmp/pear-fb-done ]; do /usr/libexec/pearos/pear-framebuffer-test > /tmp/pear-fb-result 2>&1 || exit; done; touch /tmp/pear-fb-stopped) & :} \
         "could not start the VGA framebuffer client loop"
     set present_result [catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
         $env(VGA_QMP_PORT) $env(VGA_PRESENT_SCREENSHOT) --desktop \
