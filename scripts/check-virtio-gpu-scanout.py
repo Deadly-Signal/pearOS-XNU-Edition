@@ -89,28 +89,38 @@ def console_window_visible(width, height, pixels):
 
     Console can visibly order its window before its launch callback returns, so
     a log emitted after makeKeyAndOrderFront is not a reliable readiness signal.
-    Sample the stable dark sidebar rows and message-pane background instead;
-    other windows in this regression sequence do not have this two-pane
-    signature.
+    Match the selected source row and message stripes in light mode, or the
+    sidebar and message backgrounds in dark mode.
     """
     if width < 1024 or height < 720:
         return False
 
     sidebar_rows = 0
+    selected_source = 0
     for y in range(96, 590, 2):
         for x in range(145, min(340, width), 2):
             r, g, b = pixel(pixels, width, x, y)
             if 36 <= r <= 40 and abs(r - g) <= 1 and abs(r - b) <= 1:
                 sidebar_rows += 1
+            if color_matches((r, g, b), (1, 1, 128)):
+                selected_source += 1
 
     message_canvas = 0
+    light_stripes = 0
+    white_stripes = 0
     for y in range(170, min(590, height), 2):
         for x in range(350, width, 2):
             r, g, b = pixel(pixels, width, x, y)
             if abs(r - 23) <= 2 and abs(g - 24) <= 2 and abs(b - 25) <= 2:
                 message_canvas += 1
+            if x < width - 160 and y < 540:
+                if (r, g, b) == (245, 245, 245):
+                    light_stripes += 1
+                if (r, g, b) == (255, 255, 255):
+                    white_stripes += 1
 
-    return sidebar_rows >= 1500 and message_canvas >= 30000
+    return ((sidebar_rows >= 1500 and message_canvas >= 30000) or
+            (selected_source >= 250 and light_stripes >= 15000 and white_stripes >= 15000))
 
 
 def find_terminal_text(width, height, pixels, search=None):

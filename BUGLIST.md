@@ -67,6 +67,10 @@
   bounds to `drawRect:` despite already computing the clipped viewport.
   The backend now supplies that viewport in table coordinates, allowing
   the table renderer to skip offscreen cells during initial presentation.
+  **ISO run `52299304414`:** The screenshot showed Console in front with its
+  selected source and populated message pane. The assertion still failed
+  because it only recognized the dark palette. The scanout check now also
+  recognizes the light palette.
   **Cell image dispatch:** The Console source constructs an image button after
   the sidebar setup. Offline inspection of the previous AppKit binary found
   `NSButtonCell` image and line-break accessors calling superclass methods
