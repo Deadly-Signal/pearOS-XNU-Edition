@@ -156,22 +156,31 @@ def main():
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--present-marker", action="store_true",
                         help="also require the client marker at bottom-right")
+    parser.add_argument("--marker-timeout", type=float, default=15,
+                        help="seconds to observe the transient present marker")
     args = parser.parse_args()
     if args.present_marker and not args.desktop:
         parser.error("--present-marker requires --desktop")
     if args.desktop:
         # The compositor now owns this scanout. Look for wallpaper away from
         # both the clock and Dock, where the text console has only two colors.
-        qmp_check(args.qmp_port, args.screenshot, args.block_drive)
-        width, height, pixels = parse_ppm(args.screenshot)
-        color_count = desktop_color_count(width, height, pixels)
-        if color_count < 256:
-            sys.exit(f"FAIL: VGA desktop missing ({color_count} colors)")
-        if args.present_marker:
-            # Later compositor redraws may legitimately replace client pixels.
+        deadline = time.monotonic() + args.marker_timeout if args.present_marker else 0
+        while True:
+            qmp_check(args.qmp_port, args.screenshot, args.block_drive)
+            width, height, pixels = parse_ppm(args.screenshot)
+            color_count = desktop_color_count(width, height, pixels)
+            if color_count < 256:
+                sys.exit(f"FAIL: VGA desktop missing ({color_count} colors)")
             marker = pixel(pixels, width, width - 12, height - 12)
-            if not desktop_marker_visible(width, height, pixels):
+            if not args.present_marker or desktop_marker_visible(width, height, pixels):
+                break
+            # Presentation writes directly to the scanout. The compositor can
+            # redraw a tile (for example the pointer or Dock) immediately after
+            # a present, so keep sampling while the client repeats its update.
+            if time.monotonic() >= deadline:
                 sys.exit(f"FAIL: VGA framebuffer-client marker not visible: {marker}")
+            time.sleep(0.01)
+        if args.present_marker:
             print(f"PASS: VGA desktop {width}x{height}, {color_count} colors, "
                   "presented client marker visible")
         else:

@@ -737,15 +737,23 @@ if {$env(PEARBOOT_DARWIN_VGA_ONLY) == 1} {
     wait_for_text {dock: controller started} "Dock controller failed to start"
     wait_for_text {PearVGA: compositor acquired scanout} "VGA ownership transfer failed"
     wait_for_text {finder: desktop ready} "Finder did not reach desktop readiness"
-    run_shell {/usr/libexec/pearos/pear-framebuffer-test} \
-        "the VGA user client could not map and present a framebuffer update" \
-        {PearFBClientTest: PASS open/query/map/mode/present}
-    if {[catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
+    # The client paints a transient marker directly into scanout. Repeat it
+    # while QMP samples so a concurrent compositor redraw cannot hide it.
+    run_shell {rm -f /tmp/pear-fb-done /tmp/pear-fb-stopped /tmp/pear-fb-result; (while [ ! -e /tmp/pear-fb-done ]; do /usr/libexec/pearos/pear-framebuffer-test > /tmp/pear-fb-result 2>&1 || exit; done; touch /tmp/pear-fb-stopped) &} \
+        "could not start the VGA framebuffer client loop"
+    set present_result [catch {exec python3 "$env(ROOT)/scripts/check-vga-scanout.py" \
         $env(VGA_QMP_PORT) $env(VGA_PRESENT_SCREENSHOT) --desktop \
         --present-marker \
-        >@ stdout 2>@ stderr} message]} {
-        fail "presented framebuffer marker missing from immediate QMP scanout: $message"
+        >@ stdout 2>@ stderr} message]
+    run_shell {touch /tmp/pear-fb-done; sleep 0.1} \
+        "could not stop the VGA framebuffer client loop"
+    if {$present_result} {
+        fail "presented framebuffer marker missing from QMP scanout: $message"
     }
+    run_shell {i=0; while [ ! -e /tmp/pear-fb-stopped ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; test -e /tmp/pear-fb-stopped} \
+        "the VGA framebuffer client loop did not stop"
+    run_shell {grep -q 'PearFBClientTest: PASS open/query/map/mode/present' /tmp/pear-fb-result} \
+        "the VGA user client could not map and present a framebuffer update"
 }
 
 # Three full turns of both eight-entry rings, including ARP resolution.

@@ -80,6 +80,11 @@
   and its Mach-O contains all four `NSCell` accessors. The failure log does
   not establish whether Console reached this button or why it disconnected;
   the fix has not been verified in a running desktop.
+- **VGA present marker race:** Run `52305270626` failed the VGA-only check
+  because the compositor overwrote the client's bottom-right green marker
+  before the post-command screendump. The marker is a transient direct scanout
+  write. The test now repeats the client while QMP samples for the marker and
+  waits for the background client to stop before checking its result.
 - **Terminal scanout regression checks:** The fresh local ISO passed the
   updated prompt, traffic-light, drag, and minimize/restore checks with the
   current Inter font and light title bar. The full regression still failed
