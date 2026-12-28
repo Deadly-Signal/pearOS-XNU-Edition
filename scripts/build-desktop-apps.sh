@@ -452,7 +452,8 @@ compile_topbar
 compile_dock
 compile_finder
 compile_terminal
-python3 "$ROOT/scripts/build-desktop-icons.py" "$OUT"
+# Use the interpreter that owns the host Cairo and artwork dependencies.
+"${PEAROS_ICON_PYTHON:-python3}" "$ROOT/scripts/build-desktop-icons.py" "$OUT"
 
 file "$OUT/Dock" "$OUT/Finder" "$OUT/Terminal" "$OUT/TopBar"
 echo "Desktop app build complete: Dock.app, Finder.app, Terminal.app, TopBar"
