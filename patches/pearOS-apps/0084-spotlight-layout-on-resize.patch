@@ -1,0 +1,78 @@
+diff --git a/spotlight-cocoa/main.m b/spotlight-cocoa/main.m
+index 83775364f45ede2710404e5b2f757ab7605bb7e0..d8438e9dd46c0bf1de07b4aed8325d968bc3a451 100644
+--- a/spotlight-cocoa/main.m
++++ b/spotlight-cocoa/main.m
+@@ -209,21 +209,19 @@ static void shadowDraw(id self, SEL _cmd, CGRect dirty)
+ static id hitNo(id self, SEL _cmd, CGPoint p) { (void)self; (void)_cmd; (void)p; return nil; }
+ static BOOL yes(id self, SEL _cmd) { (void)self; (void)_cmd; return YES; }
+ 
++/* A typed message lets the compiler select the struct-return calling
++ * convention while keeping AppKit loaded at runtime. */
++@protocol SPWindowGeometry
++- (CGRect)frame;
++@end
++
+ static void show(BOOL on);
+-static void layoutForResults(void)
++static void resized(id self, SEL cmd, id note)
+ {
+-	static int lastExpanded = -1;
+-	BOOL any = gResults.count > 0;
+-	/* Editing an existing result set changes content, not window geometry.
+-	 * Avoid repeated surface creation and synchronous redraws per keystroke. */
+-	if (lastExpanded == (int)any) {
+-		MSG(void, id, SEL, BOOL)(gText, SEL_("setNeedsDisplay:"), YES);
+-		MSG(void, id, SEL, BOOL)(gList, SEL_("setNeedsDisplay:"), YES);
+-		return;
+-	}
+-	lastExpanded = (int)any;
++	(void)self; (void)cmd; (void)note;
++	CGRect f = [(id<SPWindowGeometry>)gWin frame];
++	BOOL any = f.size.width == resultsWidth + 2 * SM;
+ 	sizeHeader(any);
+-	CGRect f = frameFor(any);
+ 	MSG(void, id, SEL, CGRect)(gPanel, SEL_("setFrame:"), CGRectMake(SM, SM, W, f.size.height - 2 * SM));
+ 	MSG(void, id, SEL, CGRect)(gGlass, SEL_("setFrame:"), CGRectMake(0, 0, W, f.size.height - 2 * SM));
+ 	gPanelH = f.size.height - 2 * SM;
+@@ -239,8 +237,22 @@ static void layoutForResults(void)
+ 	MSG(void, id, SEL, CGRect)(gList, SEL_("setFrame:"), CGRectMake(0, CAP, W, f.size.height - 2 * SM - CAP));
+ 	MSG(void, id, SEL, BOOL)(gList, SEL_("setHidden:"), !any);
+ 	MSG(void, id, SEL, BOOL)(gList, SEL_("setNeedsDisplay:"), YES);
+-	/* Publish the new backing only after the complete hierarchy is laid out. */
+-	MSG(void, id, SEL, CGRect, BOOL)(gWin, SEL_("setFrame:display:"), f, YES);
++}
++
++static void layoutForResults(void)
++{
++	BOOL any = gResults.count > 0;
++	sizeHeader(any);
++	CGRect f = frameFor(any);
++	if (!CGRectEqualToRect(f, [(id<SPWindowGeometry>)gWin frame])) {
++		/* Lay out from windowDidResize, after the replacement backing
++		 * is attached. Changing glass geometry first expands the old
++		 * surface at its compact origin. */
++		MSG(void, id, SEL, CGRect, BOOL)(gWin, SEL_("setFrame:display:"), f, YES);
++		return;
++	}
++	MSG(void, id, SEL, BOOL)(gText, SEL_("setNeedsDisplay:"), YES);
++	MSG(void, id, SEL, BOOL)(gList, SEL_("setNeedsDisplay:"), YES);
+ }
+ 
+ /* the field's delegate: text changes and the keys that move or open */
+@@ -398,6 +410,7 @@ int main(void)
+ 		class_addMethod(DL, SEL_("controlTextDidChange:"), (IMP)textChanged, "v@:@");
+ 		class_addMethod(DL, SEL_("control:textView:doCommandBySelector:"), (IMP)doCommand, "c@:@@:");
+ 		class_addMethod(DL, SEL_("resigned:"), (IMP)resigned, "v@:@");
++		class_addMethod(DL, SEL_("windowDidResize:"), (IMP)resized, "v@:@");
+ 		class_addMethod(DL, SEL_("itemClicked:"), (IMP)itemClicked, "v@:@");
+ 		objc_registerClassPair(DL);
+ 		id del = [DL new];
+@@ -441,6 +454,8 @@ int main(void)
+ 		MSG(void, id, SEL, id)(root, SEL_("addSubview:"), gList);
+ 		gRim = MSG(id, id, SEL, CGRect)([RM alloc], SEL_("initWithFrame:"), CGRectMake(SM - 1, SM - 1, W + 2, CAP + 2));
+ 		MSG(void, id, SEL, id)(outer, SEL_("addSubview:"), gRim);
++		MSG(void, id, SEL, id)(gWin, SEL_("setDelegate:"), del);
++		resized(nil, NULL, nil);
+ 		[[NSNotificationCenter defaultCenter] addObserver: del selector: SEL_("resigned:") name: @"NSWindowDidResignKeyNotification" object: gWin];
+ 		/* Applications is another view of Spotlight, not part of the menu bar. */
+ 		ApplicationsStart();

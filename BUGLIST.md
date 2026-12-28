@@ -118,19 +118,27 @@
   overlapping rounded surfaces while only `N` had rendered; the settled
   `/tmp/opencode/bug-audit-3.ppm` showed one surface and the complete query.
   The rear surface extended farther right than the front one, so the two
-  visible outlines were not coincident. The user noticed the transient
-  duplicate and the positional difference. Determine whether the old
-  compact window remains ordered while the expanded one is being published,
-  and fix the underlying transition without changing the settled design.
-  The shared AppKit resize path orders the replacement surface before
-  retiring the old surface, with synchronous work between those operations.
-  The shared change paints the replacement hidden and sends both order
-  operations in one WindowServer request. On the rebuilt ISO, one sampled
-  intermediate frame showed a single offset glass surface with only `N`
-  and no results; the settled frame showed one correctly positioned surface
-  with the full `Notes` query and both results. The overlapping outlines
-  were not seen in these samples, but the temporary blank/offset frame and
-  broader resize behavior still require investigation.
+  visible outlines were not coincident. Painting the replacement hidden and
+  swapping both surfaces in one WindowServer request eliminated the sampled
+  overlap, but an intermediate frame still showed only `N` and a right-shifted
+  glass panel. On a fresh 1280×720 two-vCPU boot, the same steps reproduced
+  it: the right edge crossed x=960 at y=300 before settling at x=928. Serial
+  logged the compact backing at x=352 and the expanded backing at x=320,
+  the same 32-pixel difference. With `OPEN_DEBUG=1 OPEN_RENDER_STATS=1
+  SPOTLIGHT_TRACE=1`, the expanded 640×484 backing completed its full paint
+  and flush before the order swap. Spotlight was publishing expanded glass
+  geometry on the still-visible compact backing before requesting the resize.
+  The fix moves the layout into `windowDidResize:` after AppKit attaches the
+  hidden replacement, leaving the old surface intact until the swap.
+  **Verified:** On the rebuilt two-vCPU ISO, Apps → search → `Notes` and
+  clearing the query then typing `N` both switched from the compact capsule
+  to centered, populated results. All 24 samples taken around the two
+  allocations still showed the compact frame; the settled expanded frame
+  had its right edge at x=928, with no edge at x=960. The glass trace showed
+  only the compact 512×44 slot on the old backing and the expanded 576×420
+  slot on each replacement. The same boot loaded all 139 Apps icons with
+  zero missing, in 21.1 seconds from the first Dock click, with the temporary
+  workspace timing instrumentation removed.
 - **Apps loading timing:** On the alignment-check ISO, Applications received
   the toggle at 23:13:55, ordered its panel at 23:14:02, logged its first
   three icon assignments at 23:14:11, and completed all 139 at 23:15:53.

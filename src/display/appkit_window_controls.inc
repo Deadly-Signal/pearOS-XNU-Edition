@@ -55,6 +55,14 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
 static OpenWin *resizeGrab;
 static void PearRetireSurface(OpenWin *surface);
 
+static void PearNotifyWindowResized(NSWindow *window)
+{
+    id delegate = [window delegate];
+    if ([delegate respondsToSelector:@selector(windowDidResize:)])
+        [delegate performSelector:@selector(windowDidResize:) withObject:
+            [NSNotification notificationWithName:@"NSWindowDidResizeNotification" object:window]];
+}
+
 /* The backing store is a fixed-size mapping. A model-only frame change
  * lets glass grow past the bitmap, clipping newly revealed content. */
 void PearSetWindowFrame(NSWindow *window, CGRect frame, BOOL display)
@@ -73,7 +81,10 @@ void PearSetWindowFrame(NSWindow *window, CGRect frame, BOOL display)
         surface = nil;
     }
     [window _openSetFrame:frame];
-    if (resize) [[window contentView] setFrame:(CGRect){CGPointZero, frame.size}];
+    if (resize) {
+        [[window contentView] setFrame:(CGRect){CGPointZero, frame.size}];
+        PearNotifyWindowResized(window);
+    }
     if (display && surface && surface->shown) [[window contentView] setNeedsDisplay:YES];
 }
 static void PearRetireSurface(OpenWin *surface)
@@ -185,10 +196,8 @@ static void PearEndResize(void)
         fresh->zoomed = zoomed;
         fresh->normal = before;
         [[self contentView] setFrame:(CGRect){CGPointZero, [self _openFrame].size}];
-        id delegate = [self delegate];
-        if ([delegate respondsToSelector:@selector(windowDidResize:)])
-            [delegate performSelector:@selector(windowDidResize:) withObject:
-                [NSNotification notificationWithName:@"NSWindowDidResizeNotification" object:self]];
+        /* Lay out clients against the hidden replacement, before publishing it. */
+        PearNotifyWindowResized(self);
         /* Content bounds changed; anchor toolbar controls to the new top. */
         extern void PearInstallWindowToolbar(NSWindow *);
         PearInstallWindowToolbar(self);
@@ -233,6 +242,14 @@ static void PearEndResize(void)
         objc_setAssociatedObject(self, kOpenWinKey, old, OBJC_ASSOCIATION_RETAIN);
         [self _openSetFrame:before];
         [[self contentView] setFrame:(CGRect){CGPointZero, before.size}];
+        if (fresh && fresh->cg) {
+            extern void OpenWindowGlassReset(NSWindow *);
+            extern void OpenWindowGlassRefresh(NSView *);
+            OpenWindowGlassReset(self);
+            PearNotifyWindowResized(self);
+            OpenWindowGlassRefresh([self contentView]);
+            OpenWindowDisplay(self);
+        }
         if (!fresh) return;
         old = fresh;
     }

@@ -80,10 +80,14 @@ void OpenViewGlassPublish(NSView *view, CGFloat radius, NSInteger style,
 
     if (previous && (!openWindow ||
         [previous[0] unsignedIntValue] != openWindow->win.id)) {
-        NSWindow *oldWindow = [sWindows objectForKey:previous[0]];
+        uint32_t oldID = [previous[0] unsignedIntValue];
+        NSWindow *oldWindow = [sWindows objectForKey:@(oldID)];
         OpenWin *oldOpenWindow = oldWindow ? OpenWinOf(oldWindow, NO) : nil;
-        OpenGlassReleaseSlot(oldWindow, oldOpenWindow,
-                             [previous[1] unsignedIntValue]);
+        /* During backing replacement both IDs map to the same NSWindow.
+         * Leave the retiring backing intact and never clear the new slot. */
+        if (oldOpenWindow && oldOpenWindow->win.id == oldID)
+            OpenGlassReleaseSlot(oldWindow, oldOpenWindow,
+                                 [previous[1] unsignedIntValue]);
         objc_setAssociatedObject(view, kOpenGlassSlotKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         previous = nil;
@@ -175,4 +179,17 @@ static void OpenGlassRefreshSubtree(NSView *view, BOOL hiddenAncestor)
 void OpenWindowGlassRefresh(NSView *root)
 {
     OpenGlassRefreshSubtree(root, NO);
+}
+
+void OpenWindowGlassReset(NSWindow *window)
+{
+    OpenWin *surface = OpenWinOf(window, NO);
+    if (!surface)
+        return;
+    /* A failed swap leaves slots on the old backing, while the views now
+     * refer to the replacement's slots. Start the restored layout clean. */
+    for (uint32_t slot = 0; slot < 16; slot++) {
+        if (surface->glassSlots & (uint16_t)(1u << slot))
+            OpenGlassReleaseSlot(window, surface, slot);
+    }
 }

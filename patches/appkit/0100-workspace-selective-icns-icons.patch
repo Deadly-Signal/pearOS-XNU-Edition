@@ -1,8 +1,8 @@
 diff --git a/decompiled/src/NSWorkspace.m b/decompiled/src/NSWorkspace.m
-index 14df76166be436acc6bf95f367fda685849d9c84..fce487220670bf9fc244d91bc167a730220a11be 100644
+index de9a6795539615533a7784a594ac38dc7e754ec0..ad456dcf7718f33652ee9e0d16ccc1228dfddd25 100644
 --- a/decompiled/src/NSWorkspace.m
 +++ b/decompiled/src/NSWorkspace.m
-@@ -131,7 +131,16 @@ static NSImage *WSBundleResourceIcon(NSString *path)
+@@ -124,7 +124,16 @@ static NSImage *WSBundleResourceIcon(NSString *path)
                  [stem stringByAppendingPathExtension:candidateExtension]];
              if (![[NSFileManager defaultManager] fileExistsAtPath:candidate])
                  continue;

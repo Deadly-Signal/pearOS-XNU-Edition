@@ -499,7 +499,8 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       regression passes all six behaviors, including Console's two-pane scanout.
       The previous CI failure screenshot showed Console visible despite its
       missing post-order log marker; the regression now checks the actual
-      scanout. The bootable-ISO CI rerun passed. WindowServer/AppKit pixel
+      scanout. ISO CI uses a separate Dock fixture for the pinned-app checks
+      because the production layout changed. WindowServer/AppKit pixel
       checks run before opening foreground test apps so their scanout
       assertions remain unobstructed.
 - [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
@@ -508,7 +509,8 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       Monitor, Console and Script Editor. Spotlight now starts with the session
        and displays indexed applications. A two-vCPU ISO boot displayed a
        complete Notes query and results, and published all 139 Apps icons;
-       Apps startup and expanded-search rasterization remain slow under TCG.
+       Selective workspace icon decoding reduced Apps startup to about 25 s;
+       expanded-search rasterization remains slow under TCG.
        Control Center remains unintegrated.
 - [ ] Connect InputMethodKit's in-process controllers to desktop text clients
       across processes and verify AinuIM marked text, editing and commit in QEMU.
