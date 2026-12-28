@@ -138,6 +138,8 @@ patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0007-link-shared-xpc-provider.patch"
 patch --silent --forward -p1 -d "$WORK/LaunchServices" \
     < "$ROOT/patches/pearOS-LaunchServices/0008-weak-open-application-import.patch"
+patch --silent --forward -p1 -d "$WORK/LaunchServices" \
+    < "$ROOT/patches/pearOS-LaunchServices/0009-serialize-peer-requests.patch"
 sh "$WORK/LaunchServices/build-bsd.sh" "$WORK/out/LaunchServices"
 DARWINATOR="$DARWINATOR" \
     sh "$WORK/LaunchServices/opentool/build-bsd.sh" "$WORK/out/opentool"

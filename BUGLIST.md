@@ -1941,3 +1941,27 @@
   (`build-app-icons: generated 89`), fresh 1280x720 ISO boots with all Dock
   icons visible, Activity Monitor's pulse icon in the running-app slot and
   the Trash icon intact (`/tmp/verify56-am.ppm`, `/tmp/verify56-desktop.ppm`).
+
+- [x] - BUG-030: Intermittent desktop stall after application LaunchServices check-in
+- **Issue Details:** ISO CI run `52332120597` launched TextEdit, which
+  completed AppKit registration, LaunchServices check-in and its initial
+  notifyd requests. After that the serial log stayed completely silent for
+  about 14 seconds: Dock never ended the bounce, reloaded its tiles or logged
+  the running state, and TextEdit never created its window. The 30-second
+  timeout passed before the desktop regression could proceed to the keyboard
+  test. A passing run of the same commit logged the Dock bounce completion,
+  tile reload and TextEdit window within roughly 1 second of check-in.
+- **Root cause:** `launchservicesd` handles every client connection with
+  `handle()` but peer connections inherited libxpc's default global queue, so
+  requests from different clients (such as TextEdit's check-in and Dock's
+  periodic synchronous running-application poll) executed concurrently on
+  unsynchronized session, application-record and listener state. A race could
+  corrupt a record/list or hang the daemon; every client then blocked forever
+  in synchronous XPC and the desktop stopped producing log output.
+- **Fix:** Added `patches/pearOS-LaunchServices/0009-serialize-peer-requests.patch`,
+  which sets each accepted peer connection's target queue to the daemon's
+  serial `gQ`, matching the queue already used by its dispatch sources. This
+  serializes all `handle()` state mutations on one thread. Wired the patch
+  into `scripts/build-pearos-services.sh`; local cross-build and Mach-O
+  validation pass.
+- **Verification:** Pending fresh ISO CI run.

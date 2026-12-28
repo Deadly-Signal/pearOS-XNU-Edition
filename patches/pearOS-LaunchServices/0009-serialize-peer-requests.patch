@@ -1,0 +1,18 @@
+diff --git a/launchservicesd/launchservicesd.c b/launchservicesd/launchservicesd.c
+index 4c93249..8361868 100644
+--- a/launchservicesd/launchservicesd.c
++++ b/launchservicesd/launchservicesd.c
+@@ -1168,6 +1168,13 @@ int main(int argc, char **argv)
+ 			if (xpc_get_type(m) == XPC_TYPE_DICTIONARY) handle(peer, m);
+ 			else if (m == XPC_ERROR_CONNECTION_INVALID) xpc_release(peer);
+ 		});
++		/* All daemon state (sessions, application records and their XPC
++		 * dictionaries, listeners) is single-threaded and gQ is the serial
++		 * queue the other dispatch sources already use.  Without this a
++		 * peer's messages run on libxpc's default global queue, so a
++		 * check-in can mutate a record while another client polls it; the
++		 * corruption can leave clients blocked forever in synchronous XPC. */
++		xpc_connection_set_target_queue(peer, gQ);
+ 		xpc_connection_resume(peer);
+ 	});
+ 	xpc_connection_resume(svc);
