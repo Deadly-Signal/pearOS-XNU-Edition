@@ -503,6 +503,8 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       because the production layout changed. WindowServer/AppKit pixel
       checks run before opening foreground test apps so their scanout
       assertions remain unobstructed.
+      A 1280×720 QEMU retest verified scrollable Finder dropdowns above
+      the Dock and multiple Open With handlers on hover.
 - [ ] Integrate and runtime-validate Control Center and Spotlight in the desktop
       session. The fresh-ISO local desktop regression separately verifies Dock
       startup/crash assertions and pinned launches for TextEdit, Activity

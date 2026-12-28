@@ -106,6 +106,10 @@ the matching source-built compatibility library so desktop clients receive its
 additional CoreGraphics APIs. The LaunchServices build also supplies the
 bounded `xpc_copy` implementation needed for independent record snapshots,
 because the pinned open `libxpc` declares but does not export that API.
+Its document registry retains all registered handlers for Finder’s Open
+With submenu while keeping the existing default first.
+Long AppKit dropdowns stay between the menu bar and the Dock. The wheel or
+the arrows at the menu edges scroll the rows without moving the popup.
 Staged system metadata keeps the pearOS `ProductVersion` separate from
 `PearOSMacOSCompatibilityVersion`, which LaunchServices uses for macOS bundle
 minimum-version checks. `PEAROS_MACOS_COMPAT_VERSION` selects that target at

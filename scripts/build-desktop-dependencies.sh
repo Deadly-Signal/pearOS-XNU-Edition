@@ -96,6 +96,7 @@ build_coreservices() {
     git -C "$overlay" add LaunchServices.c
     git -C "$overlay" apply --3way "$ROOT/patches/puredarwin/0007-register-nested-applications.patch"
     git -C "$overlay" apply --3way "$ROOT/patches/puredarwin/0008-launchservices-compat-version.patch"
+    git -C "$overlay" apply --3way "$ROOT/patches/puredarwin/0009-enumerate-document-handlers.patch"
     for name in "${sources[@]}"; do
         local input=$source/$name.c
         if [ "$name" = LaunchServices ]; then

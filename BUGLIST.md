@@ -849,6 +849,25 @@
   On the rebuilt ISO, selected `Desktop-QEMU-check.txt` in Finder Recents
   and hovered File > Open With. The “Other…” child opened without a click
   (`bug-audit-1.ppm`).
+- **Finder Open With listed only the default app:** On a two-vCPU ISO boot,
+  created `Hover-Probe.workflow` on the Finder desktop with `touch`, selected
+  it, clicked File at (129,15), and moved the pointer to Open With at (421,240)
+  without clicking. The child opened to the right but showed only Automator
+  and “Other…”. The staged Automator and Automator Installer bundles both
+  declare `workflow` as an Editor extension. The shared LaunchServices
+  registry kept only the first application claim and wrapped the default
+  URL in a one-element array. It now retains distinct claims and lists the
+  default first, followed by the other extension and matching type claims.
+  The rebuilt ISO opened the submenu on hover at the same coordinates and
+  displayed Automator, Automator Installer, and “Other…”.
+- **Menu-bar dropdown overflows the Dock:** With that file selected at
+  1280×720, Finder's File popup allocated a 342×988 window starting at
+  screen y=30. The capture showed the last visible rows behind the Dock
+  and the remaining actions below the display. The shared popup now scrolls
+  the rows within a bounded viewport. On the rebuilt two-vCPU ISO, the File
+  popup was 342×614 from screen y=30 to y=644, with the Dock starting at
+  y=648. Wheel-down exposed Find and Find by Name; wheel-up restored the
+  first row, and hovering Open With still opened both registered handlers.
 - **Populated Finder submenu:** On the existing two-vCPU diagnostic boot,
   opened Finder's View menu and hovered Sort By at approximately (270,203)
   without clicking. After delayed compositing, a populated submenu opened to

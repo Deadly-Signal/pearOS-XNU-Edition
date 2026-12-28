@@ -1,0 +1,181 @@
+diff --git a/LaunchServices.c b/LaunchServices.c
+index 83741040ddc747d19945c0ed6ce10a1d85f865d4..a1ceca2e7b7979424a021415707a7f20bf0757a1 100644
+--- a/LaunchServices.c
++++ b/LaunchServices.c
+@@ -58,11 +58,11 @@ static const char * const kApplicationFolders[] = {
+ 
+ /* url -> CFBundleRef, built once and reused. */
+ static CFMutableArrayRef sApplicationURLs;      /* CFURLRef of each .app */
+-static CFMutableDictionaryRef sExtensionMap;    /* lowercase ext -> CFURLRef */
++static CFMutableDictionaryRef sExtensionMap;    /* lowercase ext -> ordered URLs */
+ static CFMutableDictionaryRef sSchemeMap;       /* lowercase scheme -> CFURLRef */
+ static CFMutableDictionaryRef sIdentifierMap;   /* bundle id -> CFURLRef */
+-static CFMutableDictionaryRef sMIMEMap;         // lowercase MIME type -> CFURLRef
+-static CFMutableDictionaryRef sContentTypeMap;  // lowercase UTI -> CFURLRef
++static CFMutableDictionaryRef sMIMEMap;         /* lowercase MIME type -> ordered URLs */
++static CFMutableDictionaryRef sContentTypeMap;  /* lowercase UTI -> ordered URLs */
+ 
+ static CFStringRef copyLowercase(CFStringRef string)
+ {
+@@ -76,7 +76,14 @@ static CFStringRef copyLowercase(CFStringRef string)
+     return lower;
+ }
+ 
+-// the strings of a document type's array under key, lowercased into map, first writer wins
++static CFURLRef firstHandler(CFDictionaryRef map, CFStringRef key)
++{
++    CFArrayRef handlers = key ? CFDictionaryGetValue(map, key) : NULL;
++    return handlers ? CFArrayGetValueAtIndex(handlers, 0) : NULL;
++}
++
++/* Keep all distinct claims in discovery order. Default lookups still use
++ * the first claim, while Open With can enumerate the remaining apps. */
+ static void addStrings(CFMutableDictionaryRef map, CFDictionaryRef entry, CFStringRef key, CFURLRef appURL)
+ {
+     CFArrayRef list = CFDictionaryGetValue(entry, key);
+@@ -89,8 +96,14 @@ static void addStrings(CFMutableDictionaryRef map, CFDictionaryRef entry, CFStri
+             continue;
+         CFStringRef lower = copyLowercase(value);
+         if (lower != NULL) {
+-            if (!CFDictionaryContainsKey(map, lower))
+-                CFDictionarySetValue(map, lower, appURL);
++            CFMutableArrayRef handlers = (CFMutableArrayRef)CFDictionaryGetValue(map, lower);
++            if (handlers == NULL) {
++                handlers = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
++                CFDictionarySetValue(map, lower, handlers);
++                CFRelease(handlers);
++            }
++            if (!CFArrayContainsValue(handlers, CFRangeMake(0, CFArrayGetCount(handlers)), appURL))
++                CFArrayAppendValue(handlers, appURL);
+             CFRelease(lower);
+         }
+     }
+@@ -115,25 +128,7 @@ static void registerBundleTypes(CFBundleRef bundle, CFURLRef appURL)
+             addStrings(sMIMEMap, entry, CFSTR("CFBundleTypeMIMETypes"), appURL);
+             addStrings(sContentTypeMap, entry, CFSTR("LSItemContentTypes"), appURL);
+ 
+-            CFArrayRef extensions = CFDictionaryGetValue(entry, CFSTR("CFBundleTypeExtensions"));
+-            if (extensions == NULL || CFGetTypeID(extensions) != CFArrayGetTypeID()) {
+-                continue;
+-            }
+-
+-            CFIndex extensionCount = CFArrayGetCount(extensions);
+-            for (CFIndex j = 0; j < extensionCount; j++) {
+-                CFStringRef extension = CFArrayGetValueAtIndex(extensions, j);
+-                if (extension == NULL || CFGetTypeID(extension) != CFStringGetTypeID()) {
+-                    continue;
+-                }
+-                CFStringRef key = copyLowercase(extension);
+-                if (key != NULL) {
+-                    if (!CFDictionaryContainsKey(sExtensionMap, key)) {
+-                        CFDictionarySetValue(sExtensionMap, key, appURL);
+-                    }
+-                    CFRelease(key);
+-                }
+-            }
++            addStrings(sExtensionMap, entry, CFSTR("CFBundleTypeExtensions"), appURL);
+         }
+     }
+ 
+@@ -465,14 +460,14 @@ static CFURLRef copyHandlerForURL(CFURLRef inURL)
+         return NULL;
+     }
+ 
+-    CFURLRef handler = CFDictionaryGetValue(sExtensionMap, key);
++    CFURLRef handler = firstHandler(sExtensionMap, key);
+ 
+     // apps that claim only LSItemContentTypes are found through the extension's UTI
+     if (handler == NULL) {
+         CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, key, NULL);
+         CFStringRef lower = copyLowercase(uti);
+         if (lower != NULL)
+-            handler = CFDictionaryGetValue(sContentTypeMap, lower);
++            handler = firstHandler(sContentTypeMap, lower);
+         if (lower)
+             CFRelease(lower);
+         if (uti)
+@@ -505,7 +500,7 @@ CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef inContentType,
+     buildRegistryIfNeeded();
+ 
+     CFStringRef key = copyLowercase(inContentType);
+-    CFURLRef handler = key ? CFDictionaryGetValue(sExtensionMap, key) : NULL;
++    CFURLRef handler = firstHandler(sExtensionMap, key);
+ 
+     if (key != NULL) {
+         CFRelease(key);
+@@ -528,10 +523,41 @@ CFArrayRef LSCopyApplicationURLsForURL(CFURLRef inURL, LSRolesMask inRoleMask)
+         return NULL;
+     }
+ 
+-    const void *values[1] = { handler };
+-    CFArrayRef result = CFArrayCreate(kCFAllocatorDefault, values, 1, &kCFTypeArrayCallBacks);
++    CFMutableArrayRef result = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
++    /* Keep the existing default first, including folder and URL scheme defaults. */
++    CFArrayAppendValue(result, handler);
+     CFRelease(handler);
+ 
++    CFStringRef scheme = CFURLCopyScheme(inURL);
++    if (scheme == NULL || CFEqual(scheme, CFSTR("file"))) {
++        CFStringRef extension = CFURLCopyPathExtension(inURL);
++        CFStringRef key = copyLowercase(extension);
++        if (extension != NULL)
++            CFRelease(extension);
++        if (key != NULL) {
++            CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, key, NULL);
++            CFStringRef utiKey = copyLowercase(uti);
++            CFArrayRef lists[] = {
++                CFDictionaryGetValue(sExtensionMap, key),
++                utiKey ? CFDictionaryGetValue(sContentTypeMap, utiKey) : NULL,
++            };
++            for (size_t list = 0; list < sizeof(lists) / sizeof(lists[0]); list++) {
++                CFArrayRef urls = lists[list];
++                for (CFIndex i = 0; urls != NULL && i < CFArrayGetCount(urls); i++) {
++                    CFURLRef url = CFArrayGetValueAtIndex(urls, i);
++                    if (!CFArrayContainsValue(result, CFRangeMake(0, CFArrayGetCount(result)), url))
++                        CFArrayAppendValue(result, url);
++                }
++            }
++            if (utiKey != NULL)
++                CFRelease(utiKey);
++            if (uti != NULL)
++                CFRelease(uti);
++            CFRelease(key);
++        }
++    }
++    if (scheme != NULL)
++        CFRelease(scheme);
+     return result;
+ }
+ 
+@@ -1119,19 +1145,19 @@ static CFURLRef copyHandlerForMIMEType(CFStringRef mime)
+     buildRegistryIfNeeded();
+     if (handler == NULL) {
+         CFStringRef key = copyLowercase(mime);
+-        CFURLRef app = key ? CFDictionaryGetValue(sMIMEMap, key) : NULL;
++        CFURLRef app = firstHandler(sMIMEMap, key);
+         if (key)
+             CFRelease(key);
+         if (app == NULL && uti != NULL) {
+             CFStringRef lowerUTI = copyLowercase(uti);
+-            app = lowerUTI ? CFDictionaryGetValue(sContentTypeMap, lowerUTI) : NULL;
++            app = firstHandler(sContentTypeMap, lowerUTI);
+             if (lowerUTI)
+                 CFRelease(lowerUTI);
+         }
+         if (app == NULL && uti != NULL) {
+             CFStringRef ext = UTTypeCopyPreferredTagWithClass(uti, kUTTagClassFilenameExtension);
+             CFStringRef lowerExt = ext ? copyLowercase(ext) : NULL;
+-            app = lowerExt ? CFDictionaryGetValue(sExtensionMap, lowerExt) : NULL;
++            app = firstHandler(sExtensionMap, lowerExt);
+             if (ext)
+                 CFRelease(ext);
+             if (lowerExt)
+@@ -1280,7 +1306,7 @@ OSStatus LSGetApplicationForInfo(OSType inType, OSType inCreator, CFStringRef in
+         }
+         if (app == NULL) {
+             CFStringRef key = copyLowercase(inExtension);
+-            CFURLRef found = key ? CFDictionaryGetValue(sExtensionMap, key) : NULL;
++            CFURLRef found = firstHandler(sExtensionMap, key);
+             if (key)
+                 CFRelease(key);
+             if (found)

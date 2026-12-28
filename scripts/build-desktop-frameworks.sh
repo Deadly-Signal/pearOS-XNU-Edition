@@ -300,6 +300,8 @@ GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0097-popup-title-clipping.patch"
 GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0100-workspace-selective-icns-icons.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0101-scroll-overflowing-popup-menus.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the
