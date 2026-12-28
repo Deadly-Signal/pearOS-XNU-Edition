@@ -229,6 +229,7 @@ jobs:
           name: pearos-qemu-serial
           path: |
             /tmp/pearboot-darwin-shell.log
+            /tmp/pearboot-keyboard.log
             /tmp/pearboot-gpu*.log
             ${{ runner.temp }}/desktop-serial*.log
             build/test-artifacts/desktop-qemu*.ppm

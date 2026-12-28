@@ -85,6 +85,13 @@
   before the post-command screendump. The marker is a transient direct scanout
   write. The test now repeats the client while QMP samples for the marker and
   waits for the background client to stop before checking its result.
+- **Keyboard regression pacing:** The first ISO attempt for run `52316072168`
+  timed out waiting for `CTRL_C_OK` after the Ctrl-C step; its failed rerun
+  passed. The keyboard test sent characters using fixed host sleeps, so a TCG
+  scheduling pause could let emulated key events overrun the guest input path.
+  `VM.type()` now waits for each character's terminal echo before sending the
+  next key. CI also archives `/tmp/pearboot-keyboard.log`, and the test prints
+  its tail on failure. This needs a fresh ISO CI pass.
 - **Terminal scanout regression checks:** The fresh local ISO passed the
   updated prompt, traffic-light, drag, and minimize/restore checks with the
   current Inter font and light title bar. The full regression still failed

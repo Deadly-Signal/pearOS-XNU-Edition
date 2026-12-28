@@ -64,8 +64,9 @@ class VM:
                 return message["return"]
         raise RuntimeError(f"QMP disconnected during {command}")
 
-    def wait(self, pattern, start=0):
-        deadline = time.monotonic() + self.timeout
+    def wait(self, pattern, start=0, timeout=None):
+        deadline = time.monotonic() + (
+            self.timeout if timeout is None else timeout)
         while time.monotonic() < deadline:
             match = re.search(pattern, self.data[start:])
             if match:
@@ -92,6 +93,7 @@ class VM:
 
     def type(self, text):
         for ch in text:
+            start = len(self.data)
             if ch in SHIFTED:
                 base = SHIFTED[ch]
                 self.key("shift", PLAIN.get(base, base))
@@ -101,6 +103,15 @@ class VM:
                 self.key(ch)
             else:
                 self.key(PLAIN[ch])
+            # Do not send the next key until this one has reached the guest
+            # and been echoed. Fixed host-side delays lose input when TCG or
+            # the scheduler briefly stalls the guest between keys.
+            echo = rb"\r*\n" if ch == "\n" else re.escape(ch.encode())
+            try:
+                self.wait(echo, start, timeout=min(self.timeout, 30))
+            except RuntimeError as error:
+                raise RuntimeError(f"no terminal echo for key {ch!r}: {error}") \
+                    from error
 
     def result(self, marker, start):
         # Match a complete output line, not the command's echoed text.
@@ -309,6 +320,8 @@ def main():
                         test(vm, args.require_irq, args.fixed_sci)
             except (OSError, RuntimeError, ValueError) as error:
                 print(f"FAIL: {error}; serial log: {args.log}", flush=True)
+                if args.log.is_file():
+                    print(args.log.read_text(errors="replace")[-2000:])
                 print((work / "qemu.log").read_text(errors="replace")[-2000:])
                 return 1
             finally:
