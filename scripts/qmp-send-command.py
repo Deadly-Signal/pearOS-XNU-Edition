@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Type a shell command into QEMU through its QMP keyboard."""
 import json
-import socket
 import sys
+
+import qmp_connection
 
 
 def reply(sock, stream, command, arguments=None):
@@ -45,10 +46,10 @@ def qcodes(character):
 
 def main():
     if len(sys.argv) != 3:
-        raise SystemExit("usage: qmp-send-command.py QMP-PORT COMMAND")
-    port = int(sys.argv[1])
+        raise SystemExit("usage: qmp-send-command.py QMP-ENDPOINT COMMAND")
+    endpoint = sys.argv[1]
     command = sys.argv[2] + "\n"
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+    with qmp_connection.connect(endpoint) as sock:
         with sock.makefile("rb") as stream:
             greeting = json.loads(stream.readline())
             if "QMP" not in greeting:

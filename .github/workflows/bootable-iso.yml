@@ -161,6 +161,7 @@ jobs:
           ./scripts/build-pearos-iso.py --efi "$RUNNER_TEMP/desktop-test.efi" \
             --output "$RUNNER_TEMP/desktop-test.iso"
           PEAROS_ISO="$RUNNER_TEMP/desktop-test.iso" PEARBOOT_GPU_LOG="$RUNNER_TEMP/desktop-serial.log" \
+            PEAROS_DESKTOP_SCREENSHOT="$RUNNER_TEMP/desktop-qemu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.ppm" \
             PEAROS_APPKIT_QEMU_TEST=1 PEAROS_DESKTOP_QEMU_TEST=1 \
             PEAROS_DESKTOP_EXPECT_TOPBAR=1 ./scripts/test-virtio-gpu-qemu.sh --timeout 240
           python3 scripts/test-ps2-keyboard-qemu.py --require-irq --timeout 240
@@ -232,6 +233,7 @@ jobs:
             /tmp/pearboot-keyboard.log
             /tmp/pearboot-gpu*.log
             ${{ runner.temp }}/desktop-serial*.log
+            ${{ runner.temp }}/desktop-qemu*.ppm
             build/test-artifacts/desktop-qemu*.ppm
             ${{ runner.temp }}/pearboot-aml-runtime.log
           if-no-files-found: ignore

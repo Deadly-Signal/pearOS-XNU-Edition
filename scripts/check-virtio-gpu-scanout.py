@@ -10,9 +10,10 @@ so a broken attach or present fails the boot test instead of only appearing on
 a screen nobody watches.
 """
 import json
-import socket
 import sys
 import time
+
+import qmp_connection
 
 EXPECTED = (1280, 720)
 MARKER = 16  # solid white square the console paints in the bottom-left corner
@@ -35,8 +36,8 @@ def qmp_execute(sock, replies, command, arguments=None):
     sys.exit(f"QMP disconnected during {command}")
 
 
-def qmp_dump(port, path):
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+def qmp_dump(endpoint, path):
+    with qmp_connection.connect(endpoint) as sock:
         with sock.makefile("rb") as replies:
             if "QMP" not in json.loads(replies.readline()):
                 sys.exit("missing QMP greeting")
@@ -434,13 +435,13 @@ def main():
                        "[--appkit-green|--appkit-blue] [--appkit-layer] "
                        "[--desktop-wallpaper] [--console-window] [--terminal-text] "
                        "[--desktop-icons FX FY TX TY SIZE] "
-                       "QMP-PORT SCREENSHOT")
-    port, path = int(args[0]), args[1]
+                       "QMP-ENDPOINT SCREENSHOT")
+    endpoint, path = args
     deadline = time.monotonic() + (
         60 if terminal else 15
         if desktop_wallpaper or appkit_state or console_window else 0)
     while True:
-        qmp_dump(port, path)
+        qmp_dump(endpoint, path)
         width, height, pixels = parse_ppm(path)
         sampled_colors = (desktop_wallpaper_colors(width, height, pixels)
                           if desktop_wallpaper else 0)

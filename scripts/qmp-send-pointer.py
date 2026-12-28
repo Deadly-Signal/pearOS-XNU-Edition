@@ -3,9 +3,10 @@
 """Move QEMU's absolute tablet pointer to a screen point and click."""
 import json
 import math
-import socket
 import sys
 import time
+
+import qmp_connection
 
 
 def execute(sock, replies, command, arguments=None):
@@ -25,14 +26,15 @@ def execute(sock, replies, command, arguments=None):
 def main():
     if len(sys.argv) not in (6, 8):
         raise SystemExit(
-            "usage: qmp-send-pointer.py QMP-PORT X Y SCREEN-WIDTH SCREEN-HEIGHT [END-X END-Y]")
-    port, x, y, width, height = map(int, sys.argv[1:6])
+            "usage: qmp-send-pointer.py QMP-ENDPOINT X Y SCREEN-WIDTH SCREEN-HEIGHT [END-X END-Y]")
+    endpoint = sys.argv[1]
+    x, y, width, height = map(int, sys.argv[2:6])
     if width <= 1 or height <= 1:
         raise SystemExit("screen dimensions must be greater than one pixel")
     x = max(0, min(width - 1, x))
     y = max(0, min(height - 1, y))
 
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+    with qmp_connection.connect(endpoint) as sock:
         with sock.makefile("rb") as replies:
             if "QMP" not in json.loads(replies.readline()):
                 raise RuntimeError("QMP greeting missing")

@@ -255,8 +255,9 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
        launchservicesd handled peer requests concurrently on shared state;
        peer connections now target the daemon's serial queue (BUG-030), and
        ISO CI run 52342526714 passed the desktop regression and PS/2 keyboard
-       test. The initial screenshot visibly contains all seven pinned
-       app icons.
+       test. Run 52349802245 subsequently stalled Calculator before AppKit
+       registration; its root cause remains open. The initial screenshot
+       visibly contains all seven pinned app icons.
        WindowServer/AppKit pixel and input smoke checks passed before opening
        the extra foreground apps. AppKit TextKit runtime smoke and Automator/
        MapKit framework tests also passed. The managed stage and root image
@@ -564,6 +565,8 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
       QEMU pipeline. When the open Darwin userland is available, CI builds the
       desktop and verifies Dock/Finder, wallpaper, menu bar, Terminal text and
       input, WindowServer, AppKit and QuartzCore; it uploads the QEMU screenshot.
+      The GPU test isolates QMP sockets and default screenshot names per run;
+      this removes host resource collisions but does not fix guest startup stalls.
 - [ ] Reproducible-build verification in CI.
 - [ ] Publish versioned QEMU images and a kernel/kext kit.
 - [ ] Document a hardware bring-up guide (Apple Silicon and non-Apple arm64).

@@ -6,6 +6,11 @@
   `52211860467` and its rerun launched Terminal from the Dock, but it did not
   check in before the Dock's 30-second bounce expired. The initial run logged
   entry to `main` and menu installation, but the rerun logged neither.
+  Run `52349802245` later stalled Calculator before AppKit registration.
+  Twenty sequential direct Activity Monitor launches reached the AppKit run
+  hook, and twelve concurrent launches reached registration in diagnostic
+  QEMU boots; neither reproduces or explains the CI failure. Concurrent serial
+  messages can interleave, so a missing exact line alone is not proof of a stall.
   On a fresh local ISO with the CI Dock fixture, Terminal checked in about
   three seconds after the click and reached its ready window about eight
   seconds after it. That same run later launched Console, which produced a

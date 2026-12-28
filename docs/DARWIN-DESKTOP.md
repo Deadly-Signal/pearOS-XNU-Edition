@@ -554,10 +554,12 @@ the live GUI; the separate non-desktop QEMU test still exercises alternate-mode
 switching, which can otherwise race clients handling display-reconfiguration
 events. The same regression executes the staged Automator workflow-preservation
 and MapKit state tests.
-The test saves a desktop screenshot automatically to
-`build/test-artifacts/desktop-qemu.ppm`; override this with
-`PEAROS_DESKTOP_SCREENSHOT`. On a desktop assertion failure it also attempts a
-best-effort sibling `*-failure.ppm` capture before stopping QEMU. CI runs the
+The test saves a desktop screenshot automatically to a per-process
+`build/test-artifacts/desktop-qemu-<pid>.ppm`; override this with
+`PEAROS_DESKTOP_SCREENSHOT`. Each run uses a private QMP Unix socket;
+`GPU_QMP_PORT` optionally selects a TCP port instead. On a desktop assertion
+failure it also attempts a best-effort sibling `*-failure.ppm` capture before
+stopping QEMU. CI runs the
 same regression when the open Darwin userland is available and uploads the
 screenshots and serial logs as artifacts.
 

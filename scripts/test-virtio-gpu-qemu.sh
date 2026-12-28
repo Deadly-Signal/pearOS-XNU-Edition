@@ -15,19 +15,19 @@
 #   PEARBOOT_EFI              loader to boot (default: build/pearboot/pearboot.efi)
 #   PEAROS_ISO                optional bootable ISO (preferred for CI regressions)
 #   PEARBOOT_GPU_LOG          serial log (default: $TMPDIR/pearboot-gpu.$$.log)
-#   GPU_QMP_PORT              QMP TCP port (default: a free ephemeral port)
+#   GPU_QMP_PORT              optional QMP TCP port (default: private Unix socket)
 #   PEAROS_QEMU_UUID          optional SMBIOS UUID; default tests blank firmware
 #   PEAROS_APPKIT_QEMU_TEST   require and run the staged AppKit GUI regression
 #   PEAROS_DESKTOP_QEMU_TEST  require Dock, Finder, wallpaper and Terminal input
 #   PEAROS_DESKTOP_EXPECT_TOPBAR require and check the upstream menu bar (default: 1)
-#   PEAROS_DESKTOP_SCREENSHOT preserve the final desktop screenshot (default: build/test-artifacts/desktop-qemu.ppm)
+#   PEAROS_DESKTOP_SCREENSHOT preserve the final desktop screenshot (default: build/test-artifacts/desktop-qemu-PID.ppm)
 #   PEARBOOT_GPU_KEEP_WORK    retain QEMU screenshots and diagnostics (default: 0)
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 EFI=${PEARBOOT_EFI:-$ROOT/build/pearboot/pearboot.efi}
-DESKTOP_SCREENSHOT=${PEAROS_DESKTOP_SCREENSHOT:-$ROOT/build/test-artifacts/desktop-qemu.ppm}
+DESKTOP_SCREENSHOT=${PEAROS_DESKTOP_SCREENSHOT:-$ROOT/build/test-artifacts/desktop-qemu-$$.ppm}
 DESKTOP_EXPECT_TOPBAR=${PEAROS_DESKTOP_EXPECT_TOPBAR:-1}
 TIMEOUT=200
 SMP=2
@@ -36,16 +36,6 @@ if [ -n "${PEAROS_QEMU_UUID:-}" ]; then
     UUID_ARGS=(-uuid "$PEAROS_QEMU_UUID" -smbios "type=1,uuid=$PEAROS_QEMU_UUID")
 fi
 LOG=${PEARBOOT_GPU_LOG:-${TMPDIR:-/tmp}/pearboot-gpu.$$.log}
-if [ -z "${GPU_QMP_PORT:-}" ]; then
-    GPU_QMP_PORT=$(python3 - <<'PY'
-import socket
-with socket.socket() as probe:
-    probe.bind(("127.0.0.1", 0))
-    print(probe.getsockname()[1])
-PY
-)
-fi
-
 while [ $# -gt 0 ]; do
     case "$1" in
         --timeout) TIMEOUT=$2; shift 2 ;;
@@ -87,6 +77,14 @@ if [ -z "${OVMF_VARS:-}" ]; then
 fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pearboot-gpu.XXXXXX")
+# A per-run socket avoids the bind/close/rebind race of probing a free TCP
+# port. Preserve the explicit TCP override for external QMP clients.
+if [ -n "${GPU_QMP_PORT:-}" ]; then
+    QMP_ADDRESS="tcp:127.0.0.1:$GPU_QMP_PORT"
+else
+    GPU_QMP_PORT="$WORK/qmp.sock"
+    QMP_ADDRESS="unix:$GPU_QMP_PORT"
+fi
 mkdir -p "$WORK/esp/EFI/BOOT"
 BOOT_MEDIA=(-drive "format=raw,file=fat:rw:$WORK/esp")
 if [ -n "${PEAROS_ISO:-}" ]; then
@@ -123,7 +121,7 @@ qemu-system-x86_64 \
     -drive if=pflash,format=raw,unit=1,file="$WORK/vars.fd" \
     "${BOOT_MEDIA[@]}" \
     -display none \
-    -qmp "tcp:127.0.0.1:$GPU_QMP_PORT,server=on,wait=off" \
+    -qmp "$QMP_ADDRESS,server=on,wait=off" \
     -monitor none -serial stdio \
     -d guest_errors -D "$WORK/qemu-debug.log" \
     -no-reboot -no-shutdown \
