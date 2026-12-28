@@ -1,0 +1,37 @@
+diff --git a/finder-cocoa/FCBrowser.m b/finder-cocoa/FCBrowser.m
+index 23c3d6b521c99e017ac59a2b5109fba51e29521e..8d3a1834f620e3d5c71dbcdc989dae7732304139 100644
+--- a/finder-cocoa/FCBrowser.m
++++ b/finder-cocoa/FCBrowser.m
+@@ -373,3 +373,3 @@ static NSArray *ViewCodes(void) { return @[ @"icnv", @"Nlsv", @"clmv", @"glyv" ]
+ 	if (cw > 0) { top = cw - NSMaxY(window.contentLayoutRect); if (top < 0 || top > 120) top = 0; }       /* the toolbar and title bar: the content starts under them */
+-	CGFloat inset = 0; if (viewMode == 0 && !scopeBar && [content respondsToSelector: NSSelectorFromString(@"setTopInset:")]) { inset = top; top = 0; }       /* the icon view's scroll view runs under the toolbar and takes its height as the top content inset: what scrolls under the toolbar fades and blurs in AppKit's NSScrollPocket (as the Mac's Finder 26); not while the search scope bar is shown: it sits under the toolbar, so the icon view keeps its place below the bar */
++	CGFloat inset = 0; if (viewMode == 0 && !scopeBar && [content respondsToSelector: NSSelectorFromString(@"setTopInset:")]) { inset = top; top = 0; }       /* the icon view extends to the toolbar, but its scroll viewport is inset so document rows cannot paint over the toolbar */
+ 	if ([content respondsToSelector: NSSelectorFromString(@"setTopInset:")]) ((void (*)(id, SEL, CGFloat))objc_msgSend)(content, NSSelectorFromString(@"setTopInset:"), inset);
+diff --git a/finder-cocoa/FCBrowserViews.m b/finder-cocoa/FCBrowserViews.m
+index e079e2966066ea7dd28f68abcbfffab7eeba8eb8..bc5360a0b3895f79ea5b411fa10d80ae36899a1d 100644
+--- a/finder-cocoa/FCBrowserViews.m
++++ b/finder-cocoa/FCBrowserViews.m
+@@ -276,3 +276,8 @@ static const CGFloat kGridX = 6, kGridY = 20;
+ 	NSRect bounds = self.bounds;
+-	if (scroll) { scroll.frame = bounds; NSView *clip = [scroll valueForKey: @"contentView"]; clip.frame = scroll.bounds; }
++	if (scroll) {
++		/* Clip the viewport itself so document rows cannot paint over the toolbar. */
++		if (self.isFlipped) bounds.origin.y += topInset;
++		bounds.size.height = MAX(0, bounds.size.height - topInset);
++		scroll.frame = bounds;
++	}
+ 	else grid.frame = bounds;
+@@ -285,9 +290,7 @@ static const CGFloat kGridX = 6, kGridY = 20;
+ 	if (!scroll || t == topInset) return;
+-	CGFloat was = topInset; topInset = t; struct { CGFloat t, l, b, r; } ei = { t, 0, 0, 0 };
+-	NSValue *v = [NSValue valueWithBytes: &ei objCType: "{NSEdgeInsets=dddd}"];
+-	[scroll setValue: @NO forKey: @"automaticallyAdjustsContentInsets"]; [scroll setValue: v forKey: @"contentInsets"]; [scroll setValue: v forKey: @"scrollerInsets"];
+-	NSView *cv = [scroll valueForKey: @"contentView"]; NSPoint o = cv.bounds.origin;
+-	if (o.y <= -was + 0.5) { ((void (*)(id, SEL, NSPoint))objc_msgSend)(cv, NSSelectorFromString(@"scrollToPoint:"), NSMakePoint(o.x, -t)); [scroll performSelector: NSSelectorFromString(@"reflectScrolledClipView:") withObject: cv]; }
++	topInset = MAX(0, t);
++	[scroll setValue: @NO forKey: @"automaticallyAdjustsContentInsets"];
++	[self syncScrollGeometry];
+ }
+-- (void)setFolder:(NSString *)path { grid->folder = [path copy]; grid->entries = nil; grid->all = nil; [grid reload]; [grid scrollPoint: NSMakePoint(0, -topInset)]; }
++- (void)setFolder:(NSString *)path { grid->folder = [path copy]; grid->entries = nil; grid->all = nil; [grid reload]; [grid scrollPoint: NSZeroPoint]; }
+ - (void)setFilter:(NSString *)t { grid->filter = [t copy]; [grid applyFilter]; [grid layoutSize]; [grid setNeedsDisplay: YES]; [owner selectionChanged]; }

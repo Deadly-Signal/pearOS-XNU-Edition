@@ -1,0 +1,125 @@
+diff --git a/decompiled/src/OpenControls.m b/decompiled/src/OpenControls.m
+index 1ddf508075fed899d0f0dbb32e324f5277c1c115..faad3bda9db6323e27757542edc7c991f2782574 100644
+--- a/decompiled/src/OpenControls.m
++++ b/decompiled/src/OpenControls.m
+@@ -70,7 +70,15 @@ static char kSV, kSMin, kSMax;
+     return s;
+ }
+ - (double)doubleValue { return [STORE(self, kSV) doubleValue]; }
+-- (void)setDoubleValue:(double)v { double lo = [self minValue], hi = [self maxValue]; PUT(self, kSV, @(v < lo ? lo : v > hi ? hi : v)); [self display]; }
++- (void)setDoubleValue:(double)v
++{
++    double lo = [self minValue], hi = [self maxValue];
++    double value = v < lo ? lo : v > hi ? hi : v;
++    if (STORE(self, kSV) && value == [self doubleValue]) return;
++    PUT(self, kSV, @(value));
++    /* Let the run loop combine drag samples into one repaint. */
++    [self setNeedsDisplay:YES];
++}
+ - (void)drawRect:(CGRect)dirty
+ {
+     CGContextRef cg = CG(); if (!cg) return;
+@@ -79,7 +87,7 @@ static char kSV, kSMin, kSMax;
+ }
+ - (void)_openSet:(NSEvent *)e
+ {
+-    CGPoint p = [e locationInWindow]; for (NSView *v = self; v && v != [[self window] contentView]; v = [v superview]) p.x -= [v frame].origin.x;
++    CGPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
+     CGFloat w = [self bounds].size.width - 20, f = (p.x - 10) / (w > 0 ? w : 1); if (f < 0) f = 0; if (f > 1) f = 1;
+     [self setDoubleValue:[self minValue] + f * ([self maxValue] - [self minValue])];
+     if ([self action]) [[self target] performSelector:[self action] withObject:self];
+diff --git a/decompiled/src/OpenMenuBar.m b/decompiled/src/OpenMenuBar.m
+index f547e18cd107e2f4165c8677e76b05614569ac5d..efee746829ad007e53c3102d1477bbd607be966c 100644
+--- a/decompiled/src/OpenMenuBar.m
++++ b/decompiled/src/OpenMenuBar.m
+@@ -215,7 +215,7 @@ static CGFloat OpenPopupDockInset(CGFloat screenHeight)
+     return MIN(screenHeight / 3, tile + 25);
+ }
+ 
+-static OpenMenuLevel *OpenPopupMakeLevel(NSMenu *menu, CGFloat x, CGFloat y, OpenMenuLevel *parent, NSInteger parentRow)
++static OpenMenuLevel *OpenPopupMakeLevel(NSMenu *menu, CGFloat x, CGFloat y, CGFloat aboveAnchor, OpenMenuLevel *parent, NSInteger parentRow)
+ {
+     // Delegates can populate a menu lazily. Ask before snapshotting its rows
+     // and before making the popup key, while the app still owns the selection.
+@@ -245,6 +245,11 @@ static OpenMenuLevel *OpenPopupMakeLevel(NSMenu *menu, CGFloat x, CGFloat y, Ope
+     W = MIN(W, MAX(1, screenW - 8));
+     if (x + W > screenW - 4) x = parent ? MAX(4, parent.x - W + 4) : MAX(4, screenW - W - 4);
+     if (x < 4) x = 4;
++    /* A control popup should clear its anchor when there is no room between
++     * the control and the Dock. Menubar, context and submenu origins are
++     * still clamped in the usual way. */
++    if (aboveAnchor > y && y - H < bottom && aboveAnchor + H <= top)
++        y = aboveAnchor + H;
+     y = MIN(top, MAX(y, H + bottom));
+     NSWindow *w = [[NSWindow alloc] initWithContentRect:CGRectMake(x, y - H, W, H) styleMask:0 backing:NSBackingStoreBuffered defer:NO];
+     OpenMenuList *v = [[OpenMenuList alloc] initWithFrame:CGRectMake(0, 0, W, H)];
+@@ -298,7 +303,7 @@ static void OpenPopupHover(OpenMenuList *view, NSInteger row)
+     OpenPopupCloseBelow(idx + 1);
+     CGFloat top = MAX(view->scrollBand, [view _visibleRowY:row]);
+     OpenMenuLevel *child = OpenPopupMakeLevel([it submenu], level.x + level.W - 4,
+-        level.y - top + 4, level, row);
++        level.y - top + 4, 0, level, row);
+     [child.window makeKeyAndOrderFront:nil];
+ }
+ static void OpenPopupClick(OpenMenuList *view, NSInteger row)
+@@ -314,7 +319,7 @@ static void OpenPopupClick(OpenMenuList *view, NSInteger row)
+     sPopupChosen = it;
+     [NSApp stopModalWithCode:1000];
+ }
+-NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
++NSMenuItem *OpenPopupMenuAtEdges(NSMenu *m, CGFloat x, CGFloat below, CGFloat above)
+ {
+     NSString *title = PopupTitle(m);
+     if (sActivePopupWindow) {
+@@ -327,7 +332,7 @@ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+     }
+     sPopupLevels = [NSMutableArray new];
+     sPopupChosen = nil;
+-    OpenMenuLevel *root = OpenPopupMakeLevel(m, x, y, nil, -1);
++    OpenMenuLevel *root = OpenPopupMakeLevel(m, x, below, above, nil, -1);
+     if (!root) {
+         sPopupLevels = nil;
+         return nil;
+@@ -355,6 +360,11 @@ NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
+     return sPopupChosen;
+ }
+ 
++NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y)
++{
++    return OpenPopupMenuAtEdges(m, x, y, y);
++}
++
+ /* ---- the bar: handed to the window server, as AppKit of macOS 26 does ----
+  * The application does not put a bar on the screen.  It draws the titles into a window of its own that stays off the screen and hands it to the window server with SetMenuBars
+  * (operation 96 of SLSTransactionSetMenuBars: OpenMenuBarHandOver), with where each title ends; the window server shows the bar of the active application in its window
+diff --git a/decompiled/src/OpenPanels.m b/decompiled/src/OpenPanels.m
+index 90d8e7cf45576f93065f0d6da58a37231b5cfb18..5208e619fef883cfd80c9aa4dc444eef0ab00fb9 100644
+--- a/decompiled/src/OpenPanels.m
++++ b/decompiled/src/OpenPanels.m
+@@ -132,15 +132,22 @@ static NSInteger sPolicy; static BOOL sActive = YES;
+ @end
+ 
+ /* ---- pop-up menu: a borderless window with the items; the click on an item (or Escape / losing the focus) ends the modal loop ---- */
+-extern NSMenuItem *PopupMenu(NSMenu *m, CGFloat x, CGFloat y);
++extern NSMenuItem *OpenPopupMenuAtEdges(NSMenu *m, CGFloat x, CGFloat below, CGFloat above);
+ NSInteger OpenPopupMenu(NSView *anchor, NSArray *titles, NSInteger sel)
+ {
+     NSWindow *aw = [anchor window]; if (!aw) return -1;
+-    CGRect wf = [aw _openFrame]; CGFloat x = wf.origin.x, y = wf.origin.y;
+-    for (NSView *v = anchor; v && v != [aw contentView]; v = [v superview]) { x += [v frame].origin.x; y += [v frame].origin.y; }
++    /* Convert the lower edge through flipped rows and scrolled clip views. */
++    CGRect wf = [aw _openFrame], bounds = [anchor bounds];
++    CGPoint edge = bounds.origin;
++    if ([anchor isFlipped]) edge.y += bounds.size.height;
++    CGPoint point = [anchor convertPoint:edge toView:nil];
++    edge.y = [anchor isFlipped] ? CGRectGetMinY(bounds) : CGRectGetMaxY(bounds);
++    CGPoint upper = [anchor convertPoint:edge toView:nil];
++    CGFloat x = wf.origin.x + point.x;
+     NSMenu *m = [[NSMenu alloc] initWithTitle:@""]; NSInteger i = 0;
+     for (NSString *t in titles) { NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:t action:NULL keyEquivalent:@""]; [it setState:i == sel ? 1 : 0]; [m addItem:it]; i++; }
+-    NSMenuItem *chosen = PopupMenu(m, x, y + 4);
++    NSMenuItem *chosen = OpenPopupMenuAtEdges(m, x, wf.origin.y + point.y - 2,
++                                             wf.origin.y + upper.y + 2);
+     return chosen ? [[m itemArray] indexOfObject:chosen] : -1;
+ }
+ 

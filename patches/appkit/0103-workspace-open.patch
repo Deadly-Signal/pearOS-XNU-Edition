@@ -1,0 +1,55 @@
+diff --git a/decompiled/src/NSWorkspace.m b/decompiled/src/NSWorkspace.m
+index ad456dcf7718f33652ee9e0d16ccc1228dfddd25..89993bed702fa0b6131c6115af1a8ce606bd1aa5 100644
+--- a/decompiled/src/NSWorkspace.m
++++ b/decompiled/src/NSWorkspace.m
+@@ -7,6 +7,7 @@
+ #import "NSBitmapImageRep.h"
+ #import <objc/message.h>
+ #import <dlfcn.h>
++#import <CoreFoundation/CoreFoundation.h>
+ 
+ /*
+  * Keep NSWorkspace on the same icon path as the Dock and Finder.  The icon
+@@ -253,9 +254,39 @@ static NSImage *WSIconForPath(NSString *path, BOOL isApplicationBundle)
+ - (NSNotificationCenter *)notificationCenter { return _notificationCenter; }
+ 
+ /* LaunchServices / window-server backed — stage2. */
+-- (BOOL)openURL:(NSURL *)url { return NO; }
+-- (BOOL)openFile:(NSString *)fullPath { return NO; }
+-- (BOOL)launchApplication:(NSString *)appName { return NO; }
++/* SPDX-License-Identifier: MIT
++ * Use the same LaunchServices client as Dock. Create a native CFURL since
++ * Foundation's NSURL implementation need not be toll-free bridged. */
++- (BOOL)openURL:(NSURL *)url
++{
++    if (!url.absoluteString.length) return NO;
++    CFURLRef target = CFURLCreateWithString(NULL, (__bridge CFStringRef)url.absoluteString, NULL);
++    if (!target) return NO;
++    int (*openItem)(CFURLRef, CFURLRef *) = dlsym(RTLD_DEFAULT, "LSOpenCFURLRef");
++    int status = openItem ? openItem(target, NULL) : -4;
++    CFRelease(target);
++    if (status) NSLog(@"NSWorkspace: open %@ failed (%d)", url, status);
++    return status == 0;
++}
++- (BOOL)openFile:(NSString *)fullPath
++{
++    return fullPath.length && [self openURL:[NSURL fileURLWithPath:fullPath]];
++}
++- (BOOL)launchApplication:(NSString *)appName
++{
++    if (!appName.length) return NO;
++    if (appName.isAbsolutePath) return [self openFile:appName];
++    NSString *bundle = [appName.pathExtension isEqualToString:@"app"] ?
++        appName : [appName stringByAppendingPathExtension:@"app"];
++    NSDirectoryEnumerator *paths = [[NSFileManager defaultManager] enumeratorAtPath:@"/Applications"];
++    for (NSString *path in paths) {
++        if (![path.pathExtension isEqualToString:@"app"]) continue;
++        if ([path.lastPathComponent caseInsensitiveCompare:bundle] == NSOrderedSame)
++            return [self openFile:[@"/Applications" stringByAppendingPathComponent:path]];
++        [paths skipDescendants];
++    }
++    return NO;
++}
+ - (BOOL)selectFile:(NSString *)fullPath inFileViewerRootedAtPath:(NSString *)rootFullPath { return NO; }
+ - (NSImage *)iconForFile:(NSString *)fullPath
+ {

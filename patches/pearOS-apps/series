@@ -26,8 +26,10 @@
 0075-settings-search-field-width.patch
 0076-dock-hover-and-magnification.patch
 0077-dock-magnify-quality-and-bar.patch
+0117-dock-apply-running-snapshot.patch
 0078-apps-notify-launcher.patch
 0080-spotlight-applications-host.patch
 0081-settings-row-press-feedback.patch
 0083-spotlight-single-line-result-alignment.patch
 0084-spotlight-layout-on-resize.patch
+0085-spotlight-respect-focus-loss.patch

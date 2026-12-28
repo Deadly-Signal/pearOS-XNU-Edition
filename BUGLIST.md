@@ -1972,3 +1972,8 @@
 - **Verification:** ISO CI run `52342526714` passed the full desktop
   regression, including `TextEdit launched from Dock, checked in, and is
   marked running`, and the PS/2 keyboard test (`CTRL_C_OK`).
+- **Dock refresh follow-up:** In run `52392021790`, Calculator checked in and
+  ended its Dock bounce successfully, but the refreshed tile logged
+  `running=0`. Dock now uses one running-app snapshot per model and renders
+  the model that triggered the refresh. The desktop apps cross-build passed;
+  ISO CI verification is pending.

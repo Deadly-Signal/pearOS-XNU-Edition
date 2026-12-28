@@ -706,6 +706,78 @@ static char kPearCellLineBreakKey;
 
 /* ------------------------------------------------------------- NSTextField */
 
+/*
+ * A search field retains its editor while it is active. The field remains the
+ * backend's first responder, but NSTextView owns the editable string and
+ * selection, allowing the same text operations as other AppKit text views.
+ */
+static char kPearFieldEditor;
+static char kPearFieldScroll;
+static char kPearFieldAnchor;
+
+@interface NSTextView (PearFieldEditing)
+- (void)selectAll:(id)sender;
+@end
+
+static NSTextView *PearFieldEditor(NSTextField *field)
+{
+    NSTextView *editor = objc_getAssociatedObject(field, &kPearFieldEditor);
+    NSString *value = [field stringValue] ?: @"";
+    if (!editor) {
+        editor = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 100, 20)];
+        [editor setFieldEditor:YES];
+        [editor setString:value];
+        objc_setAssociatedObject(field, &kPearFieldEditor, editor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (![[editor string] isEqualToString:value]) {
+        [editor setString:value];
+    }
+    return editor;
+}
+
+static NSDictionary *PearFieldTextAttributes(void)
+{
+    return @{ NSFontAttributeName: [NSFont systemFontOfSize:13] };
+}
+
+static CGFloat PearFieldPrefixWidth(NSString *text, NSUInteger index)
+{
+    index = MIN(index, text.length);
+    return [[text substringToIndex:index] sizeWithAttributes:PearFieldTextAttributes()].width;
+}
+
+static CGFloat PearFieldScrollOffset(NSTextField *field, CGFloat width)
+{
+    NSTextView *editor = PearFieldEditor(field);
+    NSString *text = [editor string] ?: @"";
+    NSRange selection = [editor selectedRange];
+    CGFloat caret = PearFieldPrefixWidth(text, NSMaxRange(selection));
+    CGFloat scroll = [objc_getAssociatedObject(field, &kPearFieldScroll) doubleValue];
+    CGFloat maxScroll = MAX(0, PearFieldPrefixWidth(text, text.length) - MAX(0, width - 2));
+    scroll = MIN(MAX(0, scroll), maxScroll);
+    if (caret < scroll) scroll = caret;
+    if (caret > scroll + MAX(0, width - 2)) scroll = caret - MAX(0, width - 2);
+    objc_setAssociatedObject(field, &kPearFieldScroll, @(scroll), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return scroll;
+}
+
+static NSUInteger PearFieldIndexAtPoint(NSTextField *field, CGPoint point)
+{
+    NSString *text = [PearFieldEditor(field) string] ?: @"";
+    CGRect bounds = [field bounds];
+    CGFloat width = MAX(0, bounds.size.width - 34);
+    CGFloat target = point.x - bounds.origin.x - 27 + PearFieldScrollOffset(field, width);
+    NSUInteger index = 0;
+    while (index < text.length) {
+        NSRange sequence = [text rangeOfComposedCharacterSequenceAtIndex:index];
+        NSUInteger next = NSMaxRange(sequence);
+        CGFloat left = PearFieldPrefixWidth(text, index);
+        CGFloat right = PearFieldPrefixWidth(text, next);
+        if (target < (left + right) / 2) return index;
+        index = next;
+    }
+    return index;
+}
+
 @interface NSTextField (PearOSTextFieldAPI)
 @property (nullable, strong) NSColor *textColor;
 @property (nullable, strong) NSFont *font;
@@ -723,6 +795,10 @@ static char kPearCellLineBreakKey;
 - (void)selectText:(nullable id)sender;
 - (void)setCellSizeForBounds:(CGRect)bounds;
 - (CGSize)cellSizeForBounds:(CGRect)bounds;
+- (NSTextView *)currentEditor;
+- (void)pearFieldMouseDown:(NSEvent *)event;
+- (void)pearFieldMouseDragged:(NSEvent *)event;
+- (void)pearFieldKeyDown:(NSEvent *)event;
 @end
 @implementation NSTextField (PearOSTextFieldAPI)
 + (instancetype)textFieldWithString:(NSString *)string
@@ -798,7 +874,51 @@ static char kPearCellLineBreakKey;
 }
 - (NSColor *)backgroundColor { return PearViewDict(self)[@"bg"] ?: [NSColor clearColor]; }
 - (void)setBackgroundColor:(NSColor *)c { PearViewDict(self)[@"bg"] = c; [self display]; }
-- (void)selectText:(id)sender { (void)sender; }
+- (NSTextView *)currentEditor
+{
+    return [self isKindOfClass:[NSSearchField class]] &&
+           [[self window] firstResponder] == self ? PearFieldEditor(self) : nil;
+}
+- (void)selectText:(id)sender
+{
+    (void)sender;
+    if (![self isKindOfClass:[NSSearchField class]]) return;
+    [[self window] makeFirstResponder:self];
+    [PearFieldEditor(self) selectAll:self];
+    [self setNeedsDisplay:YES];
+}
+- (void)pearFieldMouseDown:(NSEvent *)event
+{
+    [[self window] makeFirstResponder:self];
+    NSTextView *editor = PearFieldEditor(self);
+    NSUInteger index = PearFieldIndexAtPoint(self, [self convertPoint:[event locationInWindow] fromView:nil]);
+    [editor setSelectedRange:NSMakeRange(index, 0)];
+    objc_setAssociatedObject(self, &kPearFieldAnchor, @(index), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self setNeedsDisplay:YES];
+}
+- (void)pearFieldMouseDragged:(NSEvent *)event
+{
+    NSTextView *editor = PearFieldEditor(self);
+    NSUInteger anchor = [objc_getAssociatedObject(self, &kPearFieldAnchor) unsignedIntegerValue];
+    NSUInteger index = PearFieldIndexAtPoint(self, [self convertPoint:[event locationInWindow] fromView:nil]);
+    [editor setSelectedRange:NSMakeRange(MIN(anchor, index), MAX(anchor, index) - MIN(anchor, index))];
+    [self setNeedsDisplay:YES];
+}
+- (void)pearFieldKeyDown:(NSEvent *)event
+{
+    NSTextView *editor = PearFieldEditor(self);
+    NSString *before = [[editor string] copy] ?: @"";
+    if (([event modifierFlags] & NSEventModifierFlagCommand) && [event keyCode] == 0)
+        [editor selectAll:self];
+    else if (!([event modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
+        [editor keyDown:event];
+    NSString *after = [editor string] ?: @"";
+    if (![before isEqualToString:after]) {
+        [self setStringValue:after];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"NSControlTextDidChangeNotification" object:self];
+    }
+    [self setNeedsDisplay:YES];
+}
 - (void)setCellSizeForBounds:(CGRect)bounds { (void)bounds; }
 - (CGSize)cellSizeForBounds:(CGRect)bounds { return CGSizeMake(bounds.size.width, bounds.size.height > 0 ? bounds.size.height : 22); }
 @end
@@ -865,8 +985,29 @@ extern BOOL PearThemeIsDark(void);
     NSString *text = [self stringValue];
     if (text.length) {
         CGSize ts = [text sizeWithAttributes:attrs];
-        [text drawAtPoint:CGPointMake(x, b.origin.y + (b.size.height - ts.height) / 2.0)
+        /* Keep the active editor's insertion point inside the clipped
+         * viewport without painting over the magnifier or other controls. */
+        CGRect viewport = CGRectMake(x, b.origin.y, MAX(0, CGRectGetMaxX(b) - x - 7), b.size.height);
+        NSTextView *editor = [self currentEditor];
+        CGFloat scroll = editor ? PearFieldScrollOffset(self, viewport.size.width)
+                                : MAX(0, ts.width - MAX(0, viewport.size.width - 2));
+        CGContextSaveGState(cg);
+        CGContextClipToRect(cg, viewport);
+        NSRange selection = editor ? [editor selectedRange] : NSMakeRange(0, 0);
+        CGFloat start = PearFieldPrefixWidth(text, selection.location);
+        CGFloat end = PearFieldPrefixWidth(text, NSMaxRange(selection));
+        CGFloat textY = b.origin.y + (b.size.height - ts.height) / 2.0;
+        if (selection.length) {
+            CGContextSetRGBFillColor(cg, 0.3, 0.6, 1, 0.4);
+            CGContextFillRect(cg, CGRectMake(x - scroll + start, textY, end - start, ts.height));
+        }
+        [text drawAtPoint:CGPointMake(x - scroll, b.origin.y + (b.size.height - ts.height) / 2.0)
            withAttributes:attrs];
+        if (editor && !selection.length) {
+            CGContextSetRGBFillColor(cg, 0.3, 0.6, 1, 1);
+            CGContextFillRect(cg, CGRectMake(x - scroll + start, textY, 1.5, ts.height));
+        }
+        CGContextRestoreGState(cg);
     } else {
         NSString *ph = [self placeholderString];
         if (ph.length) {
@@ -876,6 +1017,10 @@ extern BOOL PearThemeIsDark(void);
             CGSize ps = [ph sizeWithAttributes:pa];
             [ph drawAtPoint:CGPointMake(x, b.origin.y + (b.size.height - ps.height) / 2.0)
              withAttributes:pa];
+        }
+        if ([self currentEditor]) {
+            CGContextSetRGBFillColor(cg, 0.3, 0.6, 1, 1);
+            CGContextFillRect(cg, CGRectMake(x, b.origin.y + 4, 1.5, MAX(0, b.size.height - 8)));
         }
     }
 }
@@ -1083,16 +1228,19 @@ CGFloat PearTableScrollOffset(NSView *table)
     NSView *doc = [self documentView];
     if (!clip || !doc) return;
     [self _pearApplyContentInsetsToDocument];
-    NSEdgeInsets insets = [self contentInsets];
-    CGFloat top = insets.top;
-    CGFloat clipH = clip.bounds.size.height;
-    CGFloat docH = CGRectGetHeight(doc.frame);
-    CGFloat maxOffset = docH - clipH + top;
-    if (maxOffset < 0) maxOffset = 0;
     NSMutableDictionary *state = PearViewDict(self);
     /* Give each discrete wheel step ten points of travel. */
     CGFloat delta = [dy doubleValue] * 10.0;
-    CGFloat offset = [state[@"scrollOffset"] doubleValue] - delta;
+    [self _pearSetVerticalOffset:[state[@"scrollOffset"] doubleValue] - delta];
+}
+- (void)_pearSetVerticalOffset:(CGFloat)offset
+{
+    NSView *clip = self.contentView;
+    NSView *doc = self.documentView;
+    CGFloat top = self.contentInsets.top;
+    CGFloat clipH = clip.bounds.size.height, docH = doc.frame.size.height;
+    CGFloat maxOffset = MAX(0, docH - clipH + top);
+    NSMutableDictionary *state = PearViewDict(self);
     if (offset < 0) offset = 0;
     if (offset > maxOffset) offset = maxOffset;
     BOOL flipped = [clip isFlipped];
@@ -1100,7 +1248,7 @@ CGFloat PearTableScrollOffset(NSView *table)
     if (getenv("PEAROS_DEBUG_SCROLL")) {
         NSLog(@"appkit-scroll: view=%@ document=%@ delta=%.3f docHeight=%.3f clipHeight=%.3f top=%.3f offset=%.3f max=%.3f flipped=%d",
               NSStringFromClass([self class]), NSStringFromClass([doc class]),
-              delta, docH, clipH, top, offset, maxOffset, flipped);
+              [state[@"scrollOffset"] doubleValue] - offset, docH, clipH, top, offset, maxOffset, flipped);
     }
     CGFloat base = flipped ? -top : (docH - clipH + top);
     CGFloat originY = flipped ? (base + offset) : (base - offset);
@@ -1168,9 +1316,33 @@ CGFloat PearTableScrollOffset(NSView *table)
     CGFloat x = clip.bounds.origin.x * (w - length) / (total - w);
     return CGRectMake(x + 2, 3, length - 4, 10);
 }
+/* Drawing and tracking share the same gutter, including the space taken
+ * by the horizontal scroller and the document's top inset. */
+- (CGRect)_pearVerticalThumb
+{
+    NSView *clip = self.contentView;
+    CGFloat height = clip.bounds.size.height - self.contentInsets.top;
+    CGFloat total = self.documentView.frame.size.height;
+    if (!self.hasVerticalScroller || height <= 4 || total - height <= 0.5)
+        return CGRectZero;
+    CGFloat length = MIN(height, MAX(24, height * height / total));
+    CGFloat fraction = [PearViewDict(self)[@"scrollOffset"] doubleValue] / (total - height);
+    CGFloat y = (1 - MIN(1, MAX(0, fraction))) * (height - length);
+    return CGRectMake(self.bounds.size.width - 13, clip.frame.origin.y + y + 2, 10, length - 4);
+}
 - (void)mouseDown:(NSEvent *)event
 {
     CGPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    CGRect vertical = [self _pearVerticalThumb];
+    CGRect viewport = self.contentView.frame;
+    if (!CGRectIsEmpty(vertical) && p.x >= CGRectGetMaxX(viewport) &&
+        p.y >= viewport.origin.y && p.y < CGRectGetMaxY(viewport) - self.contentInsets.top) {
+        CGFloat y = p.y - vertical.origin.y;
+        PearViewDict(self)[@"verticalGrab"] = @(y >= 0 && y <= vertical.size.height
+            ? y : vertical.size.height / 2);
+        [self mouseDragged:event];
+        return;
+    }
     CGRect thumb = [self _pearHorizontalThumb];
     if (CGRectIsEmpty(thumb) || p.y >= self.contentView.frame.origin.y) {
         [super mouseDown:event];
@@ -1182,6 +1354,17 @@ CGFloat PearTableScrollOffset(NSView *table)
 }
 - (void)mouseDragged:(NSEvent *)event
 {
+    NSNumber *verticalGrab = PearViewDict(self)[@"verticalGrab"];
+    if (verticalGrab) {
+        CGRect vertical = [self _pearVerticalThumb];
+        CGFloat height = self.contentView.bounds.size.height - self.contentInsets.top;
+        CGFloat travel = height - vertical.size.height - 4;
+        if (CGRectIsEmpty(vertical) || travel <= 0) return;
+        CGFloat y = [self convertPoint:event.locationInWindow fromView:nil].y
+            - self.contentView.frame.origin.y - verticalGrab.doubleValue - 2;
+        [self _pearSetVerticalOffset:(1 - y / travel) * (self.documentView.frame.size.height - height)];
+        return;
+    }
     NSNumber *grab = PearViewDict(self)[@"horizontalGrab"];
     if (!grab) { [super mouseDragged:event]; return; }
     CGRect thumb = [self _pearHorizontalThumb];
@@ -1195,7 +1378,12 @@ CGFloat PearTableScrollOffset(NSView *table)
 }
 - (void)mouseUp:(NSEvent *)event
 {
-    if (!PearViewDict(self)[@"horizontalGrab"]) { [super mouseUp:event]; return; }
+    if (!PearViewDict(self)[@"horizontalGrab"] && !PearViewDict(self)[@"verticalGrab"]) {
+        [super mouseUp:event];
+        return;
+    }
+    [self mouseDragged:event];
+    [PearViewDict(self) removeObjectForKey:@"verticalGrab"];
     [PearViewDict(self) removeObjectForKey:@"horizontalGrab"];
 }
 - (void)setFrame:(CGRect)frame
@@ -1220,8 +1408,6 @@ CGFloat PearTableScrollOffset(NSView *table)
 - (void)drawRect:(CGRect)dirty
 {
     (void)dirty;
-    NSView *clip = [self contentView];
-    NSView *doc = [self documentView];
     [self _pearSyncClipFrame];
     CGRect horizontal = [self _pearHorizontalThumb];
     if (!CGRectIsEmpty(horizontal)) {
@@ -1238,27 +1424,9 @@ CGFloat PearTableScrollOffset(NSView *table)
     /* Apply automatic/explicit insets once the scroll view has a window
      * (unified-toolbar chrome height is only known then). */
     [self _pearApplyContentInsetsToDocument];
-    if (![self hasVerticalScroller] || !doc || !clip) return;
-    CGFloat clipH = clip.bounds.size.height;
-    CGFloat docH = doc.frame.size.height;
-    NSEdgeInsets insets = [self contentInsets];
-    CGFloat insetTop = insets.top;
-    CGFloat maxOffset = docH - clipH + insetTop;
-    if (clipH <= 0 || maxOffset <= 0.5) return;
-    CGFloat scrolled = [PearViewDict(self)[@"scrollOffset"] doubleValue];
-    if (scrolled < 0) scrolled = 0;
-    if (scrolled > maxOffset) scrolled = maxOffset;
-    CGFloat prop = MIN(1.0, scrolled / maxOffset);
-    /* The track starts below the toolbar/inset area: overlay scrollers must
-     * never paint over the window's unified toolbar. */
-    CGFloat trackH = MAX(1.0, clipH - insetTop);
-    CGFloat thumbH = MAX(24.0, trackH * MIN(1.0, trackH / MAX(1.0, docH)));
-    CGFloat y = (1.0 - prop) * (trackH - thumbH);
-    /* The overlay thumb remains inside the reserved 15 pt gutter. Its wider
-     * rounded silhouette matches the desktop sidebar and stays easy to see. */
-    CGFloat thumbWidth = 10.0;
-    CGRect thumb = CGRectMake([self bounds].size.width - thumbWidth - 3.0,
-                              clip.frame.origin.y + y + 2.0, thumbWidth, thumbH - 4.0);
+    CGRect thumb = [self _pearVerticalThumb];
+    if (CGRectIsEmpty(thumb)) return;
+    CGFloat thumbWidth = thumb.size.width;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
     if (!cg) return;
     CGContextSaveGState(cg);

@@ -1,0 +1,20 @@
+diff --git a/decompiled/src/OpenText.m b/decompiled/src/OpenText.m
+index e0b35a8ce089c62233aee0097e3d5d89e578fe27..77607b46fd71ecc1974bb1030ade713fd2db3a38 100644
+--- a/decompiled/src/OpenText.m
++++ b/decompiled/src/OpenText.m
+@@ -188,10 +188,12 @@ static NSDictionary *AttrsFor(NSView *v) { return @{ NSFontAttributeName: [NSFon
+     NSUInteger gi = glyphs.location;
+     NSRange eff;
+     CGRect lf = ((RectFn)objc_msgSend_stret)(o->lm, SEL_("lineFragmentRectForGlyphAtIndex:effectiveRange:"), gi, &eff);
+-    CGPoint loc = ((PtFn)objc_msgSend)(o->lm, SEL_("locationForGlyphAtIndex:"), gi);
+-    CGFloat x = lf.origin.x + loc.x;
++    /* The glyph rectangle is in container coordinates. The layout manager's
++     * locationForGlyphAtIndex: can describe the entire fragment, not this
++     * particular glyph, so it cannot locate a caret within a text run. */
++    CGRect gb = ((RectFn)objc_msgSend_stret)(o->lm, SEL_("boundingRectForGlyphRange:inTextContainer:"), NSMakeRange(gi, 1), o->tc);
++    CGFloat x = gb.origin.x;
+     if (ci >= len) {		/* after the last character: right edge of the last glyph, or the start of a new line after a newline */
+-        CGRect gb = ((RectFn)objc_msgSend_stret)(o->lm, SEL_("boundingRectForGlyphRange:inTextContainer:"), NSMakeRange(gi, 1), o->tc);
+         if ([Str(o) characterAtIndex:len - 1] == '\n') return CGRectMake(kInsetX, kInsetY + lf.origin.y + lf.size.height, 1.5, lf.size.height);
+         x = gb.origin.x + gb.size.width;
+     }

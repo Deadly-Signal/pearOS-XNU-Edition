@@ -304,6 +304,42 @@ GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0101-scroll-overflowing-popup-menus.patch"
 GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
     "$ROOT/patches/appkit/0102-clip-table-paint-to-viewport.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0103-workspace-open.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0104-popup-and-slider-tracking.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0106-key-input.patch"
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0108-dynamic-system-colors.patch"
+git -C "$APPKIT_PATCHED" init -q
+git -C "$APPKIT_PATCHED" add decompiled/src/OpenDocument.m
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply --3way \
+    "$ROOT/patches/appkit/0109-document-file-wrapper.patch"
+# Preserve flipped and scrolled ancestors when mapping text-view clicks.
+git -C "$APPKIT_PATCHED" add decompiled/src/OpenText.m
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply --3way \
+    "$ROOT/patches/appkit/0110-textview-hit-coordinates.patch"
+# Position the insertion caret from the selected glyph's container bounds.
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0111-textview-caret-bounds.patch"
+# Keep shared text-editor selection and deletion on character boundaries.
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply \
+    "$ROOT/patches/appkit/0112-textview-selection-navigation.patch"
+# Route search-field input through the shared text editor.
+git -C "$APPKIT_PATCHED" add decompiled/src/OpenBackend.m
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply --3way \
+    "$ROOT/patches/appkit/0113-search-field-editor.patch"
+# Trace the source and key windows when context-menu actions are dispatched.
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply --3way \
+    "$ROOT/patches/appkit/0114-context-menu-routing-diagnostics.patch"
+# Synchronize the source window's key state before building context menus.
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply --3way \
+    "$ROOT/patches/appkit/0115-context-menu-source-key.patch"
+# Identify the last completed AppKit launch stage when an application stalls.
+git -C "$APPKIT_PATCHED" add decompiled/src/OpenBackend.m
+GIT_CEILING_DIRECTORIES="$GIT_CEILING" git -C "$APPKIT_PATCHED" apply --3way \
+    "$ROOT/patches/appkit/0116-launch-stage-diagnostics.patch"
 # The selected BSD AppKit checkout has a minimal NSTypesetter declaration, but
 # the PureDarwin TextKit 1 implementation and its ABI patch require the matching
 # full public interface. Copy it only into the generated source mirror; keep the

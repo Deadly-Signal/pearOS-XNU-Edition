@@ -1,0 +1,17 @@
+diff --git a/decompiled/src/OpenText.m b/decompiled/src/OpenText.m
+index 99cfb258ee8d00fc77982de68d488c03f0bf0f40..e0b35a8ce089c62233aee0097e3d5d89e578fe27 100644
+--- a/decompiled/src/OpenText.m
++++ b/decompiled/src/OpenText.m
+@@ -210,10 +210,8 @@ static NSDictionary *AttrsFor(NSView *v) { return @{ NSFontAttributeName: [NSFon
+ }
+ - (CGPoint)_openLocal:(NSEvent *)e
+ {
+-    CGPoint p = [e locationInWindow];
+-    for (NSView *v = self; v && v != [[self window] contentView]; v = [v superview]) { p.x -= [v frame].origin.x; p.y -= [v frame].origin.y; }
+-    CGRect cf = [[[self window] contentView] frame]; p.x -= cf.origin.x; p.y -= cf.origin.y;
+-    p.y = [self frame].size.height - p.y;			/* flipped */
++    /* Each ancestor may be flipped or scrolled independently. */
++    CGPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
+     p.y += TV(self)->off;
+     return p;
+ }

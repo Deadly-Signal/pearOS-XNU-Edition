@@ -1,0 +1,38 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index fc1bfca7fe48a75dc11a6d596dd294441c3ef370..7268fbcbbb92b50a701fb641f462fed589b94e80 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -990,6 +990,9 @@ void OpenRunLoop(void)
+ @implementation NSApplication (OpenRun)
+ - (void)run
+ {
++    /* Delimit launch stages even when OPEN_DEBUG is disabled, so a stalled
++     * application's last completed operation is visible on the serial console. */
++    fprintf(stderr, "open-launch: pid=%d run begin\n", getpid());
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: NSApplication run entered\n");
+     id<OpenAppDelegate> d = [self delegate];
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run delegate=%p\n", (__bridge void *)d);
+@@ -997,15 +1000,23 @@ void OpenRunLoop(void)
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run notification center=%p\n", (__bridge void *)nc);
+     NSNotification *n = [NSNotification notificationWithName:@"NSApplicationWillFinishLaunchingNotification" object:self];
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run will-finish notification=%p\n", (__bridge void *)n);
++    fprintf(stderr, "open-launch: pid=%d will-finish post begin\n", getpid());
+     [nc postNotification:n];
++    fprintf(stderr, "open-launch: pid=%d will-finish post complete\n", getpid());
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run will-finish posted\n");
++    fprintf(stderr, "open-launch: pid=%d will-finish delegate begin\n", getpid());
+     if ([d respondsToSelector:@selector(applicationWillFinishLaunching:)]) [d applicationWillFinishLaunching:n];
++    fprintf(stderr, "open-launch: pid=%d will-finish delegate complete\n", getpid());
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run will-finish delegate complete\n");
+     n = [NSNotification notificationWithName:@"NSApplicationDidFinishLaunchingNotification" object:self];
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run did-finish notification=%p\n", (__bridge void *)n);
++    fprintf(stderr, "open-launch: pid=%d did-finish delegate begin\n", getpid());
+     if ([d respondsToSelector:@selector(applicationDidFinishLaunching:)]) [d applicationDidFinishLaunching:n];
++    fprintf(stderr, "open-launch: pid=%d did-finish delegate complete\n", getpid());
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run did-finish delegate complete\n");
++    fprintf(stderr, "open-launch: pid=%d did-finish post begin\n", getpid());
+     [nc postNotification:n];
++    fprintf(stderr, "open-launch: pid=%d did-finish post complete\n", getpid());
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run did-finish posted\n");
+     id dc = NSClassFromString(@"NSDocumentController");
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: run document controller class=%p\n", dc);

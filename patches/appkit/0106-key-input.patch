@@ -1,0 +1,74 @@
+diff --git a/decompiled/src/NSTextField.m b/decompiled/src/NSTextField.m
+index 27b7a4e7d389ac25bb2dda0e5d4e10b62521240f..0f9e310f4b4a6a7e6205062fd431d42108952552 100644
+--- a/decompiled/src/NSTextField.m
++++ b/decompiled/src/NSTextField.m
+@@ -9,6 +9,16 @@
+ 
+ + (Class)cellClass { return [NSTextFieldCell class]; }
+ 
++- (instancetype)initWithFrame:(CGRect)frame
++{
++    self = [super initWithFrame:frame];
++    if (self) {
++        self.editable = YES;
++        self.selectable = YES;
++    }
++    return self;
++}
++
+ - (NSTextFieldCell *)textCell { return (NSTextFieldCell *)self.cell; }
+ 
+ - (NSString *)stringValue { return [self.textCell stringValue]; }
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index eddc2bf3836bce978305f9baa2621cfacb9c9dbc..79db879eff7b52c6500ccf94ce8a8dca3c18469a 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -646,6 +646,7 @@ static ws_wid sLastDownWid;
+ extern BOOL OpenMenuKeyEquivalent(int keyCode, BOOL shift);
+ #include "appkit_window_controls.inc"
+ static ws_wid sDragWid;
++static __weak NSView *sHoveredToolbar;
+ /* US layout: macOS virtual key code -> characters (plain, shifted) */
+ static NSString *OpenKeyChars(unsigned short kc, BOOL shift)
+ {
+@@ -707,6 +708,20 @@ static void OpenDispatch(const ws_event *e, NSInteger clickCount)
+     OpenWin *o = OpenWinOf(w, NO);
+     if (PearTrackResize(w, o, e)) return;
+     CGFloat h = o ? o->win.px->h : 0;
++    if (e->type == WS_EV_MOUSE_MOVE && !e->buttons) {
++        NSView *content = [w contentView];
++        SEL update = sel_registerName("pearUpdateHover:");
++        NSView *host = nil;
++        for (NSView *view in [content subviews])
++            if ([view respondsToSelector:update]) { host = view; break; }
++        if (sHoveredToolbar && sHoveredToolbar != host)
++            ((void (*)(id, SEL, id))objc_msgSend)(sHoveredToolbar, update,
++                                                  [NSValue valueWithPoint:CGPointMake(-1, -1)]);
++        sHoveredToolbar = host;
++        if (host)
++            ((void (*)(id, SEL, id))objc_msgSend)(host, update,
++                [NSValue valueWithPoint:CGPointMake(e->x, h - e->y)]);
++    }
+     if (o && o->tb && (e->type == WS_EV_MOUSE_DOWN || e->type == WS_EV_MOUSE_MOVE || e->type == WS_EV_MOUSE_UP)) {
+         /* Unified chrome has an inset traffic-light group; hit testing must
+          * use the same origin as its drawing, including the hover margin. */
+@@ -1388,6 +1403,19 @@ static const void *kOpenPressed = &kOpenPressed;
+ {
+     NSString *c = [e characters], *s = [self stringValue];
+     NSString *edited = nil;
++    if ([e keyCode] == 53) {
++        id parent = [self superview];
++        SEL cancel = sel_registerName("pearCancelSearch:");
++        if ([parent respondsToSelector:cancel]) {
++            [self setStringValue:@""];
++            [[NSNotificationCenter defaultCenter] postNotificationName:@"NSControlTextDidChangeNotification" object:self];
++            ((void (*)(id, SEL, id))objc_msgSend)(parent, cancel, self);
++        } else {
++            [self doCommandBySelector:@selector(cancelOperation:)];
++        }
++        return;
++    }
++    if ([e modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return;
+     if ([c isEqualToString:@"\x7f"]) {
+         if (s.length) edited = [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:s.length - 1].location];
+     }

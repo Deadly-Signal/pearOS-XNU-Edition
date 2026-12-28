@@ -1,0 +1,81 @@
+diff --git a/LaunchServices.c b/LaunchServices.c
+index f9aaac1a96a5fbb2bb974cc151ad08ce15afa27b..3158d6f55f2249403180e6cdbc2f4e54d086abe0 100644
+--- a/LaunchServices.c
++++ b/LaunchServices.c
+@@ -825,14 +825,17 @@ static void closeLaunchctlExport(FILE *f, pid_t pid)
+ {
+     struct sigaction sa;
+ 
++    fprintf(stderr, "ls-open: pid=%d closing launchctl export child=%d\n", getpid(), pid);
+     fclose(f);
+     if (pid <= 0)
+         return;
+     // the kernel already reaps it when SIGCHLD is ignored, a wait would block on the caller's other children
+     if (sigaction(SIGCHLD, NULL, &sa) == 0 && (sa.sa_handler == SIG_IGN || (sa.sa_flags & SA_NOCLDWAIT)))
+         return;
++    fprintf(stderr, "ls-open: pid=%d waiting for launchctl export child=%d\n", getpid(), pid);
+     while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+         ;
++    fprintf(stderr, "ls-open: pid=%d launchctl export wait complete child=%d errno=%d\n", getpid(), pid, errno);
+ }
+ 
+ /* The environment an app gets: the caller's, and what the user's session holds that the caller lacks. An app opened
+@@ -854,8 +857,12 @@ char **_LSSessionEnvironment(void)
+     for (size_t i = 0; i < have; i++)
+         out[i] = environ[i];
+     pid_t exportPid;
+-    if ((f = openLaunchctlExport(&exportPid)) == NULL)
++    fprintf(stderr, "ls-open: pid=%d session environment export begin\n", getpid());
++    if ((f = openLaunchctlExport(&exportPid)) == NULL) {
++        fprintf(stderr, "ls-open: pid=%d session environment export unavailable\n", getpid());
+         return out;
++    }
++    fprintf(stderr, "ls-open: pid=%d session environment reading child=%d\n", getpid(), exportPid);
+     // KEY="value"; export KEY;
+     while (have + 1 < cap && fgets(line, sizeof(line), f) != NULL) {
+         char *eq = strchr(line, '='), *end = strstr(line, "\"; export ");
+@@ -874,6 +881,7 @@ char **_LSSessionEnvironment(void)
+         out[have++] = kv;
+     }
+     closeLaunchctlExport(f, exportPid);
++    fprintf(stderr, "ls-open: pid=%d session environment export complete\n", getpid());
+     struct passwd *pw = getpwuid(getuid());
+     if (pw != NULL) {
+         const char *names[3] = { "HOME", "USER", "LOGNAME" }, *vals[3] = { pw->pw_dir, pw->pw_name, pw->pw_name };
+@@ -956,9 +964,14 @@ static OSStatus spawnApplication(CFURLRef appURL, CFArrayRef itemURLs, LSLaunchF
+ 
+     CFIndex itemCount = itemURLs ? CFArrayGetCount(itemURLs) : 0;
+     // one instance per app, a second launch without documents activates the first
++    fprintf(stderr, "ls-open: pid=%d executable=%s items=%ld flags=%lu checking running instance\n",
++            getpid(), executable, (long)itemCount, (unsigned long)flags);
+     pid_t running = (flags & kLSLaunchNewInstance) ? 0 : runningInstance(executable);
++    fprintf(stderr, "ls-open: pid=%d executable=%s running=%d\n", getpid(), executable, running);
+     if (running > 0 && itemCount == 0) {
++        fprintf(stderr, "ls-open: pid=%d sending reopen target=%d\n", getpid(), running);
+         reopenInstance(running);
++        fprintf(stderr, "ls-open: pid=%d reopen notification sent target=%d\n", getpid(), running);
+         return noErr;
+     }
+ 
+@@ -1022,8 +1035,11 @@ static OSStatus spawnApplication(CFURLRef appURL, CFArrayRef itemURLs, LSLaunchF
+             attrPtr = &attr;
+         }
+     }
+-    int status = posix_spawn(&pid, executable, actionsPtr, attrPtr, argv,
+-                             environment ? environment : _LSSessionEnvironment());
++    char *const *launchEnvironment = environment ? environment : _LSSessionEnvironment();
++    fprintf(stderr, "ls-open: pid=%d spawning executable=%s\n", getpid(), executable);
++    int status = posix_spawn(&pid, executable, actionsPtr, attrPtr, argv, launchEnvironment);
++    fprintf(stderr, "ls-open: pid=%d spawn returned status=%d child=%d executable=%s\n",
++            getpid(), status, pid, executable);
+     if (attrPtr != NULL)
+         posix_spawnattr_destroy(&attr);
+     if (actionsPtr != NULL)
+@@ -1090,6 +1106,7 @@ static OSStatus openLinkOnHost(CFURLRef inURL)
+ 
+ OSStatus LSOpenCFURLRef(CFURLRef inURL, CFURLRef *outLaunchedURL)
+ {
++    fprintf(stderr, "ls-open: pid=%d LSOpenCFURLRef entered url=%p\n", getpid(), (void *)inURL);
+     if (inURL == NULL) {
+         return kLSApplicationNotFoundErr;
+     }

@@ -208,6 +208,41 @@ NSString * const NSHTMLTextDocumentType = @"NSHTML";
 NSString * const NSRTFTextDocumentType = @"NSRTF";
 NSString * const NSRTFDTextDocumentType = @"NSRTFD";
 NSString * const NSCharacterEncodingDocumentAttribute = @"CharacterEncoding";
+
+/* AppKit's document importer lives outside Foundation. Implement the plain
+ * text format here; reject other formats instead of silently treating rich
+ * text or binary documents as UTF-8. */
+@implementation NSAttributedString (PearPlainTextDocumentReading)
+- (instancetype)initWithData:(NSData *)data
+                     options:(NSDictionary *)options
+          documentAttributes:(NSDictionary **)documentAttributes
+                       error:(NSError **)error
+{
+	NSString *type = options[NSDocumentTypeDocumentAttribute];
+	if (type && ![type isEqualToString:NSPlainTextDocumentType]) {
+		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+			code:NSFileReadUnknownError userInfo:nil];
+		return nil;
+	}
+	NSNumber *requestedEncoding = options[NSCharacterEncodingDocumentAttribute];
+	NSStringEncoding encoding = requestedEncoding ? requestedEncoding.unsignedIntegerValue : NSUTF8StringEncoding;
+	const unsigned char *bytes = data.bytes;
+	if (!requestedEncoding && data.length >= 2 &&
+	    ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)))
+		encoding = NSUnicodeStringEncoding;
+	NSString *text = [[NSString alloc] initWithData:data encoding:encoding];
+	if (!text) {
+		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+			code:NSFileReadInapplicableStringEncodingError userInfo:nil];
+		return nil;
+	}
+	if (documentAttributes)
+		*documentAttributes = @{NSDocumentTypeDocumentAttribute: NSPlainTextDocumentType,
+			NSCharacterEncodingDocumentAttribute: @(encoding)};
+	return [self initWithString:text];
+}
+@end
+
 NSString * const NSStrokeWidthAttributeName = @"NSStrokeWidthAttributeName";
 NSString * const NSFontTraitsAttribute = @"NSFontTraitsAttribute";
 NSString * const NSFontWeightTrait = @"NSFontWeightTrait";

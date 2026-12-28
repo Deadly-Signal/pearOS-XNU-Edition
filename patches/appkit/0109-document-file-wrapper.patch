@@ -1,0 +1,22 @@
+diff --git a/decompiled/src/OpenDocument.m b/decompiled/src/OpenDocument.m
+index 4dd91d0093e7035a93aeb3d11619fddcaa2536d6..8e9677d36315ed94262d464d9d104e100c6615bd 100644
+--- a/decompiled/src/OpenDocument.m
++++ b/decompiled/src/OpenDocument.m
+@@ -63,6 +63,17 @@ static char kNibName, kNibOwner, kLoaded;
+ }
+ - (BOOL)readFromURL:(NSURL *)u ofType:(NSString *)t error:(NSError **)e
+ {
++    /* Document subclasses may implement file-wrapper reading instead of
++     * readFromData:, including for directory-backed document formats. */
++    SEL readWrapper = NSSelectorFromString(@"readFromFileWrapper:ofType:error:");
++    if ([self respondsToSelector:readWrapper]) {
++        NSFileWrapper *wrapper = [[NSFileWrapper alloc] initWithPath:[u path]];
++        if (!wrapper) {
++            if (e) *e = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError userInfo:nil];
++            return NO;
++        }
++        return ((BOOL (*)(id, SEL, id, id, NSError **))objc_msgSend)(self, readWrapper, wrapper, t, e);
++    }
+     NSData *d = [NSData dataWithContentsOfURL:u]; if (!d) return NO;
+     return [self readFromData:d ofType:t error:e];
+ }

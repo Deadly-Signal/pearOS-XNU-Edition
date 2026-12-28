@@ -1,0 +1,35 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index 79db879eff7b52c6500ccf94ce8a8dca3c18469a..09629e66292856921f386773e48bb63b94fdd72c 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -1396,9 +1396,18 @@ static const void *kOpenPressed = &kOpenPressed;
+                 [self isEditable], next ? class_getName([next class]) : "nil",
+                 [self superview] ? class_getName([[self superview] class]) : "nil");
+     }
+-    if ([self isEditable]) { [[self window] makeFirstResponder:self]; [self display]; }
++    if ([self isEditable] && [self isKindOfClass:NSClassFromString(@"NSSearchField")]) {
++        ((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("pearFieldMouseDown:"), e);
++    }
++    else if ([self isEditable]) { [[self window] makeFirstResponder:self]; [self display]; }
+     else [[self nextResponder] mouseDown:e];
+ }
++- (void)mouseDragged:(NSEvent *)e
++{
++    if ([self isEditable] && [self isKindOfClass:NSClassFromString(@"NSSearchField")])
++        ((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("pearFieldMouseDragged:"), e);
++    else [[self nextResponder] mouseDragged:e];
++}
+ - (void)keyDown:(NSEvent *)e
+ {
+     NSString *c = [e characters], *s = [self stringValue];
+@@ -1415,6 +1424,10 @@ static const void *kOpenPressed = &kOpenPressed;
+         }
+         return;
+     }
++    if ([self isKindOfClass:NSClassFromString(@"NSSearchField")] && ![c isEqualToString:@"\r"]) {
++        ((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("pearFieldKeyDown:"), e);
++        return;
++    }
+     if ([e modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return;
+     if ([c isEqualToString:@"\x7f"]) {
+         if (s.length) edited = [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:s.length - 1].location];

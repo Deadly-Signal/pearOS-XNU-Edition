@@ -1,0 +1,16 @@
+diff --git a/server.c b/server.c
+index 343e9555be8bd6f705676da538f3bda7f0e942ca..c3a665e86bf3ec398f523760ff5b191a9d82ba61 100644
+--- a/server.c
++++ b/server.c
+@@ -899,8 +899,9 @@ static void refresh_menubars(ws_server *s)
+ 		for (size_t i = 0; i < s->n; i++) if (s->win[i].level == -2147483603 && sls_menubar_owner_has_bar(s->win[i].owner)) { s->active_owner = s->win[i].owner; break; }
+ 	}
+ }
+-/* chosen again while the active owner has no bar: at login the Finder hands its bar over after the last key change, and the left of the bar stayed empty until a click */
+-uint32_t ws_active_owner(ws_server *s) { if (!s->active_owner || !sls_menubar_owner_has_bar(s->active_owner)) refresh_menubars(s); return s->active_owner; }
++/* The key window may precede its owner's bar registration. Reconsider it
++ * every time: a valid fallback bar must not mask the newly registered bar. */
++uint32_t ws_active_owner(ws_server *s) { refresh_menubars(s); return s->active_owner; }
+ static uint32_t g_key_requester;
+ static void set_key_window(ws_server *s, ws_wid id)
+ {

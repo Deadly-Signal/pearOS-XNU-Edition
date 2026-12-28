@@ -1,0 +1,23 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index e0b847ac3dc75004808446c043733383d5ac7383..fc1bfca7fe48a75dc11a6d596dd294441c3ef370 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -930,11 +930,17 @@ void OpenRunLoop(void)
+  * responder chain. The event location is window-local in AppKit coordinates. */
+ - (void)rightMouseDown:(NSEvent *)event
+ {
++    NSWindow *window = [self window];
++    /* WindowServer focuses a clicked window for either mouse button. Sync
++     * AppKit before menuForEvent: and its actions inspect the key window;
++     * delayed focus events otherwise leave context menus targeting another
++     * window. Borderless desktop and popup windows must not steal key. */
++    if (window && ([window styleMask] & 1) && sKeyWindow != window)
++        OpenWindowMakeKey(window);
+     NSMenu *menu = nil;
+     SEL menuForEvent = @selector(menuForEvent:);
+     if ([self respondsToSelector:menuForEvent])
+         menu = ((id (*)(id, SEL, id))objc_msgSend)(self, menuForEvent, event);
+-    NSWindow *window = [self window];
+     if (menu && window) {
+         CGPoint location = [event locationInWindow];
+         CGRect frame = [window _openFrame];

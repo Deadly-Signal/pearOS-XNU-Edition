@@ -1,0 +1,73 @@
+diff --git a/decompiled/src/OpenColors.m b/decompiled/src/OpenColors.m
+index a2aba54b3d28346d7ae22f45d66d243edf9582b0..995c308c7456ce5cafb305d07264397714b91046 100644
+--- a/decompiled/src/OpenColors.m
++++ b/decompiled/src/OpenColors.m
+@@ -8,8 +8,66 @@
+ extern BOOL PearThemeIsDark(void);
+ 
+ static NSColor *C(int r, int g, int b, double a) { return [NSColor colorWithCalibratedRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:a]; }
+-/* light/dark pair helper: picks the light or dark variant from the current appearance. */
+-static NSColor *CD(int lr, int lg, int lb, double la, int dr, int dg, int db, double da) { return PearThemeIsDark() ? C(dr, dg, db, da) : C(lr, lg, lb, la); }
++/* Views retain semantic colors across appearance changes. Resolve the
++ * components in the active drawing appearance instead of at lookup time. */
++@interface PearAppearanceColor : NSColor
++- (instancetype)initWithLight:(NSColor *)light dark:(NSColor *)dark;
++@end
++
++@implementation PearAppearanceColor {
++    NSColor *_light;
++    NSColor *_dark;
++}
++
++- (instancetype)initWithLight:(NSColor *)light dark:(NSColor *)dark
++{
++    self = [super init];
++    if (self) {
++        _light = light;
++        _dark = dark;
++    }
++    return self;
++}
++
++- (NSColor *)resolvedColor { return PearThemeIsDark() ? _dark : _light; }
++- (NSColorSpace *)colorSpace { return _light.colorSpace; }
++- (NSInteger)numberOfComponents { return _light.numberOfComponents; }
++- (CGFloat)redComponent { return self.resolvedColor.redComponent; }
++- (CGFloat)greenComponent { return self.resolvedColor.greenComponent; }
++- (CGFloat)blueComponent { return self.resolvedColor.blueComponent; }
++- (CGFloat)alphaComponent { return self.resolvedColor.alphaComponent; }
++- (CGFloat)whiteComponent { return self.resolvedColor.whiteComponent; }
++- (CGFloat)hueComponent { return self.resolvedColor.hueComponent; }
++- (CGFloat)saturationComponent { return self.resolvedColor.saturationComponent; }
++- (CGFloat)brightnessComponent { return self.resolvedColor.brightnessComponent; }
++- (CGColorRef)CGColor { return self.resolvedColor.CGColor; }
++- (void)getComponents:(CGFloat *)components { [self.resolvedColor getComponents:components]; }
++- (void)getRed:(CGFloat *)r green:(CGFloat *)g blue:(CGFloat *)b alpha:(CGFloat *)a
++{ [self.resolvedColor getRed:r green:g blue:b alpha:a]; }
++- (void)getWhite:(CGFloat *)w alpha:(CGFloat *)a { [self.resolvedColor getWhite:w alpha:a]; }
++- (void)getHue:(CGFloat *)h saturation:(CGFloat *)s brightness:(CGFloat *)b alpha:(CGFloat *)a
++{ [self.resolvedColor getHue:h saturation:s brightness:b alpha:a]; }
++- (NSColor *)colorUsingColorSpace:(NSColorSpace *)space
++{ return [self.resolvedColor colorUsingColorSpace:space]; }
++- (NSColor *)colorWithAlphaComponent:(CGFloat)alpha
++{
++    return [[PearAppearanceColor alloc] initWithLight:[_light colorWithAlphaComponent:alpha]
++                                                dark:[_dark colorWithAlphaComponent:alpha]];
++}
++- (BOOL)isEqual:(id)object
++{
++    if (self == object) return YES;
++    if (![object isKindOfClass:[PearAppearanceColor class]]) return NO;
++    PearAppearanceColor *other = object;
++    return [_light isEqual:other->_light] && [_dark isEqual:other->_dark];
++}
++- (NSUInteger)hash { return _light.hash ^ _dark.hash; }
++@end
++
++static NSColor *CD(int lr, int lg, int lb, double la, int dr, int dg, int db, double da)
++{
++    return [[PearAppearanceColor alloc] initWithLight:C(lr, lg, lb, la) dark:C(dr, dg, db, da)];
++}
+ @implementation NSColor (OpenSystemColors)
+ + (NSColor *)labelColor { return CD(0, 0, 0, 0.85, 255, 255, 255, 0.85); }
+ + (NSColor *)secondaryLabelColor { return CD(0, 0, 0, 0.55, 255, 255, 255, 0.55); }

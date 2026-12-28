@@ -60,6 +60,14 @@ patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
 cp "$WS/src/server.c" "$OBJ/server.c"
 patch --silent --forward --fuzz=0 -p0 -d "$OBJ" \
     < "$ROOT/patches/windowserver/0005-stationary-cursor.patch"
+# Re-evaluate the key owner after a late menu-bar registration.
+mkdir -p "$OBJ/menubar-source"
+cp "$OBJ/server.c" "$OBJ/menubar-source/server.c"
+git -C "$OBJ/menubar-source" init -q
+git -C "$OBJ/menubar-source" add server.c
+GIT_CEILING_DIRECTORIES="$OBJ" git -C "$OBJ/menubar-source" apply --3way \
+    "$ROOT/patches/windowserver/0013-refresh-key-window-menubar-owner.patch"
+cp "$OBJ/menubar-source/server.c" "$OBJ/server.c"
 # Keep hot backdrop effects across transient glass updates without changing
 # the compositor's pixel-exact backdrop-hash invalidation.
 mkdir -p "$OBJ/cache-source/src"

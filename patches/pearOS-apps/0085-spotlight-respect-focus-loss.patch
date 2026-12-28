@@ -1,0 +1,36 @@
+diff --git a/spotlight-cocoa/main.m b/spotlight-cocoa/main.m
+index c9e4e8bb8067c0db7638a3be1b23339d72aacf57..099f8d578e1e9c6b84fe9f493d491d65a840f191 100644
+--- a/spotlight-cocoa/main.m
++++ b/spotlight-cocoa/main.m
+@@ -225,8 +225,8 @@ static BOOL doCommand(id self, SEL _cmd, id control, id textView, SEL cmd)
+ 	if (cmd == SEL_("cancelOperation:")) { show(NO); return YES; }
+ 	return NO;
+ }
+-/* the panel resigned key: it goes away when Spotlight is no longer the active application (a click in another one, as on the Mac).  On pearOS the panel also resigns key
+- * when it grows for the results of the first letter (AppKit, no event of the window server): it takes the key back and the text goes on */
++/* Let the focus change settle before closing. Never reclaim focus from the
++ * application the user clicked; backing-surface swaps preserve key status. */
+ static void resigned(id self, SEL _cmd, id note)
+ {
+ 	(void)self; (void)_cmd; (void)note;
+@@ -234,19 +234,7 @@ static void resigned(id self, SEL _cmd, id note)
+ 		BOOL active = MSG(BOOL, id, SEL)(gApp, SEL_("isActive")), visible = MSG(BOOL, id, SEL)(gWin, SEL_("isVisible")), key = MSG(BOOL, id, SEL)(gWin, SEL_("isKeyWindow"));
+ 		if (getenv("SPOTLIGHT_TRACE")) fprintf(stderr, "Spotlight: resigned key: active %d visible %d key %d\n", active, visible, key);
+ 		if (key) return;
+-		if (active && visible) {
+-			MSG(void, id, SEL)(gWin, SEL_("makeKeyWindow"));
+-			/* the field lost its field editor with the key: it edits again, the caret at the end of the text (becoming first responder selects all of it: the next key replaced it) */
+-			id fr = MSG(id, id, SEL)(gWin, SEL_("firstResponder"));
+-			if (!fr || ![fr isKindOfClass: CLS("NSTextView")]) {
+-				MSG(BOOL, id, SEL, id)(gWin, SEL_("makeFirstResponder:"), gField);
+-				id ed = MSG(id, id, SEL)(gField, SEL_("currentEditor"));
+-				NSUInteger n = [MSG(id, id, SEL)(gField, SEL_("stringValue")) length];
+-				if (ed) MSG(void, id, SEL, NSRange)(ed, SEL_("setSelectedRange:"), NSMakeRange(n, 0));
+-			}
+-			return;
+-		}
+-		show(NO);
++		if (visible) show(NO);
+ 	});
+ }
+ 

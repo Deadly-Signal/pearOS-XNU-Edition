@@ -72,6 +72,7 @@ static const void *kPearToolbarButtonIndexKey = &kPearToolbarButtonIndexKey;
 static const void *kPearToolbarItemsReadyKey = &kPearToolbarItemsReadyKey;
 static const void *kPearToolbarWidthKey = &kPearToolbarWidthKey;
 static const void *kPearToolbarFlexItemKey = &kPearToolbarFlexItemKey;
+static const void *kPearSegmentHoverKey = &kPearSegmentHoverKey;
 
 static id PearToolbarValue(id object, SEL selector)
 {
@@ -204,6 +205,7 @@ static void PearToolbarDrawImage(NSImage *image, CGRect box, CGFloat alpha)
 @property (nonatomic, strong) NSImage *pearImage;
 @property (nonatomic, copy) NSString *pearTitle;
 @property (nonatomic) BOOL pearEnabled;
+@property (nonatomic) BOOL pearHovered;
 @property (nonatomic) BOOL pearSelected;
 @property (nonatomic) BOOL pearPopsMenu;
 @property (nonatomic) BOOL pearShowsChevron;
@@ -428,14 +430,15 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
         SEL enabledSel = @selector(isEnabledForSegment:);
         if ([self respondsToSelector:enabledSel])
             enabled = ((BOOL (*)(id, SEL, NSInteger))objc_msgSend)(self, enabledSel, i) != NO;
-        if (i == selected) {
+        NSInteger hovered = [objc_getAssociatedObject(self, kPearSegmentHoverKey) integerValue] - 1;
+        if (i == selected || (enabled && i == hovered)) {
             NSRect selectedFrame = CGRectInset(seg, 1, 1);
             CGFloat radius = MIN(16.0, selectedFrame.size.height / 2.0);
             NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:selectedFrame
                                                                  xRadius:radius
                                                                  yRadius:radius];
-            if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:0.20] setFill];
-            else [[NSColor colorWithCalibratedWhite:230.0 / 255.0 alpha:1] setFill];
+            if (dark) [[NSColor colorWithCalibratedWhite:1 alpha:(i == selected ? 0.20 : 0.08)] setFill];
+            else [[NSColor colorWithCalibratedWhite:0 alpha:(i == selected ? 0.10 : 0.05)] setFill];
             [pill fill];
         }
         if (i > 0) {
@@ -466,6 +469,23 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
     }
 }
 
+- (void)pearToolbarHoverAtPoint:(NSPoint)point
+{
+    NSInteger hit = -1;
+    CGFloat x = 1.0;
+    if (CGRectContainsPoint(self.bounds, point)) {
+        for (NSInteger i = 0; i < self.segmentCount; i++) {
+            CGFloat width = PearSegmentedSegmentWidth(self, i);
+            if (point.x >= x && point.x < x + width) { hit = i; break; }
+            x += width;
+        }
+    }
+    NSNumber *old = objc_getAssociatedObject(self, kPearSegmentHoverKey);
+    if (old.integerValue == hit + 1) return;
+    objc_setAssociatedObject(self, kPearSegmentHoverKey, @(hit + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self setNeedsDisplay:YES];
+}
+
 - (void)mouseDown:(NSEvent *)event
 {
     NSInteger count = [self segmentCount];
@@ -488,6 +508,8 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
     SEL trackingSel = @selector(trackingMode);
     NSInteger mode = [self respondsToSelector:trackingSel]
         ? ((NSInteger (*)(id, SEL))objc_msgSend)(self, trackingSel) : 0;
+    NSInteger previousSegment = -1;
+    BOOL restoreSegment = NO;
     if (mode == 0) {
         [self setSelectedSegment:hit];                          /* select one */
     } else if (mode == 1) {                                     /* select any */
@@ -497,14 +519,27 @@ static CGFloat PearSegmentedControlWidth(NSSegmentedControl *control)
         SEL setSeg = @selector(setSelected:forSegment:);
         if ([self respondsToSelector:setSeg])
             ((void (*)(id, SEL, BOOL, NSInteger))objc_msgSend)(self, setSeg, !on, hit);
+    } else {
+        /* Momentary segmented controls must expose the hit segment to their
+         * action, but must restore the previous visual state afterwards. */
+        previousSegment = [self selectedSegment];
+        restoreSegment = YES;
+        [self setSelectedSegment:hit];
     }
     [self setNeedsDisplay:YES];
     id target = PearToolbarValue(self, @selector(target));
     SEL action = nil;
     if ([self respondsToSelector:@selector(action)])
         action = ((SEL (*)(id, SEL))objc_msgSend)(self, @selector(action));
-    if (target && action && [target respondsToSelector:action])
-        ((void (*)(id, SEL, id))objc_msgSend)(target, action, self);
+    @try {
+        if (target && action && [target respondsToSelector:action])
+            ((void (*)(id, SEL, id))objc_msgSend)(target, action, self);
+    } @finally {
+        if (restoreSegment) {
+            [self setSelectedSegment:previousSegment];
+            [self setNeedsDisplay:YES];
+        }
+    }
 }
 
 @end
@@ -549,6 +584,8 @@ static void PearToolbarDrawCapsule(NSRect frame, BOOL dark)
 - (void)reloadToolbarItems;
 - (void)layoutToolbarItems;
 - (void)activateToolbarItem:(id)sender;
+- (void)expandSearchField:(NSView *)field;
+- (void)pearCancelSearch:(id)sender;
 @end
 
 static void PearInvokeToolbarItem(id item, NSInteger index)
@@ -1049,6 +1086,92 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
     }
 }
 
+/* Escape is routed to the toolbar host by the search-field implementation.
+ * Restore the compact magnifier in-place so the toolbar item remains the
+ * owner of the field and subsequent searches can expand it again. */
+- (void)pearCancelSearch:(id)sender
+{
+    NSView *field = [sender isKindOfClass:[NSSearchField class]] ? sender : nil;
+    if (!field) {
+        for (id element in _elements) {
+            if (![element isKindOfClass:[NSArray class]]) continue;
+            for (id candidate in (NSArray *)element) {
+                if ([candidate isKindOfClass:[NSSearchField class]]) {
+                    field = candidate;
+                    break;
+                }
+            }
+            if (field) break;
+        }
+    }
+    if (!field) return;
+
+    for (NSUInteger i = 0; i < _elements.count; i++) {
+        id element = _elements[i];
+        if (![element isKindOfClass:[NSArray class]]) continue;
+        NSMutableArray *group = [element mutableCopy];
+        for (NSUInteger j = 0; j < group.count; j++) {
+            if (group[j] != field) continue;
+            NSToolbarItem *item = nil;
+            id rawItems = PearToolbarValue(_toolbar, @selector(items));
+            if ([rawItems isKindOfClass:[NSArray class]]) {
+                for (NSToolbarItem *candidate in (NSArray *)rawItems) {
+                    if (PearToolbarValue(candidate, @selector(searchField)) == field) {
+                        item = candidate;
+                        break;
+                    }
+                }
+            }
+            PearToolbarButton *button = [self _newButtonForItem:item index:-1
+                                                           title:@"" width:36 group:nil];
+            button.pearImage = [NSImage imageWithSystemSymbolName:@"magnifyingglass"
+                                         accessibilityDescription:@"Search"];
+            button.pearInvokeTarget = self;
+            button.pearInvokeSelector = @selector(expandSearchField:);
+            button.pearInvokeArgument = field;
+            [field removeFromSuperview];
+            [_toolbarControls removeObjectIdenticalTo:field];
+            group[j] = button;
+            _elements[i] = group;
+            [self addSubview:button];
+            if (_pearWindow && [_pearWindow firstResponder] == field)
+                [_pearWindow makeFirstResponder:nil];
+            [self layoutToolbarItems];
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+}
+
+- (NSView *)hitTest:(NSPoint)point
+{
+    NSView *hit = [super hitTest:point];
+    /* The toolbar is an overlay: its empty background can cover controls
+     * such as System Settings' sidebar search visually without owning them. */
+    return hit == self ? nil : hit;
+}
+
+/* WindowServer sends pointer motion in window coordinates, including over
+ * empty toolbar chrome. Keep highlights tied to the actual control hit. */
+- (void)pearUpdateHover:(NSValue *)windowPoint
+{
+    CGPoint point = windowPoint.pointValue;
+    for (NSView *control in _toolbarControls) {
+        CGPoint local = [control convertPoint:point fromView:nil];
+        BOOL inside = CGRectContainsPoint(control.bounds, local);
+        if ([control isKindOfClass:[PearToolbarButton class]]) {
+            PearToolbarButton *button = (PearToolbarButton *)control;
+            BOOL hover = inside && button.pearEnabled;
+            if (button.pearHovered != hover) {
+                button.pearHovered = hover;
+                [button setNeedsDisplay:YES];
+            }
+        } else if ([control isKindOfClass:[NSSegmentedControl class]]) {
+            [(NSSegmentedControl *)control pearToolbarHoverAtPoint:local];
+        }
+    }
+}
+
 - (void)layoutToolbarItems
 {
     CGFloat width = self.bounds.size.width;
@@ -1427,28 +1550,66 @@ static CGPoint PearToolbarScreenOriginForView(NSView *view, NSWindow *window)
 
     if ([sender isKindOfClass:[PearToolbarButton class]] && index >= 0) {
         id group = [(PearToolbarButton *)sender pearGroup];
-        if (group && [group respondsToSelector:@selector(setSelectedIndex:)])
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(group, @selector(setSelectedIndex:), index);
-        /* Reflect the selection in the sibling buttons of the group. */
-        id parent = group ?: item;
-        for (NSView *v in _toolbarControls) {
-            if (![v isKindOfClass:[PearToolbarButton class]]) continue;
-            PearToolbarButton *b = (PearToolbarButton *)v;
-            if (b.pearGroup != parent) continue;
-            b.pearSelected = (b.pearIndex == index);
-            [b setNeedsDisplay:YES];
+        SEL selectionModeSel = @selector(selectionMode);
+        NSInteger selectionMode = group && [group respondsToSelector:selectionModeSel]
+            ? ((NSInteger (*)(id, SEL))objc_msgSend)(group, selectionModeSel) : -1;
+        BOOL momentary =
+            selectionMode == NSToolbarItemGroupSelectionModeMomentary;
+        if (group && [group respondsToSelector:@selector(setSelectedIndex:)]) {
+            if (momentary) {
+                /* NSToolbarItemGroup intentionally ignores selectedIndex in
+                 * momentary mode. Temporarily expose the invoked index to the
+                 * delegate, then restore momentary mode (which clears it). */
+                SEL setMode = @selector(setSelectionMode:);
+                if ([group respondsToSelector:setMode])
+                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                        group, setMode, NSToolbarItemGroupSelectionModeSelectOne);
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(group,
+                                                             @selector(setSelectedIndex:),
+                                                             index);
+            } else {
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(group,
+                                                             @selector(setSelectedIndex:),
+                                                             index);
+            }
         }
+        if (!momentary) {
+            /* Reflect persistent select-one/select-any state in siblings.
+             * Momentary items are deliberately never left selected. */
+            id parent = group ?: item;
+            for (NSView *v in _toolbarControls) {
+                if (![v isKindOfClass:[PearToolbarButton class]]) continue;
+                PearToolbarButton *b = (PearToolbarButton *)v;
+                if (b.pearGroup != parent) continue;
+                b.pearSelected = (b.pearIndex == index);
+                [b setNeedsDisplay:YES];
+            }
+        }
+        /* NSToolbarItemGroup owns the target/action for its subitems. The
+         * callback sender must be the parent group so navigation actions read
+         * the temporary selectedIndex from the group itself. */
+        id actionItem = group ?: item;
+        @try {
+            PearInvokeToolbarItem(actionItem, index);
+        } @finally {
+            if (momentary) {
+                SEL setMode = @selector(setSelectionMode:);
+                if ([group respondsToSelector:setMode])
+                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(
+                        group, setMode, NSToolbarItemGroupSelectionModeMomentary);
+                for (NSView *v in _toolbarControls) {
+                    if (![v isKindOfClass:[PearToolbarButton class]]) continue;
+                    PearToolbarButton *b = (PearToolbarButton *)v;
+                    if (b.pearGroup != group) continue;
+                    b.pearSelected = NO;
+                    [b setNeedsDisplay:YES];
+                }
+            }
+        }
+        [self setNeedsDisplay:YES];
+        return;
     }
-    /* NSToolbarItemGroup owns the target/action for its subitems.  The
-     * synthesized buttons retain the subitem as their display item, but the
-     * callback sender must be the parent group so its delegate sees the
-     * updated selectedIndex (as Finder's viewClicked: expects). */
-    id actionItem = item;
-    if ([sender isKindOfClass:[PearToolbarButton class]]) {
-        id parentGroup = [(PearToolbarButton *)sender pearGroup];
-        if (parentGroup) actionItem = parentGroup;
-    }
-    PearInvokeToolbarItem(actionItem, index);
+    PearInvokeToolbarItem(item, index);
     [self setNeedsDisplay:YES];
 }
 

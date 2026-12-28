@@ -370,6 +370,15 @@ client is staged as well, but its weak private-API import is not a substitute
 for testing the user's direct-executable route.
 AppKit's event-loop diagnostic records the exception name, reason, event/window
 IDs and stack before preserving the original exception behavior.
+For intermittent Terminal startup stalls, run
+`PEAROS_TERMINAL_TRACE=1 scripts/build-desktop-apps.sh` before staging and
+rebuilding the ISO. Correlate `terminal-launch` PTY and window milestones
+with `terminal-watch` samples by PID. The sampler starts before AppKit's
+`run`, captures the main thread after 250 ms and then roughly every 10 s
+for up to eight samples. Stack frames are best-effort because the thread
+continues running. A single wait frame does not establish a deadlock.
+Rebuild the apps without the flag to remove the sampler.
+
 The Dock CAContext patch is applied by `build-desktop-apps.sh` after its
 Dock-only backing patches, not by the raw-upstream app patch series; its context
 depends on that generated renderer state.

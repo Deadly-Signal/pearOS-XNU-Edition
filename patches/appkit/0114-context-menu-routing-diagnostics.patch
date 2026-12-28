@@ -1,0 +1,24 @@
+diff --git a/decompiled/src/OpenBackend.m b/decompiled/src/OpenBackend.m
+index 09629e66292856921f386773e48bb63b94fdd72c..e0b847ac3dc75004808446c043733383d5ac7383 100644
+--- a/decompiled/src/OpenBackend.m
++++ b/decompiled/src/OpenBackend.m
+@@ -938,10 +938,18 @@ void OpenRunLoop(void)
+     if (menu && window) {
+         CGPoint location = [event locationInWindow];
+         CGRect frame = [window _openFrame];
++        fprintf(stderr, "open: context menu source=%p key-before=%p view=%s\n",
++                (__bridge void *)window, (__bridge void *)sKeyWindow,
++                class_getName([self class]));
+         NSMenuItem *chosen = PopupMenu(menu, frame.origin.x + location.x,
+                                        frame.origin.y + location.y);
+-        if (chosen)
++        if (chosen) {
++            fprintf(stderr, "open: context menu source=%p key-action=%p action=%s target=%p\n",
++                    (__bridge void *)window, (__bridge void *)sKeyWindow,
++                    [chosen action] ? sel_getName([chosen action]) : "(none)",
++                    (__bridge void *)[chosen target]);
+             OpenSendAction([chosen action], [chosen target], chosen);
++        }
+         return;
+     }
+     NSResponder *next = [self nextResponder];

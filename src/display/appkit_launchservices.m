@@ -187,13 +187,20 @@ static void PearLSRegister(void)
     }
     fprintf(stderr, "appkit-ls: checked in %s (%s) asn=%p type=%s\n",
         name.UTF8String, PearLSBundleIdentifier().UTF8String, (void *)sAppASN, type.UTF8String);
-    if (checkedIn) CFRelease(checkedIn);
+    /* Keep release separate from observer registration in launch traces: a
+     * stalled application may otherwise appear to be stuck in either step. */
+    if (checkedIn) {
+        fprintf(stderr, "appkit-ls: pid=%d check-in result release begin\n", getpid());
+        CFRelease(checkedIn);
+        fprintf(stderr, "appkit-ls: pid=%d check-in result release complete\n", getpid());
+    }
 
     /* Listen for the LaunchServices reopen notification. PureDarwin's
      * LSOpenCFURLRef sets notify state to the target pid before posting. */
     if (!sReopenObserversInstalled) {
         sReopenObserversInstalled = YES;
         int token = 0;
+        fprintf(stderr, "appkit-ls: pid=%d reopen notification registration begin\n", getpid());
         uint32_t status = notify_register_dispatch("org.puredarwin.appkit.reopen", &token,
             dispatch_get_main_queue(), ^(int t) {
                 uint64_t target = 0;
@@ -202,12 +209,14 @@ static void PearLSRegister(void)
                         object:nil];
                 }
             });
-        (void)status;
+        fprintf(stderr, "appkit-ls: pid=%d reopen notification registration returned status=%u token=%d\n",
+            getpid(), status, token);
         /* Dock's Quit item sets the target pid and posts this notification.
          * Routing it through -terminate: preserves applicationShouldTerminate:
          * so apps can veto or clean up before exiting. */
         int quitToken = 0;
-        notify_register_dispatch("org.puredarwin.appkit.quit", &quitToken,
+        fprintf(stderr, "appkit-ls: pid=%d quit notification registration begin\n", getpid());
+        uint32_t quitStatus = notify_register_dispatch("org.puredarwin.appkit.quit", &quitToken,
             dispatch_get_main_queue(), ^(int t) {
                 uint64_t target = 0;
                 uint32_t state = notify_get_state(t, &target);
@@ -223,6 +232,9 @@ static void PearLSRegister(void)
                     fprintf(stderr, "appkit-ls: Dock quit state read failed status=%u\n", state);
                 }
             });
+        fprintf(stderr, "appkit-ls: pid=%d quit notification registration returned status=%u token=%d\n",
+            getpid(), quitStatus, quitToken);
+        fprintf(stderr, "appkit-ls: pid=%d reopen observer registration begin\n", getpid());
         [[NSNotificationCenter defaultCenter] addObserverForName:@"PearAppKitReopenRequest"
             object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
                 (void)note;
@@ -233,7 +245,9 @@ static void PearLSRegister(void)
                     @throw;
                 }
             }];
+        fprintf(stderr, "appkit-ls: pid=%d reopen observer registration complete\n", getpid());
     }
+    fprintf(stderr, "appkit-ls: pid=%d registration complete\n", getpid());
 }
 
 static void PearLSHandleReopen(void)
@@ -305,6 +319,7 @@ static void PearLSPostWindowDidBecomeKey(NSWindow *w)
     IMP originalIMP = method_getImplementation(original);
     IMP replacement = imp_implementationWithBlock(^(NSApplication *app) {
         PearLSRegister();
+        fprintf(stderr, "appkit-ls: pid=%d entering application run\n", getpid());
         ((void (*)(id, SEL))originalIMP)(app, @selector(run));
     });
     method_setImplementation(original, replacement);

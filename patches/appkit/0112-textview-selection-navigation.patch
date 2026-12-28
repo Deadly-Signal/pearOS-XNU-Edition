@@ -1,0 +1,39 @@
+diff --git a/decompiled/src/OpenText.m b/decompiled/src/OpenText.m
+index 77607b46fd71ecc1974bb1030ade713fd2db3a38..257cff98703645f18b7013547dfbe0e25da38ea8 100644
+--- a/decompiled/src/OpenText.m
++++ b/decompiled/src/OpenText.m
+@@ -257,8 +257,23 @@ static NSDictionary *AttrsFor(NSView *v) { return @{ NSFontAttributeName: [NSFon
+     OpenTV *o = TV(self);
+     if (getenv("OPEN_DEBUG")) fprintf(stderr, "open: textview keyDown %s ts=%p tlm=%p lm=%p len=%lu\n", [[e characters] UTF8String], (__bridge void *)o->ts, (__bridge void *)o->tlm, (__bridge void *)o->lm, (unsigned long)(o->ts ? Len(o) : 0)); NSString *c = [e characters]; unsigned short kc = [e keyCode]; NSUInteger len = Len(o);
+     if (kc == 123 || kc == 124) {		/* left / right */
+-        NSUInteger p = o->sel.length ? (kc == 123 ? o->sel.location : o->sel.location + o->sel.length) : (kc == 123 ? (o->sel.location ? o->sel.location - 1 : 0) : MIN(o->sel.location + 1, len));
+-        o->sel = NSMakeRange(p, 0); o->anchor = p; [self display]; return;
++        BOOL extend = ([e modifierFlags] & NSEventModifierFlagShift) != 0;
++        NSString *text = Str(o);
++        NSUInteger start = MIN(o->sel.location, len);
++        NSUInteger end = MIN(NSMaxRange(o->sel), len);
++        NSUInteger p = extend && o->sel.length
++            ? (o->anchor == start ? end : start)
++            : (kc == 123 ? start : end);
++        if (!o->sel.length || extend) {
++            if (kc == 123 && p)
++                p = [text rangeOfComposedCharacterSequenceAtIndex:p - 1].location;
++            else if (kc == 124 && p < len)
++                p = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:p]);
++        }
++        if (extend)
++            o->sel = NSMakeRange(MIN(o->anchor, p), MAX(o->anchor, p) - MIN(o->anchor, p));
++        else { o->sel = NSMakeRange(p, 0); o->anchor = p; }
++        [self display]; return;
+     }
+     if (kc == 125 || kc == 126) {		/* down / up: the point one line away */
+         CGRect cr = [self _openCaretRect]; CGFloat lh = cr.size.height > 0 ? cr.size.height : 15;
+@@ -266,7 +281,7 @@ static NSDictionary *AttrsFor(NSView *v) { return @{ NSFontAttributeName: [NSFon
+         o->sel = NSMakeRange(p, 0); o->anchor = p; [self display]; return;
+     }
+     if (kc == 51) {			/* delete */
+-        if (o->sel.length) [self _openReplace:@""]; else if (o->sel.location) { o->sel = NSMakeRange(o->sel.location - 1, 1); [self _openReplace:@""]; }
++        if (o->sel.length) [self _openReplace:@""]; else if (o->sel.location) { o->sel = [Str(o) rangeOfComposedCharacterSequenceAtIndex:o->sel.location - 1]; [self _openReplace:@""]; }
+         return;
+     }
+     if ([c isEqualToString:@"\r"]) { [self _openReplace:@"\n"]; return; }

@@ -1,0 +1,66 @@
+diff --git a/dock-cocoa/DockController.m b/dock-cocoa/DockController.m
+index 015fb669413eb980c901d488b7ec76a869282e40..bef65e11d380d706220d65fa1548dd6e7c33e9e6 100644
+--- a/dock-cocoa/DockController.m
++++ b/dock-cocoa/DockController.m
+@@ -14,6 +14,7 @@
+  * new bounds, as the real one does (it registers a display reconfiguration callback; it is not restarted) */
+ @interface DockController ()
+ - (void)displayChanged;
++- (void)applyModel:(DockModel *)model preferences:(DockPrefs *)prefs;
+ @end
+ static void DockDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *ctx)
+ {
+@@ -53,14 +54,26 @@ static void DockDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSu
+ 		/* Magnification changes must rebuild the model just like tile size:
+ 		 * otherwise the Settings slider only takes effect after a restart. */
+ 		NSMutableString *s = [NSMutableString string]; [s appendFormat: @"%@|%@|%@|%@|", p.values[@"orientation"], p.values[@"tilesize"], p.values[@"magnification"], p.values[@"largesize"]]; for (DockTile *x in m.tiles) [s appendFormat: @"%@|%d|%@;", x.path, x.running, x.badge];
+-		if (![s isEqualToString: self->signature]) { if (getenv("DOCK_LOG")) NSLog(@"dock: preferences/model changed magnification=%@ largesize=%@", p.values[@"magnification"], p.values[@"largesize"]); [self reload]; self->signature = [self runtimeSignature]; }
++		if (![s isEqualToString: self->signature]) {
++			if (getenv("DOCK_LOG")) NSLog(@"dock: preferences/model changed magnification=%@ largesize=%@", p.values[@"magnification"], p.values[@"largesize"]);
++			/* Render the snapshot that triggered the refresh. Querying again
++			 * here can lose the running-state change we just observed. */
++			[self applyModel: m preferences: p];
++		}
+ 	}];
+ 	if (getenv("DOCK_LOG")) NSLog(@"dock: window id %u, %lu tiles, tilesize %d, bar %@", win.windowID, (unsigned long)_model.tiles.count, _model.tileSize, NSStringFromRect(NSRectFromCGRect(_model.barRect)));
+ }
+ - (void)reload
+ {
+-	_prefs = [[DockPrefs alloc] initFromPreferences];
+-	_model = [[DockModel alloc] initWithPrefs: _prefs displayBounds: _display];
++	DockPrefs *prefs = [[DockPrefs alloc] initFromPreferences];
++	DockModel *model = [[DockModel alloc] initWithPrefs: prefs displayBounds: _display];
++	[self applyModel: model preferences: prefs];
++}
++- (void)applyModel:(DockModel *)model preferences:(DockPrefs *)prefs
++{
++	_prefs = prefs;
++	_model = model;
++	signature = [self runtimeSignature];
+ 	_root = DockBuildLayers(_model, _display.size); [win setRootLayer: _root];
+ 	[win setEventRect: CGRectInset(_model.hitRect, 0, -2)];
+ 	[hover modelChanged]; [magnify modelChanged];
+diff --git a/dock-cocoa/DockModel.m b/dock-cocoa/DockModel.m
+index 970fc05918a160bf1c84efeb2bf84d37cb6b271b..406df3f1edf018219e388cbf458b7d9cf1f94efe 100644
+--- a/dock-cocoa/DockModel.m
++++ b/dock-cocoa/DockModel.m
+@@ -41,7 +41,9 @@ static DockTile *TileFromDict(NSDictionary *d, int kind)
+ 	for (NSDictionary *d in prefs.values[@"persistent-apps"]) { DockTile *t = TileFromDict(d, DOCK_APP); if (t.path) [known addObject: t.path.stringByStandardizingPath]; }
+ 	DockTile *sep = [DockTile new]; sep.kind = DOCK_SEPARATOR; [list addObject: sep];
+ 	NSMutableArray<DockTile *> *middle = [NSMutableArray array];
+-	for (NSDictionary *a in DockRunningApplications()) {
++	/* Use one LaunchServices snapshot for both placement and running badges. */
++	NSArray<NSDictionary *> *running = DockRunningApplications();
++	for (NSDictionary *a in running) {
+ 		NSString *p = [a[@"path"] stringByStandardizingPath]; if ([known containsObject: p] || [p hasPrefix: @"/System/Library/CoreServices/Finder.app"]) continue;
+ 		DockTile *t = [DockTile new]; t.kind = DOCK_APP; t.label = a[@"name"]; t.path = a[@"path"]; t.bundleIdentifier = a[@"bundleIdentifier"]; t.running = YES; [middle addObject: t]; [known addObject: p];
+ 	}
+@@ -54,7 +56,7 @@ static DockTile *TileFromDict(NSDictionary *d, int kind)
+ 	}
+ 	DockTile *trash = [DockTile new]; trash.kind = DOCK_TRASH; trash.label = @"Trash"; [list addObject: trash];
+ 	{ int sec = 0; for (DockTile *t in list) { if (t.kind == DOCK_SEPARATOR) { sec++; t.section = sec; continue; } t.section = (t.kind == DOCK_OTHER || t.kind == DOCK_TRASH) ? 2 : sec; } }
+-	{ NSMutableDictionary *runPaths = [NSMutableDictionary dictionary]; for (NSDictionary *a in DockRunningApplications()) runPaths[[a[@"path"] stringByStandardizingPath]] = a;
++	{ NSMutableDictionary *runPaths = [NSMutableDictionary dictionary]; for (NSDictionary *a in running) runPaths[[a[@"path"] stringByStandardizingPath]] = a;
+ 	  for (DockTile *t in list) { NSDictionary *a = t.path ? runPaths[t.path.stringByStandardizingPath] : nil; if (a) { t.running = YES; if ([a[@"badge"] length]) t.badge = a[@"badge"]; } } }
+ 	/* sizes: the preferences when set.  The default tile size is the real Dock's on a 1280 x 800 display at 1x, measured on the Mac VM (2026-12-01, 17 apps + Downloads + Trash with no recents: bar 1100 wide,
+ 	 * items 56.2 apart, art 42 high, so tile size 52); on other displays it is scaled with the height (a guess: the rule of the real Dock is not known). */

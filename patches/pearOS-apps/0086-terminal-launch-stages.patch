@@ -1,0 +1,185 @@
+diff --git a/LaunchWatch.h b/LaunchWatch.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..41eab4f5b1e318bcbcd8ffa17c2025ba6f0e69a3
+--- /dev/null
++++ b/LaunchWatch.h
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: MIT
++// Diagnostic builds only. Keep sampling independent of the main dispatch queue.
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <dlfcn.h>
++
++static atomic_bool launchDone;
++static thread_t launchThread;
++static uint64_t launchStart;
++static mach_timebase_info_data_t launchScale;
++
++static unsigned long long launchMillis(void)
++{
++	return (mach_absolute_time() - launchStart) * launchScale.numer / launchScale.denom / 1000000;
++}
++
++static void launchSample(void)
++{
++	thread_basic_info_data_t info = {0};
++	mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
++	kern_return_t status = thread_info(launchThread, THREAD_BASIC_INFO, (thread_info_t)&info, &count);
++	x86_thread_state64_t regs = {0};
++	count = x86_THREAD_STATE64_COUNT;
++	kern_return_t kr = thread_get_state(launchThread, x86_THREAD_STATE64, (thread_state_t)&regs, &count);
++	fprintf(stderr, "terminal-watch: pid=%d ms=%llu info=%d run=%d sleep=%d cpu=%d state=%d pc=%llx\n",
++	        getpid(), launchMillis(), status, info.run_state, info.sleep_time, info.cpu_usage, kr, regs.__rip);
++	if (kr != KERN_SUCCESS) return;
++
++	// Snapshot before symbolication. The main thread keeps running, so a
++	// stale frame must never be dereferenced directly or trusted to advance.
++	uintptr_t pcs[24] = {regs.__rip};
++	vm_address_t fp = regs.__rbp;
++	unsigned n = 1;
++	while (n < sizeof pcs / sizeof pcs[0] && fp >= regs.__rsp && !(fp & 7)) {
++		uintptr_t pair[2];
++		vm_size_t bytes = 0;
++		kr = vm_read_overwrite(mach_task_self(), fp, sizeof pair, (vm_address_t)pair, &bytes);
++		if (kr || bytes != sizeof pair || !pair[1]) break;
++		pcs[n++] = pair[1];
++		if (pair[0] <= fp) break;
++		fp = pair[0];
++	}
++	for (unsigned i = 0; i < n; ++i) {
++		Dl_info d = {0};
++		dladdr((void *)pcs[i], &d);
++		fprintf(stderr, "terminal-watch: pid=%d #%u %s+%lx %s\n", getpid(), i,
++		        d.dli_fname ?: "?", (unsigned long)(pcs[i] - (uintptr_t)d.dli_fbase), d.dli_sname ?: "?");
++	}
++}
++
++static void *launchSampler(void *unused)
++{
++	(void)unused;
++	// One early sample validates the sampler, then back off for slow boots.
++	for (unsigned i = 0; i < 8 && !atomic_load(&launchDone); ++i) {
++		usleep(i == 0 ? 250000 : 500000);
++		if (i) for (unsigned j = 0; j < 19 && !atomic_load(&launchDone); ++j) usleep(500000);
++		if (!atomic_load(&launchDone)) launchSample();
++	}
++	mach_port_deallocate(mach_task_self(), launchThread);
++	return NULL;
++}
++
++static void launchWatch(void)
++{
++	mach_timebase_info(&launchScale);
++	launchStart = mach_absolute_time();
++	launchThread = mach_thread_self();
++	pthread_t sampler;
++	int rc = pthread_create(&sampler, NULL, launchSampler, NULL);
++	if (!rc) pthread_detach(sampler);
++	else mach_port_deallocate(mach_task_self(), launchThread);
++	fprintf(stderr, "terminal-watch: pid=%d sampler=%d\n", getpid(), rc);
++}
++
++static void launchFinished(int created)
++{
++	atomic_store(&launchDone, 1);
++	fprintf(stderr, "terminal-watch: pid=%d ms=%llu window=%d\n", getpid(), launchMillis(), created);
++}
+diff --git a/TermWindow.m b/TermWindow.m
+index bc6a62f6f913ac8adf78854f41860ac9fbc5772d..d0d6b01e724d64a3e728c86a4e0e0e22d6473fd7 100644
+--- a/TermWindow.m
++++ b/TermWindow.m
+@@ -1,6 +1,8 @@
+ #import "TermWindow.h"
+ #import "TermInspector.h"
+ #include <math.h>
++#include <stdio.h>
++#include <unistd.h>
+ 
+ #define TABBAR_H 28.0
+ #define FINDBAR_H 36.0
+@@ -97,12 +99,17 @@ static NSMutableArray *all;
+ - (instancetype)initWithProfile:(TermProfile *)p command:(NSString *)cmd
+ {
+ 	if (!(self = [super init])) return nil;
++	/* Correlate window setup with AppKit's launch delegate and PTY logs. */
++	fprintf(stderr, "terminal-launch: pid=%d controller begin\n", getpid());
+ 	tabs = [[NSMutableArray alloc] init];
+ 	TermProfile *prof = p ?: [TermProfile defaultProfile];
++	fprintf(stderr, "terminal-launch: pid=%d view begin\n", getpid());
+ 	TermView *first = [[[TermView alloc] initWithProfile:prof command:cmd] autorelease]; [first setDelegate:self];
+ 	NSSize sz = [first idealSizeForCols:prof->cols rows:prof->rows];
+ 	static int cascade; NSRect cr = NSMakeRect(80 + 24 * (cascade % 8), 160 + 0, sz.width, sz.height); cascade++;
++	fprintf(stderr, "terminal-launch: pid=%d window begin\n", getpid());
+ 	window = [[NSWindow alloc] initWithContentRect:cr styleMask:(NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask) backing:NSBackingStoreBuffered defer:NO];
++	fprintf(stderr, "terminal-launch: pid=%d window initialized=%d\n", getpid(), window != nil);
+ 	[window setReleasedWhenClosed:NO]; [window setDelegate:(id)self];
+ 	root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sz.width, sz.height)]; [root setAutoresizesSubviews:NO];
+ 	host = [[NSView alloc] initWithFrame:[root bounds]]; [root addSubview:host];
+@@ -112,6 +119,7 @@ static NSMutableArray *all;
+ 	[self layoutViews]; [self updateTitle];
+ 	[[TermWindowController all] addObject:self];
+ 	[window makeFirstResponder:first]; [window makeKeyAndOrderFront:nil];
++	fprintf(stderr, "terminal-launch: pid=%d order front returned\n", getpid());
+ 	return self;
+ }
+ - (void)dealloc { [tabs release]; [root release]; [host release]; [window release]; [super dealloc]; }
+diff --git a/main.m b/main.m
+index 9f0fdee5a2997349e023b94733e4540ddb25e686..7290367dba7bb6ab0e55b801a7e449c84116ef0d 100644
+--- a/main.m
++++ b/main.m
+@@ -2,6 +2,7 @@
+ #import <AppKit/AppKit.h>
+ #include <stdlib.h>
+ #include <unistd.h>
++#include "LaunchWatch.h"
+ #import "TermView.h"
+ #import "TermWindow.h"
+ #import "TermProfile.h"
+@@ -164,6 +165,7 @@ static NSString *ShellQuote(NSString *s) { return [NSString stringWithFormat:@"'
+ {
+ 	(void)n; TermProfile *p = getenv("TERMINAL_PROFILE") ? [TermProfile profileNamed:[NSString stringWithUTF8String:getenv("TERMINAL_PROFILE")]] : nil;
+ 	TermWindowController *c = [[TermWindowController alloc] initWithProfile:p command:nil];
++	launchFinished([c window] != nil);
+ 	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: ready window=%@", [c window]);
+ 	const char *init = getenv("TERMINAL_INITIAL_INPUT"), *quitAfter = getenv("TERMINAL_EXIT_AFTER");
+ 	if (getenv("TERMINAL_SETTINGS")) [TermSettings show];
+@@ -278,6 +280,7 @@ int main(int argc, char **argv)
+ 	M(m, @"Open man Page for Selection", @selector(openManPage:), @"?", CMD | CTL, d); M(m, @"Search man Page Index for Selection", @selector(searchManPage:), @"/", CMD | CTL | OPT, d);
+ 	[app setMainMenu:bar];
+ 	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase main menu installed");
++	launchWatch();
+ 	[app run];
+ 	if (getenv("TERMINAL_LOG")) NSLog(@"terminal: phase application run returned");
+ 	[pool release];
+diff --git a/pty.c b/pty.c
+index ed3a35a4d6564cea3375005559671a36b97d7f2b..005c805249bedce08d29afc422cba157e84123b7 100644
+--- a/pty.c
++++ b/pty.c
+@@ -31,6 +31,8 @@ void pty_set_size(int fd, int cols, int rows)
+ 
+ int pty_spawn(const char *shell, int cols, int rows, pid_t *pid)
+ {
++	/* Keep diagnostics in the parent and omit commands and environment data. */
++	fprintf(stderr, "terminal-launch: pid=%d pty begin size=%dx%d\n", getpid(), cols, rows);
+ 	/* Resolve the account before fork: Darwin directory lookups may use IPC.
+ 	 * The image's root passwd entry points at the bootstrap pearsh, not a
+ 	 * job-control shell. Prefer the staged console shell for that default. */
+@@ -47,6 +49,7 @@ int pty_spawn(const char *shell, int cols, int rows, pid_t *pid)
+ 	}
+ 	struct winsize ws; memset(&ws, 0, sizeof ws); ws.ws_col = (unsigned short)cols; ws.ws_row = (unsigned short)rows;
+ 	int master;
++	fprintf(stderr, "terminal-launch: pid=%d forkpty begin\n", getpid());
+ 	pid_t p = forkpty(&master, NULL, NULL, &ws);
+ 	if (p < 0) { perror("terminal: forkpty"); return -1; }
+ 	if (p == 0) {
+@@ -69,6 +72,7 @@ int pty_spawn(const char *shell, int cols, int rows, pid_t *pid)
+ 	fcntl(master, F_SETFD, FD_CLOEXEC);
+ 	fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+ 	*pid = p;
++	fprintf(stderr, "terminal-launch: pid=%d pty ready child=%d fd=%d\n", getpid(), p, master);
+ 	return master;
+ }
+ 

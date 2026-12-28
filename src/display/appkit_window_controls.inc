@@ -53,6 +53,8 @@ static int OpenBeginDrag(OpenWin *o, const ws_event *e)
  * when its surface is ordered out. Keep only that surface and the latest
  * visible one; intermediate frames can be retired immediately. */
 static OpenWin *resizeGrab;
+static CGRect pendingResizeFrame;
+static BOOL resizeScheduled;
 static void PearRetireSurface(OpenWin *surface);
 
 static void PearNotifyWindowResized(NSWindow *window)
@@ -125,6 +127,7 @@ static void PearEndResize(void)
 {
     if (resizeGrab && !resizeGrab->shown) PearRetireSurface(resizeGrab);
     resizeGrab = nil;
+    resizeScheduled = NO;
     resizeEdges = 0;
     ws_cursor_set_shape(sConn, 0);
 }
@@ -319,6 +322,23 @@ static BOOL PearTrackResize(NSWindow *w, OpenWin *o, const ws_event *e)
         y = top - height;
     }
     CGRect next = CGRectMake(x, y, width, height);
+    if (e->type == WS_EV_MOUSE_MOVE) {
+        /* The input thread queues each sample on the main run loop. Drain
+         * that batch before allocating and painting a replacement surface.
+         * Mouse-up commits synchronously and cancels any deferred paint. */
+        pendingResizeFrame = next;
+        if (!resizeScheduled) {
+            resizeScheduled = YES;
+            OpenWin *grab = resizeGrab;
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                if (!resizeScheduled || resizeGrab != grab) return;
+                resizeScheduled = NO;
+                if (!CGRectEqualToRect(pendingResizeFrame, [w _openFrame]))
+                    [w pearReplaceFrame:pendingResizeFrame zoomed:NO];
+            });
+        }
+        return YES;
+    }
     CGRect current = [w _openFrame];
     if (!CGRectEqualToRect(next, current))
         [w pearReplaceFrame:next zoomed:NO];

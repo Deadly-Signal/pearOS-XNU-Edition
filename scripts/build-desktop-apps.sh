@@ -85,7 +85,7 @@ worktree=$(mktemp -d "${TMPDIR:-/tmp}/pearos-apps.XXXXXX")
 trap 'rm -rf "$worktree"' EXIT
 cp -R "$APP_SRC/dock-cocoa" "$APP_SRC/finder-cocoa" "$worktree/"
 git -C "$worktree" init -q
-git -C "$worktree" add finder-cocoa/FCFileOps.m finder-cocoa/FCEntry.m dock-cocoa/DockHover.m dock-cocoa/DockController.m dock-cocoa/DockPrefs.m dock-cocoa/DockView.m
+git -C "$worktree" add finder-cocoa/FCFileOps.m finder-cocoa/FCEntry.m dock-cocoa/DockHover.m dock-cocoa/DockController.m dock-cocoa/DockModel.m dock-cocoa/DockPrefs.m dock-cocoa/DockView.m
 for component in terminal controlcenter-cocoa topbar; do
     ln -s "$APP_SRC/$component" "$worktree/$component"
 done
@@ -94,6 +94,7 @@ if ! git -C "$worktree" apply --reverse --check "$overlay" 2>/dev/null; then
 fi
 git -C "$worktree" apply --3way "$ROOT/patches/pearOS-apps/0076-dock-hover-and-magnification.patch"
 git -C "$worktree" apply --3way "$ROOT/patches/pearOS-apps/0077-dock-magnify-quality-and-bar.patch"
+git -C "$worktree" apply --3way "$ROOT/patches/pearOS-apps/0117-dock-apply-running-snapshot.patch"
 APP_SRC=$worktree
 
 BASE_FLAGS=(
@@ -278,6 +279,8 @@ compile_finder() {
     git -C "$src/.." apply --3way \
         "$ROOT/patches/pearOS-apps/0072-finder-viewtree-optional-probes.patch" \
         "$ROOT/patches/pearOS-apps/0073-finder-delimited-icons-and-tracing.patch"
+    git -C "$src/.." apply \
+        "$ROOT/patches/pearOS-apps/0107-folder-scroll-clip.patch"
     cp "$src/main.m" "$patched_main"
     patch --silent --forward -p1 -d "$OBJ/finder" \
         < "$ROOT/patches/pearOS-apps/0010-finder-log-desktop-ready.patch"
@@ -370,6 +373,19 @@ compile_terminal() {
         "$ROOT/patches/pearOS-apps/0033-terminal-log-resolved-font-and-first-glyph.patch"
     patch --silent --forward --fuzz=0 -p1 -d "$OBJ/terminal" \
         < "$ROOT/patches/pearOS-apps/0030-terminal-darwin-pty.patch"
+    # Trace the actual BSD Terminal sources after applying the Darwin PTY port.
+    local window_src=$src/TermWindow.m
+    if [[ ${PEAROS_TERMINAL_TRACE:-0} == 1 ]]; then
+        local trace_src=$worktree/terminal-launch
+        mkdir -p "$trace_src"
+        cp "$window_src" "$patched_main" "$patched_pty" "$trace_src/"
+        git -C "$trace_src" add -f TermWindow.m main.m pty.c
+        git -C "$worktree" apply --3way --directory=terminal-launch \
+            "$ROOT/patches/pearOS-apps/0086-terminal-launch-stages.patch"
+        patched_pty=$trace_src/pty.c
+        patched_main=$trace_src/main.m
+        window_src=$trace_src/TermWindow.m
+    fi
     for name in vt.c pty.c; do
         echo "==> Terminal $name"
         local source=$src/$name
@@ -390,6 +406,8 @@ compile_terminal() {
             source=$patched_main
         elif [ "$name" = TermView.m ]; then
             source=$patched_view
+        elif [ "$name" = TermWindow.m ]; then
+            source=$window_src
         elif [ "$name" = TermProfile.m ]; then
             source=$patched_profile_source
         fi
