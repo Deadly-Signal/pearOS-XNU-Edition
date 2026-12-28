@@ -10,6 +10,11 @@ on:
         required: false
         default: false
         type: boolean
+      trace_desktop_loader:
+        description: Trace dyld startup in the separate desktop regression ISO
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -113,6 +118,8 @@ jobs:
           (cd build && sha256sum pearos-x86_64.iso > pearos-x86_64.iso.sha256)
 
       - name: Test the embedded Darwin payload in QEMU
+        env:
+          TRACE_DESKTOP_LOADER: ${{ inputs.trace_desktop_loader || false }}
         run: |
           export PEAROS_ISO="$PWD/build/pearos-x86_64.iso"
           bash scripts/test-windowserver-damage.sh
@@ -129,6 +136,22 @@ jobs:
             exit 1
           fi
           cp --reflink=auto build/kexts/ramdisk.ext4 "$RUNNER_TEMP/desktop-test.ext4"
+          if [ "$TRACE_DESKTOP_LOADER" = "true" ]; then
+            # Replace dyld only in the disposable test image, never in the
+            # staged root or release ISO. Preserve executable inode permissions.
+            PEAROS_DYLD_STARTUP_TRACE=1 scripts/build-puredarwin-patched-libsystem.sh \
+              >"$RUNNER_TEMP/traced-libsystem-build.log" 2>&1 || {
+                tail -100 "$RUNNER_TEMP/traced-libsystem-build.log"
+                exit 1
+              }
+            traced_libsystem=$(awk -F= '$1 == "path" { print substr($0, 6) }' build/darwin-pd/traced-libsystem.path)
+            test -x "$traced_libsystem/usr/lib/dyld"
+            debugfs -w -R "rm /usr/lib/dyld" "$RUNNER_TEMP/desktop-test.ext4"
+            debugfs -w -R "write $traced_libsystem/usr/lib/dyld /usr/lib/dyld" "$RUNNER_TEMP/desktop-test.ext4"
+            debugfs -w -R "set_inode_field /usr/lib/dyld mode 0100755" "$RUNNER_TEMP/desktop-test.ext4"
+            debugfs -R "dump /usr/lib/dyld $RUNNER_TEMP/desktop-test-dyld" "$RUNNER_TEMP/desktop-test.ext4"
+            cmp "$traced_libsystem/usr/lib/dyld" "$RUNNER_TEMP/desktop-test-dyld"
+          fi
           debugfs -w -R "rm $dock_defaults" "$RUNNER_TEMP/desktop-test.ext4"
           debugfs -w -R "write tests/qemu/dock-regression-layout.plist $dock_defaults" "$RUNNER_TEMP/desktop-test.ext4"
           debugfs -R "dump $dock_defaults $RUNNER_TEMP/desktop-test-dock.plist" "$RUNNER_TEMP/desktop-test.ext4"

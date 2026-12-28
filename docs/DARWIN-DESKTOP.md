@@ -23,6 +23,9 @@ For early startup diagnostics, build the ISO userland with
 `pear-dyld:` markers to stderr after loader bootstrap, at process configuration
 and around initializers. Match the PID to AppKit's run hook and registration.
 The trace build has a separate cache entry and does not change AMFI policy.
+The bootable-ISO workflow's manual `trace_desktop_loader` input installs that
+loader only in the disposable desktop regression image; the release ISO keeps
+the normal loader.
 
 The pinned `dyld`, `open`, and `darwinator` repositories primarily provide the
 FreeBSD compatibility path. XNU natively executes Mach-O and uses PureDarwin's

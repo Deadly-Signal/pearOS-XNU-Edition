@@ -53,6 +53,13 @@
   AppKit now implements typed accessors for these and three related table
   settings. The framework rebuilt and all six setters are linked. This
   fixes incorrect forwarding; its relationship to the disconnect is unproven.
+  **CI follow-up:** Run `52286114006` included the shared fixes and AppKit
+  markers but again failed at Terminal's Dock bounce. Terminal PID 31 produced
+  one shared-region message and no AppKit run-hook or check-in marker. The
+  release loader was uninstrumented, so this does not distinguish loader
+  startup, process exit or another pre-hook failure. The manual ISO workflow
+  can build a traced dyld into the separate desktop-test image for diagnosis;
+  the release image remains unchanged.
   **Cell image dispatch:** The Console source constructs an image button after
   the sidebar setup. Offline inspection of the previous AppKit binary found
   `NSButtonCell` image and line-break accessors calling superclass methods
