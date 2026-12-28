@@ -1964,4 +1964,6 @@
   serializes all `handle()` state mutations on one thread. Wired the patch
   into `scripts/build-pearos-services.sh`; local cross-build and Mach-O
   validation pass.
-- **Verification:** Pending fresh ISO CI run.
+- **Verification:** ISO CI run `52342526714` passed the full desktop
+  regression, including `TextEdit launched from Dock, checked in, and is
+  marked running`, and the PS/2 keyboard test (`CTRL_C_OK`).

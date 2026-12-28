@@ -251,7 +251,11 @@ pearOS/Darwin userspace, and reaches an interactive serial shell.
        intermittent Terminal startup before check-in; a later instrumented
        local run reached Console but lost its WindowServer connection before
        creating a window. Neither failure has a confirmed root cause; see
-       `BUGLIST.md`. The initial screenshot visibly contains all seven pinned
+       `BUGLIST.md`. A later ISO CI run stalled after TextEdit check-in because
+       launchservicesd handled peer requests concurrently on shared state;
+       peer connections now target the daemon's serial queue (BUG-030), and
+       ISO CI run 52342526714 passed the desktop regression and PS/2 keyboard
+       test. The initial screenshot visibly contains all seven pinned
        app icons.
        WindowServer/AppKit pixel and input smoke checks passed before opening
        the extra foreground apps. AppKit TextKit runtime smoke and Automator/
