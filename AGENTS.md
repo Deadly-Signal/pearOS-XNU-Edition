@@ -38,6 +38,7 @@ A working version of pearOS x86-64 (with desktop, apps, GUI...) running on Darwi
 - Prefer early return for failure/success on test scripts whenever possible.
 - Preserve kexts, kernel source, 3rd party files, patch fixes tracked.
 - Always keep `docs/`, GitHub Workflows and `todo.md` updated. Read `todo.md` in full and update any stale info.
+- Keep all `BUGLIST.md` concise and updated. Fix anything stale on it from start to finish.
 - ISO Build CI should always be updated.
 - Everything that needs a real hardware to test should be moved to Deferred section in `todo.md`.
 - Only document what is actually relevant for us.
