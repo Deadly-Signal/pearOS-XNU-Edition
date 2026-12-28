@@ -571,6 +571,8 @@ failure it also attempts a best-effort sibling `*-failure.ppm` capture before
 stopping QEMU. CI runs the
 same regression when the open Darwin userland is available and uploads the
 screenshots and serial logs as artifacts.
+Dock refreshes apply a single running-application snapshot, so its tile
+placement and running indicators describe the same LaunchServices observation.
 
 WindowServer's launchd job owns the display only after its first scene is
 presented; the QEMU check confirms that the kernel console marker is gone from

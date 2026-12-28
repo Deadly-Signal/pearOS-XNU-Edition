@@ -1976,4 +1976,7 @@
   ended its Dock bounce successfully, but the refreshed tile logged
   `running=0`. Dock now uses one running-app snapshot per model and renders
   the model that triggered the refresh. The desktop apps cross-build passed;
-  ISO CI verification is pending.
+  an isolated two-vCPU ISO launch of Activity Monitor showed its Dock tile
+  transition to `running=1`. ISO CI run `52398756681` passed Calculator and
+  the remaining desktop and keyboard checks. One passing run does not confirm
+  the underlying cause of the intermittent Calculator failure.
